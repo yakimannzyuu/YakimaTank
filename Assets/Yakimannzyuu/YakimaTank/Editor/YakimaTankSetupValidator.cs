@@ -13,14 +13,31 @@ namespace Yakimannzyuu.YakimaTank.Editor
         Warning
     }
 
+    /// <summary>
+    /// 診断の理由の分類。画面に出さない項目（車両構成）の診断を、ふつうの入力の誤りと分けて、修正先へ結び付けるのに使う。
+    /// </summary>
+    public enum SetupDiagnosticReason
+    {
+        /// <summary>入力の誤り・不足。</summary>
+        Input,
+
+        /// <summary>設定には入るが、今の版では生成できない値（プロトタイプ以降）。</summary>
+        AfterPrototype,
+
+        /// <summary>値は保持して生成できるが、今の版では使わない。</summary>
+        NotUsedYet
+    }
+
     public sealed class SetupDiagnostic
     {
         public SetupSeverity Severity;
 
-        /// <summary>設定アセットのフィールド名（どの項目か）。全体に関わるものは空。</summary>
+        /// <summary>設定アセットのフィールド名（どの項目か）。配列の要素の中は「turrets[0].barrel」の形。全体に関わるものは空。</summary>
         public string Field;
 
         public string Message;
+
+        public SetupDiagnosticReason Reason;
 
         public override string ToString()
         {
@@ -50,11 +67,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 : model.GetComponentsInChildren<Collider>(true).Where(c => !c.isTrigger);
         }
 
+        /// <summary>配列の要素の中の項目名（例：turrets[0].barrel）。</summary>
+        public static string ElementField(string array, int index, string member)
+        {
+            return $"{array}[{index}].{member}";
+        }
+
+        /// <summary>0.7.0 の生成が使う砲塔（要素 0）の砲塔・砲身の項目名。</summary>
+        public static readonly string TurretField = ElementField(nameof(YakimaTankSetupSettings.turrets), 0, nameof(YakimaTankTurretEntry.turret));
+
+        public static readonly string BarrelField = ElementField(nameof(YakimaTankSetupSettings.turrets), 0, nameof(YakimaTankTurretEntry.barrel));
+
         public static List<SetupDiagnostic> Validate(YakimaTankSetupSettings settings)
         {
             var diagnostics = new List<SetupDiagnostic>();
             void Error(string field, string message) => diagnostics.Add(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = field, Message = message });
             void Warning(string field, string message) => diagnostics.Add(new SetupDiagnostic { Severity = SetupSeverity.Warning, Field = field, Message = message });
+            void Add(SetupSeverity severity, SetupDiagnosticReason reason, string field, string message) =>
+                diagnostics.Add(new SetupDiagnostic { Severity = severity, Reason = reason, Field = field, Message = message });
 
             if (settings == null)
             {
@@ -73,10 +103,61 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Error(string.Empty, $"レイヤー {WalkthroughLayer} がありません。VRChat のレイヤーの設定（VRChat SDK の Control Panel の Builder にある Setup Layers）をしてください。戦車とプレイヤーの当たりを外すのに使います。");
             }
 
+            ValidateStructure(settings, Add);
             ValidateModel(settings, Error, Warning);
             ValidateValues(settings, Error);
             ValidateOutput(settings, Error);
             return diagnostics;
+        }
+
+        /// <summary>
+        /// 車両構成（駆動方式・砲塔の数・座席のロール・装甲）。設定には入るが、今の版で生成できるのは既定の形だけ（FX-STR-01）。
+        /// 0.7.0 の画面に出さない項目なので、理由を分けて、修正先へ結び付けられるようにする。
+        /// </summary>
+        private static void ValidateStructure(YakimaTankSetupSettings settings, Action<SetupSeverity, SetupDiagnosticReason, string, string> add)
+        {
+            if (settings.driveType != YakimaTankDriveType.WheelCollider)
+            {
+                add(SetupSeverity.Error, SetupDiagnosticReason.AfterPrototype, nameof(settings.driveType),
+                    $"駆動方式 {settings.driveType} はプロトタイプ以降です。今の版で生成できるのは {YakimaTankDriveType.WheelCollider} だけです。");
+            }
+
+            int turretCount = settings.turrets?.Length ?? 0;
+            if (turretCount == 0)
+            {
+                add(SetupSeverity.Error, SetupDiagnosticReason.AfterPrototype, nameof(settings.turrets),
+                    "砲塔がありません。今の版で生成できるのは、砲塔が 1 つの車両だけです（砲塔のない車両はプロトタイプ以降）。砲塔と砲身を選んでください。");
+            }
+            else if (turretCount > 1)
+            {
+                add(SetupSeverity.Error, SetupDiagnosticReason.AfterPrototype, nameof(settings.turrets),
+                    $"砲塔が {turretCount} 組あります。今の版で生成できるのは 1 組だけです（複数の砲塔はプロトタイプ以降）。残す組を決めて、ほかの組を消してください（自動では消しません）。");
+            }
+
+            YakimaTankCrewOperations missing = YakimaTankCrewOperations.All & ~YakimaTankCrewRoleDefinition.Operations(settings.seatRoles);
+            if (missing != YakimaTankCrewOperations.None)
+            {
+                var roles = new List<string>();
+                if ((missing & YakimaTankCrewOperations.Drive) != 0)
+                {
+                    roles.Add("操縦（走行）");
+                }
+
+                if ((missing & (YakimaTankCrewOperations.Aim | YakimaTankCrewOperations.Fire)) != 0)
+                {
+                    roles.Add("砲手（照準と発射）");
+                }
+
+                add(SetupSeverity.Error, SetupDiagnosticReason.AfterPrototype, nameof(settings.seatRoles),
+                    $"座席のロールに {string.Join("・", roles)} がありません。座席が 1 つなので、操縦と砲手の両方を持たせてください（座席ごとにロールを分けるのはプロトタイプ以降）。");
+            }
+
+            int armorCount = settings.armorZones?.Length ?? 0;
+            if (armorCount > 0)
+            {
+                add(SetupSeverity.Warning, SetupDiagnosticReason.NotUsedYet, nameof(settings.armorZones),
+                    $"装甲の要素が {armorCount} 個あります。値は保持して生成しますが、今の版ではダメージに使いません（ダメージは一律）。");
+            }
         }
 
         public static bool HasErrors(IEnumerable<SetupDiagnostic> diagnostics)
@@ -106,6 +187,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
+            // 砲塔の数の誤りは車両構成の検証で出す。ここでは要素 0 だけを見る（2 組以上でも、要素 0 の誤りは分かるように出す）。
+            YakimaTankTurretEntry first = settings.FirstTurret;
+            Transform turret = first?.turret;
+            Transform barrel = first?.barrel;
+
             if (settings.body == null)
             {
                 error(nameof(settings.body), "車体がありません。");
@@ -114,7 +200,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 error(nameof(settings.body), "車体が、元のモデルの中を指していません。");
             }
-            else if (!YakimaTankBounds.TryGetOwnBounds(settings.body, settings.body, out _, settings.turret, settings.barrel))
+            else if (!YakimaTankBounds.TryGetOwnBounds(settings.body, settings.body, out _, turret, barrel))
             {
                 error(nameof(settings.body), "車体の範囲を求められません。砲塔と砲身を除くと、車体の下にメッシュがありません。車体には、車体のメッシュがある階層を選んでください。");
             }
@@ -147,13 +233,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
-            if (settings.turret == null)
+            if (first != null && turret == null)
             {
-                error(nameof(settings.turret), "砲塔がありません。砲塔を左右に回し、座席をその上に付いて行かせます。");
+                error(TurretField, "砲塔がありません。砲塔を左右に回し、座席をその上に付いて行かせます。");
             }
-            else if (!BelongsTo(settings.turret, model, modelPath))
+            else if (turret != null && !BelongsTo(turret, model, modelPath))
             {
-                error(nameof(settings.turret), "砲塔が、元のモデルの中を指していません。");
+                error(TurretField, "砲塔が、元のモデルの中を指していません。");
             }
 
             List<string> solid = SolidModelColliders(model).Select(c => YakimaTankModelPaths.GetPath(c.transform, model.transform) + " の " + c.GetType().Name).ToList();
@@ -164,21 +250,26 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     string.Join(", ", solid));
             }
 
-            if (settings.barrel == null)
+            if (first == null)
             {
-                error(nameof(settings.barrel), "砲身がありません。砲身を上下に回し、前の端から撃ちます。");
+                return;
             }
-            else if (!BelongsTo(settings.barrel, model, modelPath))
+
+            if (barrel == null)
             {
-                error(nameof(settings.barrel), "砲身が、元のモデルの中を指していません。");
+                error(BarrelField, "砲身がありません。砲身を上下に回し、前の端から撃ちます。");
             }
-            else if (settings.turret != null && (settings.barrel == settings.turret || !settings.barrel.IsChildOf(settings.turret)))
+            else if (!BelongsTo(barrel, model, modelPath))
             {
-                error(nameof(settings.barrel), "砲身が、砲塔の下（子孫）にありません。砲身は砲塔と一緒に左右に回します。");
+                error(BarrelField, "砲身が、元のモデルの中を指していません。");
             }
-            else if (!YakimaTankBounds.HasMesh(settings.barrel) && YakimaTankSetupService.FindMuzzleMarker(settings.barrel) == null)
+            else if (turret != null && (barrel == turret || !barrel.IsChildOf(turret)))
             {
-                error(nameof(settings.barrel),
+                error(BarrelField, "砲身が、砲塔の下（子孫）にありません。砲身は砲塔と一緒に左右に回します。");
+            }
+            else if (!YakimaTankBounds.HasMesh(barrel) && YakimaTankSetupService.FindMuzzleMarker(barrel) == null)
+            {
+                error(BarrelField,
                     $"砲身の下に、メッシュも砲口の印もありません。ボーンで砲身を回すモデルは、砲身の下の砲口の位置に、名前に「{YakimaTankSetupService.MuzzleMarker}」を含む GameObject を置いてください。");
             }
         }

@@ -153,8 +153,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public YakimaTankSetupSettings CreateRiggedSettings(GameObject model, string name = "RiggedSettings")
         {
             YakimaTankSetupSettings settings = CreateSettings(model, name);
-            settings.turret = model.transform.Find("Armature/TurretPivot");
-            settings.barrel = model.transform.Find("Armature/TurretPivot/GunPivot");
+            settings.turrets = Turret(model.transform.Find("Armature/TurretPivot"), model.transform.Find("Armature/TurretPivot/GunPivot"));
             EditorUtility.SetDirty(settings);
             return settings;
         }
@@ -164,8 +163,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             YakimaTankSetupSettings settings = CreateSettings(model, name);
             settings.body = model.transform.Find("Body");
-            settings.turret = model.transform.Find("Body/Turret");
-            settings.barrel = model.transform.Find("Body/Turret/Barrel");
+            settings.turrets = Turret(model.transform.Find("Body/Turret"), model.transform.Find("Body/Turret/Barrel"));
             EditorUtility.SetDirty(settings);
             return settings;
         }
@@ -215,11 +213,28 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             settings.body = model.transform.Find("Hull");
             settings.leftWheels = Children(model.transform.Find("Left"));
             settings.rightWheels = Children(model.transform.Find("Right"));
-            settings.turret = model.transform.Find(TurretPath);
-            settings.barrel = model.transform.Find(BarrelPath);
+            settings.turrets = Turret(model.transform.Find(TurretPath), model.transform.Find(BarrelPath));
             settings.outputPrefabPath = OutputPath;
             AssetDatabase.CreateAsset(settings, Folder + "/" + name + ".asset");
             return settings;
+        }
+
+        /// <summary>砲塔 1 組（砲口は空）の砲塔のリスト。</summary>
+        public static YakimaTankTurretEntry[] Turret(Transform turret, Transform barrel)
+        {
+            return new[] { new YakimaTankTurretEntry { turret = turret, barrel = barrel } };
+        }
+
+        /// <summary>
+        /// 砲塔のリストの要素 0 を、版 6 までの turret・barrel に戻し、砲塔のリストを空にする（保存すると版 6 の形の行になる）。
+        /// </summary>
+        public static void ToLegacyTurret(YakimaTankSetupSettings settings)
+        {
+            YakimaTankTurretEntry first = settings.FirstTurret;
+            settings.turret = first?.turret;
+            settings.barrel = first?.barrel;
+            settings.turrets = new YakimaTankTurretEntry[0];
+            EditorUtility.SetDirty(settings);
         }
 
         private static Transform[] Children(Transform parent)

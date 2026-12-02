@@ -130,8 +130,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 settings.body = TransformPopup("車体", settings.body, nodes, paths, true);
                 settings.leftWheels = TransformList("左の転輪", settings.leftWheels, nodes, paths);
                 settings.rightWheels = TransformList("右の転輪", settings.rightWheels, nodes, paths);
-                settings.turret = TransformPopup("砲塔", settings.turret, nodes, paths, true);
-                settings.barrel = TransformPopup("砲身（砲塔の下）", settings.barrel, nodes, paths, true);
+                // 今の版の画面は固定 1 組（砲塔のリストの要素 0）だけを編集する。2 組目以降は Inspector で整理する。
+                YakimaTankTurretEntry first = settings.FirstTurret;
+                Transform turret = TransformPopup("砲塔", first?.turret, nodes, paths, true);
+                Transform barrel = TransformPopup("砲身（砲塔の下）", first?.barrel, nodes, paths, true);
+                if (turret != first?.turret || barrel != first?.barrel)
+                {
+                    settings.SetFirstTurret(turret, barrel);
+                }
             }
 
             serialized.Update();
