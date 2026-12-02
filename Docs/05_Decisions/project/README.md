@@ -13,3 +13,4 @@
 | [0007](0007-ai-verification-in-running-editor.md) | 起動済みの Editor で AI が検証する | 承認 | ローカル連携で AI がコンパイル・テスト・生成・ビルド。付録 U の 2 項目と 8 章の役割を置き換え |
 | [0008](0008-settings-as-source-shared-generation.md) | 設定アセットを正本にして、生成とワールドの更新を共通にする | 承認 | ウィンドウと AI が同じ処理。非破壊の生成をその場で更新。Play 中は C・A 案＋W2 |
 | [0009](0009-driver-owned-custom-vehicle-sync.md) | 運転手が所有する独自同期と安定性優先の車両間衝突を採用する | 承認 | 運転手がオーナーで自車だけを計算し、同期変数で送る。車両同士は各オーナーが自車だけに掛ける簡易衝突 |
+| [0010](0010-prototype-integration-branch.md) | プロトタイプの作業を Prototype1.0 ブランチに集める | 承認 | rules 3 章の例外。実装も文書も PR は Prototype1.0 へ。main は 0.6.1 で止め、完成時に取り込む |

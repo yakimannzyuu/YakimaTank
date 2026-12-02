@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: PR を出す前のレビュー（rules 8 章の「レビュー」役）。main との差分を Docs/04_Development/rules.md に照らして確認し、指摘を優先度順に返す。PR を作る前に必ず使う。
+description: PR を出す前のレビュー（rules 8 章の「レビュー」役）。PR の向け先との差分を Docs/04_Development/rules.md に照らして確認し、指摘を優先度順に返す。PR を作る前に必ず使う。
 tools: Read, Grep, Glob, Bash
 disallowedTools: Edit, Write, NotebookEdit
 model: sonnet
@@ -12,7 +12,7 @@ model: sonnet
 ## 手順
 
 1. `Docs/04_Development/rules.md`・`AGENTS.md`・`Docs/04_Development/ai-workflow.md` を読む。
-2. `git diff main...HEAD` と `git log main..HEAD` で変更を確かめる。
+2. PR の向け先を `<base>` として、`git diff <base>...HEAD` と `git log <base>..HEAD` で変更を確かめる。向け先は依頼に書かれたものを使う。書かれていなければ、プロトタイプの間は `Prototype1.0`（ADR 0010）。
 3. 関係する仕様書（`Docs/02_Specifications/`）・ADR（`Docs/05_Decisions/project/`・`Docs/05_Decisions/rules/`）・`Docs/03_Architecture/architecture.md` を読む。
 4. 下の観点で確認する。
 
