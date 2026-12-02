@@ -405,6 +405,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AnimatorController controller = AnimatorController.CreateAnimatorControllerAtPath(path);
             AnimatorControllerLayer[] layers = controller.layers;
             layers[0].name = "Left";
+
+            // 完全な状態名はレイヤーの名前ではなく状態機械の名前から作られる。レイヤーだけ改名すると "Base Layer.Track" のままになり、
+            // Play が "State could not be found" の警告だけを出して何もしない（T1 の初回の実行で確かめた）。
+            layers[0].stateMachine.name = "Left";
+            EditorUtility.SetDirty(layers[0].stateMachine);
             controller.layers = layers;
             controller.AddLayer("Right");
             layers = controller.layers;
