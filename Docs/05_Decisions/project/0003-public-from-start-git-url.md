@@ -2,7 +2,7 @@
 
 - 状態：承認
 - 日付：2026-11-12
-- 関連：[0001](0001-develop-package-under-assets.md)・[0004](0004-vpm-at-release.md)
+- 関連：[0001](0001-develop-package-under-assets.md)・[0004](0004-vpm-at-release.md)・[0010](0010-prototype-integration-branch.md)
 
 ## 背景
 
