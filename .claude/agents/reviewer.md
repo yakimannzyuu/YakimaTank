@@ -12,7 +12,7 @@ model: sonnet
 ## 手順
 
 1. `Docs/04_Development/rules.md`・`AGENTS.md`・`Docs/04_Development/ai-workflow.md` を読む。
-2. PR の向け先を `<base>` として、`git diff <base>...HEAD` と `git log <base>..HEAD` で変更を確かめる。向け先は依頼に書かれたものを使う。書かれていなければ、プロトタイプの間は `Prototype1.0`（ADR 0010）。
+2. PR の向け先を `<base>` として、`git diff <base>...HEAD` と `git log <base>..HEAD` で変更を確かめる。向け先は依頼に書かれたものを使う（プロトタイプの間は、多くが `Prototype1.0`。ADR 0010）。書かれていなければ推測で比べず、向け先が分からないことだけを返す。
 3. 関係する仕様書（`Docs/02_Specifications/`）・ADR（`Docs/05_Decisions/project/`・`Docs/05_Decisions/rules/`）・`Docs/03_Architecture/architecture.md` を読む。
 4. 下の観点で確認する。
 
