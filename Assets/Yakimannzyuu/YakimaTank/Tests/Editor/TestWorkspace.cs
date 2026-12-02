@@ -3,6 +3,7 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -235,6 +236,83 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             settings.barrel = first?.barrel;
             settings.turrets = new YakimaTankTurretEntry[0];
             EditorUtility.SetDirty(settings);
+        }
+
+        /// <summary>版 7 で足した演出の 25 項目（基本演出 SPEC 第 2 節）。</summary>
+        public static readonly string[] AddedEffectsInVersion7 =
+        {
+            "animateRoadWheels", "leftExtraWheels", "rightExtraWheels", "leftWheelAxis", "rightWheelAxis", "invertLeftWheels", "invertRightWheels",
+            "engineLoopClip", "engineFullLoadSpeed", "engineIdlePitch", "engineFullPitch", "engineIdleVolume", "engineFullVolume", "engineResponseSeconds",
+            "fireClip", "muzzleFlashPrefab", "impactEffectPrefab", "destroyedEffectPrefab", "destroyedBurstPrefab",
+            "leftTrackTarget", "rightTrackTarget", "leftTrackClip", "rightTrackClip", "leftTrackCycleMeters", "rightTrackCycleMeters"
+        };
+
+        /// <summary>版 7 で足した車両構成の 4 項目（FX-STR-01）。</summary>
+        public static readonly string[] AddedStructureInVersion7 = { "driveType", "turrets", "seatRoles", "armorZones" };
+
+        /// <summary>版ごとに足した項目（添字が版）。版を上げたら、足した項目をここに足す。</summary>
+        public static readonly string[][] AddedInVersion =
+        {
+            new string[0],
+            new string[0],
+            new[] { "seatOffset", "gripThreshold", "maxTwistAngle", "maxPushDistance", "reverseThreshold", "deadzone" },
+            new[] { "sendInterval", "maxExtrapolation" },
+            new[] { "contactStopRate", "contactPushStrength", "contactMaxPushAcceleration" },
+            new[] { "turretTurnRate", "gunTurnRate", "gunPitchMin", "gunPitchMax", "shellSpeed", "shellGravity", "shellLifetime", "reloadTime" },
+            new[] { "maxHealth", "damage", "respawnDelay" },
+            AddedEffectsInVersion7.Concat(AddedStructureInVersion7).ToArray()
+        };
+
+        /// <summary>
+        /// 古い版のアセットを再現して読み直す。砲塔と砲身を版 6 までの行に戻し、その版より後に足した行を消し、版の番号を書き換える。
+        /// </summary>
+        public static YakimaTankSetupSettings ReloadAsLegacyVersion(YakimaTankSetupSettings settings, int version)
+        {
+            ToLegacyTurret(settings);
+            return ReloadAsVersion(settings, version, AddedInVersion.Skip(version + 1).SelectMany(names => names).ToArray());
+        }
+
+        /// <summary>保存した設定のアセットから added の行を消し、版の番号を書き換えて、読み直す。</summary>
+        public static YakimaTankSetupSettings ReloadAsVersion(YakimaTankSetupSettings settings, int version, params string[] added)
+        {
+            string path = Save(settings);
+            RewriteAsVersion(path, version, added);
+            return Reload(settings);
+        }
+
+        /// <summary>設定のアセットのファイルだけを書き換える（読み直さない）。</summary>
+        public static void RewriteAsVersion(string path, int version, params string[] added)
+        {
+            string[] original = File.ReadAllLines(path);
+            Assert.That(added.Where(name => !original.Any(line => IsField(line, name))), Is.Empty, "消す行が保存したアセットにない（判定にならない）");
+            string[] lines = original
+                .Where(line => !added.Any(name => IsField(line, name)))
+                .Select(line => IsField(line, "schemaVersion") ? "  schemaVersion: " + version : line)
+                .ToArray();
+            File.WriteAllLines(path, lines);
+        }
+
+        /// <summary>利用者が保存したときと同じく、設定のアセットを書き出す。</summary>
+        public static string Save(YakimaTankSetupSettings settings)
+        {
+            EditorUtility.SetDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(settings);
+            return AssetDatabase.GetAssetPath(settings);
+        }
+
+        /// <summary>メモリの設定を捨て、ファイルから読み直す（保存はしない）。</summary>
+        public static YakimaTankSetupSettings Reload(YakimaTankSetupSettings settings)
+        {
+            string path = AssetDatabase.GetAssetPath(settings);
+            Resources.UnloadAsset(settings);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            return AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+        }
+
+        /// <summary>設定のアセットの、その項目の行か（配列の要素の中の行は含めない）。</summary>
+        public static bool IsField(string line, string name)
+        {
+            return line.StartsWith("  " + name + ":");
         }
 
         private static Transform[] Children(Transform parent)

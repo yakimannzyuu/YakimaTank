@@ -217,11 +217,91 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 砲塔の対応がなければ生成しない()
         {
-            _settings.turret = null;
+            _settings.FirstTurret.turret = null;
             SetupResult result = YakimaTankSetupService.Generate(_settings);
 
             Assert.That(result.Succeeded, Is.False);
-            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(YakimaTankSetupSettings.turret)), Is.True);
+            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == YakimaTankSetupValidator.TurretField), Is.True);
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null);
+        }
+
+        [Test]
+        public void 砲塔のリストが空なら生成しない()
+        {
+            _settings.turrets = new YakimaTankTurretEntry[0];
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(YakimaTankSetupSettings.turrets)), Is.True);
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null);
+        }
+
+        [Test]
+        public void 版6の形の設定から生成した車両は砲塔のリストの要素0から生成した車両と構成と参照が同じ()
+        {
+            string[] current = Describe(GenerateOrFail());
+            _settings.outputPrefabPath = _workspace.Folder + "/Generated/Legacy.prefab";
+            _settings = TestWorkspace.ReloadAsLegacyVersion(_settings, 6);
+            Assert.That(_settings.FirstTurret.turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)), "前提：要素 0 に移っている");
+
+            string[] legacy = Describe(GenerateOrFail());
+
+            Assert.That(legacy, Is.EqualTo(current));
+        }
+
+        /// <summary>
+        /// 生成した車両の構成（階層・姿勢・部品）と、Udon の公開の値（参照は車両の中のパス）を書き出す。ルートの名前と出力先は含めない。
+        /// </summary>
+        private static string[] Describe(GameObject root)
+        {
+            string PathOf(Object target)
+            {
+                Transform transform = target is Component component ? component.transform : (target as GameObject)?.transform;
+                if (transform == null)
+                {
+                    return target.GetType().Name + ":" + target.name;
+                }
+
+                string path = transform == root.transform ? "." : transform.IsChildOf(root.transform) ? YakimaTankModelPaths.GetPath(transform, root.transform) : "outside:" + transform.name;
+                return path + "#" + target.GetType().Name;
+            }
+
+            string Text(object value)
+            {
+                switch (value)
+                {
+                    case null:
+                        return "null";
+                    case Object unityObject:
+                        return unityObject == null ? "missing" : PathOf(unityObject);
+                    case Array array:
+                        return "[" + string.Join(", ", array.Cast<object>().Select(Text)) + "]";
+                    case Vector3 vector:
+                        return vector.ToString("F4");
+                    case Quaternion rotation:
+                        return rotation.ToString("F4");
+                    case float number:
+                        return number.ToString("R");
+                    default:
+                        return value.ToString();
+                }
+            }
+
+            var lines = root.GetComponentsInChildren<Transform>(true)
+                .Select(t => $"{PathOf(t)} {Text(t.localPosition)} {Text(t.localRotation)} {Text(t.localScale)} active={t.gameObject.activeSelf} layer={t.gameObject.layer} " +
+                             $"[{string.Join(", ", t.GetComponents<Component>().Select(c => c == null ? "missing" : c.GetType().Name))}]")
+                .ToList();
+            foreach (UdonBehaviour udon in root.GetComponentsInChildren<UdonBehaviour>(true))
+            {
+                string owner = PathOf(udon) + ":" + UdonSharpEditorUtility.GetUdonSharpBehaviourType(udon)?.Name + ":" + udon.SyncMethod;
+                foreach (string symbol in udon.publicVariables.VariableSymbols.OrderBy(s => s, StringComparer.Ordinal))
+                {
+                    udon.publicVariables.TryGetVariableValue(symbol, out object value);
+                    lines.Add(owner + "." + symbol + " = " + Text(value));
+                }
+            }
+
+            return lines.ToArray();
         }
 
         [Test]
@@ -806,8 +886,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             _settings.body = otherSettings.body;
             _settings.leftWheels = otherSettings.leftWheels;
             _settings.rightWheels = otherSettings.rightWheels;
-            _settings.turret = otherSettings.turret;
-            _settings.barrel = otherSettings.barrel;
+            _settings.turrets = TestWorkspace.Turret(otherSettings.FirstTurret.turret, otherSettings.FirstTurret.barrel);
 
             GameObject second = GenerateOrFail();
 
