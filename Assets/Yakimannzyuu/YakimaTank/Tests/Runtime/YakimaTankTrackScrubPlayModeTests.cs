@@ -170,6 +170,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             _vehicle = YakimaTankPlayTuning.Spawn(prefab, Vector3.zero, Quaternion.identity);
             _probe = _vehicle.transform.Find("Effects").GetComponent<UdonBehaviour>();
             Assert.That(UdonSharpEditorUtility.GetUdonSharpBehaviourType(_probe), Is.EqualTo(typeof(YakimaTankTrackScrubProbe)), "試験の Udon がない");
+
+            // 状態が見つからない Play は警告を出すだけで止まらないので、先に引けることを確かめる。
+            Animator display = _vehicle.GetComponent<Animator>();
+            Assert.That(display.HasState(0, LeftState), Is.True, "左のレイヤーに Left.Track の状態がない");
+            Assert.That(display.HasState(1, RightState), Is.True, "右のレイヤーに Right.Track の状態がない");
             _recorder = _vehicle.AddComponent<TrackWeightRecorder>();
             _recorder.Watch(_vehicle.GetComponentInChildren<SkinnedMeshRenderer>(), Shapes);
             _left = 0f;
