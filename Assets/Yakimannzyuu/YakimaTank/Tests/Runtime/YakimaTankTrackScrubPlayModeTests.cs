@@ -232,6 +232,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             int played = Time.frameCount;
             yield return WaitFrames(FrameLimit + SettleFrames + 1);
 
+            // 記録が飛ぶと、位相どおりになったフレームを実際より遅く数える。
+            Assert.That(_recorder.Frames, Does.Contain(played), step + "：Play を呼んだフレームの記録がない");
+            for (int i = 1; i < _recorder.Frames.Count; i++)
+            {
+                Assert.That(_recorder.Frames[i], Is.EqualTo(_recorder.Frames[i - 1] + 1), step + "：LateUpdate の記録のフレームが飛んだ");
+            }
+
             int matched = -1;
             int split = 0;
             for (int i = 0; i < _recorder.Frames.Count; i++)
