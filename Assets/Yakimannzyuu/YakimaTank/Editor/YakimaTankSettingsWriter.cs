@@ -6,22 +6,58 @@ using System.Linq;
 using System.Reflection;
 using UnityEditor;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace Yakimannzyuu.YakimaTank.Editor
 {
-    /// <summary>設定に書く内容。対応はモデルの中の階層パス（YakimaTankModelPaths）で指定する。</summary>
+    /// <summary>
+    /// 設定に書く内容。対応はモデルの中の階層パス（YakimaTankModelPaths）で指定する。
+    /// 辞書の項目は、キーがなければ今の値を残し、値が null なら解除（空）にする。
+    /// </summary>
     public sealed class SettingsRequest
     {
         public string ModelPath;
         public string BodyPath;
         public string[] LeftWheelPaths;
         public string[] RightWheelPaths;
+
+        /// <summary>砲塔のリストの要素 0 の砲塔。空文字なら解除。<see cref="ModelReferences"/> の「turrets[0].turret」と同じ所に書く。</summary>
         public string TurretPath;
+
+        /// <summary>砲塔のリストの要素 0 の砲身。空文字なら解除。<see cref="ModelReferences"/> の「turrets[0].barrel」と同じ所に書く。</summary>
         public string BarrelPath;
+
         public string OutputPrefabPath;
 
-        /// <summary>数値などの値。キーは設定アセットのフィールド名。値は数か、Vector3 なら [x, y, z]。</summary>
+        /// <summary>数値などの値。キーは設定アセットのフィールド名。値は数か、Vector3 なら [x, y, z]、許した項目だけ bool。</summary>
         public readonly Dictionary<string, object> Values = new Dictionary<string, object>();
+
+        /// <summary>
+        /// 元のモデルの中の 1 つを指す項目。キーは leftTrackTarget・rightTrackTarget と、砲塔のリストの要素の項目（turrets[0].turret・turrets[0].barrel）。
+        /// 値は階層パス（空文字はモデルのルート）。
+        /// </summary>
+        public readonly Dictionary<string, string> ModelReferences = new Dictionary<string, string>();
+
+        /// <summary>元のモデルの中を指す配列（leftExtraWheels・rightExtraWheels）。値は階層パスの配列で、順番どおりに書く。</summary>
+        public readonly Dictionary<string, string[]> ModelReferenceArrays = new Dictionary<string, string[]>();
+
+        /// <summary>外部のアセット（音・履帯のクリップ・演出の Prefab）。</summary>
+        public readonly Dictionary<string, SettingsAssetReference> Assets = new Dictionary<string, SettingsAssetReference>();
+    }
+
+    /// <summary>
+    /// 外部のアセットの指定。1 つのファイルに同じ型のアセットが複数あるとき（FBX の中の複数のクリップなど）は、
+    /// 名前か local file ID で 1 つに決める。決まらなければ書かない。
+    /// </summary>
+    public sealed class SettingsAssetReference
+    {
+        public string Path;
+
+        /// <summary>サブアセットの名前（任意）。</summary>
+        public string Name;
+
+        /// <summary>サブアセットの local file ID（任意。0 なら使わない）。同じ名前が並ぶときに使う。</summary>
+        public long LocalFileId;
     }
 
     public sealed class SettingsWriteResult
@@ -32,8 +68,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
     }
 
     /// <summary>
-    /// 階層パスで対応を指定して設定アセットを書く。解決できないパスが 1 つでもあれば、何も書かない。
-    /// 書ける値は、対応・出力先と、数値・ベクトルのフィールドだけ（配置 ID などは配置の処理だけが書く）。
+    /// 階層パスとアセットの指定で設定アセットを書く。解決できない指定・書けない項目が 1 つでもあれば、何も書かない。
+    /// 書ける値は、対応・出力先と、数値・ベクトル・許した bool・演出の素材と対象（配置 ID などは配置の処理だけが書く）。
     /// </summary>
     public static class YakimaTankSettingsWriter
     {
@@ -44,6 +80,37 @@ namespace Yakimannzyuu.YakimaTank.Editor
             nameof(YakimaTankSetupSettings.hasPlacement),
             nameof(YakimaTankSetupSettings.placementPosition),
             nameof(YakimaTankSetupSettings.placementRotation)
+        };
+
+        private static readonly HashSet<string> BoolFields = new HashSet<string>
+        {
+            nameof(YakimaTankSetupSettings.animateRoadWheels),
+            nameof(YakimaTankSetupSettings.invertLeftWheels),
+            nameof(YakimaTankSetupSettings.invertRightWheels)
+        };
+
+        private static readonly HashSet<string> AssetFields = new HashSet<string>
+        {
+            nameof(YakimaTankSetupSettings.engineLoopClip),
+            nameof(YakimaTankSetupSettings.fireClip),
+            nameof(YakimaTankSetupSettings.leftTrackClip),
+            nameof(YakimaTankSetupSettings.rightTrackClip),
+            nameof(YakimaTankSetupSettings.muzzleFlashPrefab),
+            nameof(YakimaTankSetupSettings.impactEffectPrefab),
+            nameof(YakimaTankSetupSettings.destroyedEffectPrefab),
+            nameof(YakimaTankSetupSettings.destroyedBurstPrefab)
+        };
+
+        private static readonly HashSet<string> RendererFields = new HashSet<string>
+        {
+            nameof(YakimaTankSetupSettings.leftTrackTarget),
+            nameof(YakimaTankSetupSettings.rightTrackTarget)
+        };
+
+        private static readonly HashSet<string> TransformArrayFields = new HashSet<string>
+        {
+            nameof(YakimaTankSetupSettings.leftExtraWheels),
+            nameof(YakimaTankSetupSettings.rightExtraWheels)
         };
 
         public static SettingsWriteResult Write(string settingsPath, SettingsRequest request)
@@ -75,86 +142,21 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             var pending = new List<Action>();
-            if (model != null)
-            {
-                Transform root = model.transform;
-                Transform Resolve(string path)
-                {
-                    if (YakimaTankModelPaths.TryResolve(root, path, out Transform resolved, out string error))
-                    {
-                        return resolved;
-                    }
-
-                    result.Errors.Add(error);
-                    return null;
-                }
-
-                if (request.ModelPath != null)
-                {
-                    pending.Add(() => target.modelPrefab = model);
-                }
-
-                if (request.BodyPath != null)
-                {
-                    Transform body = Resolve(request.BodyPath);
-                    pending.Add(() => target.body = body);
-                }
-
-                if (request.LeftWheelPaths != null)
-                {
-                    Transform[] wheels = request.LeftWheelPaths.Select(Resolve).ToArray();
-                    pending.Add(() => target.leftWheels = wheels);
-                }
-
-                if (request.RightWheelPaths != null)
-                {
-                    Transform[] wheels = request.RightWheelPaths.Select(Resolve).ToArray();
-                    pending.Add(() => target.rightWheels = wheels);
-                }
-
-                // 砲塔と砲身は、砲塔のリストの要素 0 に書く。要求の形（TurretPath・BarrelPath）は変えない。
-                if (request.TurretPath != null || request.BarrelPath != null)
-                {
-                    Transform turret = request.TurretPath == null || request.TurretPath.Length == 0 ? null : Resolve(request.TurretPath);
-                    Transform barrel = request.BarrelPath == null || request.BarrelPath.Length == 0 ? null : Resolve(request.BarrelPath);
-                    pending.Add(() => target.SetFirstTurret(
-                        request.TurretPath == null ? target.FirstTurret?.turret : turret,
-                        request.BarrelPath == null ? target.FirstTurret?.barrel : barrel));
-                }
-            }
-            else if (request.BodyPath != null || request.LeftWheelPaths != null || request.RightWheelPaths != null)
-            {
-                result.Errors.Add("対応を書くには、元のモデルが要ります。");
-            }
+            CollectModelReferences(request, target, model, result, pending);
 
             if (request.OutputPrefabPath != null)
             {
                 pending.Add(() => target.outputPrefabPath = request.OutputPrefabPath);
             }
 
-            foreach (KeyValuePair<string, object> pair in request.Values)
-            {
-                FieldInfo field = typeof(YakimaTankSetupSettings).GetField(pair.Key, BindingFlags.Public | BindingFlags.Instance);
-                if (field == null || ProtectedFields.Contains(pair.Key) || (field.FieldType != typeof(float) && field.FieldType != typeof(Vector3)))
-                {
-                    result.Errors.Add("書けない値です: " + pair.Key);
-                    continue;
-                }
-
-                if (!TryConvert(pair.Value, field.FieldType, out object converted))
-                {
-                    result.Errors.Add($"{pair.Key} の値を読めません: {pair.Value}");
-                    continue;
-                }
-
-                pending.Add(() => field.SetValue(target, converted));
-            }
+            CollectValues(request, target, result, pending);
+            CollectAssets(request, target, result, pending);
 
             if (result.Errors.Count > 0)
             {
                 if (creating)
                 {
-                    UnityEngine.Object.DestroyImmediate(target);
+                    Object.DestroyImmediate(target);
                 }
 
                 return result;
@@ -184,9 +186,263 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return result;
         }
 
+        private static void CollectModelReferences(SettingsRequest request, YakimaTankSetupSettings target, GameObject model, SettingsWriteResult result, List<Action> pending)
+        {
+            // 砲塔と砲身は、要素を指す名前（turrets[0].turret）と、前からの TurretPath・BarrelPath のどちらでも書ける。
+            // 書く所は同じ要素 0。両方で同じ所を指したら、どちらを採るかを決めずに断る。
+            // 要素 0 の砲口（turrets[0].muzzle）と要素 1 以降は、書けない項目として断る。砲口の入力と適用は、
+            // 砲塔のグループの画面と一緒に開ける（基本演出 SPEC 第 2 節）。それまでは、生成で使わない値を外から入れさせない。
+            bool hasTurret = request.TurretPath != null;
+            bool hasBarrel = request.BarrelPath != null;
+            string turretPath = string.IsNullOrEmpty(request.TurretPath) ? null : request.TurretPath;
+            string barrelPath = string.IsNullOrEmpty(request.BarrelPath) ? null : request.BarrelPath;
+            var renderers = new List<KeyValuePair<string, string>>();
+            foreach (KeyValuePair<string, string> pair in request.ModelReferences)
+            {
+                if (pair.Key == YakimaTankSetupValidator.TurretField || pair.Key == YakimaTankSetupValidator.BarrelField)
+                {
+                    bool isTurret = pair.Key == YakimaTankSetupValidator.TurretField;
+                    if (isTurret ? hasTurret : hasBarrel)
+                    {
+                        result.Errors.Add($"{pair.Key} を 2 通りの書き方で指定しています（{(isTurret ? nameof(request.TurretPath) : nameof(request.BarrelPath))} と同じ所）。");
+                        continue;
+                    }
+
+                    if (isTurret)
+                    {
+                        hasTurret = true;
+                        turretPath = pair.Value;
+                    }
+                    else
+                    {
+                        hasBarrel = true;
+                        barrelPath = pair.Value;
+                    }
+                }
+                else if (RendererFields.Contains(pair.Key))
+                {
+                    renderers.Add(pair);
+                }
+                else
+                {
+                    result.Errors.Add("書けない項目です: " + pair.Key);
+                }
+            }
+
+            foreach (string key in request.ModelReferenceArrays.Keys.Where(key => !TransformArrayFields.Contains(key)))
+            {
+                result.Errors.Add("書けない項目です: " + key);
+            }
+
+            if (model != null && request.ModelPath != null)
+            {
+                pending.Add(() => target.modelPrefab = model);
+            }
+
+            bool writes = request.BodyPath != null || request.LeftWheelPaths != null || request.RightWheelPaths != null ||
+                          hasTurret || hasBarrel || renderers.Count > 0 || request.ModelReferenceArrays.Keys.Any(TransformArrayFields.Contains);
+            if (!writes)
+            {
+                return;
+            }
+
+            if (model == null)
+            {
+                // 指定したモデルを読めなかったときは、「モデルが要る」を重ねない（直す所はモデルのパスだけ）。
+                if (string.IsNullOrEmpty(request.ModelPath))
+                {
+                    result.Errors.Add("対応を書くには、元のモデルが要ります。");
+                }
+
+                return;
+            }
+
+            Transform root = model.transform;
+            Transform Resolve(string path)
+            {
+                if (YakimaTankModelPaths.TryResolve(root, path, out Transform resolved, out string error))
+                {
+                    return resolved;
+                }
+
+                result.Errors.Add(error);
+                return null;
+            }
+
+            if (request.BodyPath != null)
+            {
+                Transform body = Resolve(request.BodyPath);
+                pending.Add(() => target.body = body);
+            }
+
+            if (request.LeftWheelPaths != null)
+            {
+                Transform[] wheels = request.LeftWheelPaths.Select(Resolve).ToArray();
+                pending.Add(() => target.leftWheels = wheels);
+            }
+
+            if (request.RightWheelPaths != null)
+            {
+                Transform[] wheels = request.RightWheelPaths.Select(Resolve).ToArray();
+                pending.Add(() => target.rightWheels = wheels);
+            }
+
+            if (hasTurret || hasBarrel)
+            {
+                Transform turret = turretPath == null ? null : Resolve(turretPath);
+                Transform barrel = barrelPath == null ? null : Resolve(barrelPath);
+                pending.Add(() => target.SetFirstTurret(
+                    hasTurret ? turret : target.FirstTurret?.turret,
+                    hasBarrel ? barrel : target.FirstTurret?.barrel));
+            }
+
+            foreach (KeyValuePair<string, string> pair in renderers)
+            {
+                FieldInfo field = SettingsField(pair.Key);
+                SkinnedMeshRenderer renderer = null;
+                if (pair.Value != null)
+                {
+                    Transform transform = Resolve(pair.Value);
+                    renderer = transform == null ? null : transform.GetComponent<SkinnedMeshRenderer>();
+                    if (transform != null && renderer == null)
+                    {
+                        result.Errors.Add($"{pair.Key}: 「{pair.Value}」に SkinnedMeshRenderer がありません。");
+                    }
+                }
+
+                pending.Add(() => field.SetValue(target, renderer));
+            }
+
+            foreach (KeyValuePair<string, string[]> pair in request.ModelReferenceArrays.Where(pair => TransformArrayFields.Contains(pair.Key)))
+            {
+                FieldInfo field = SettingsField(pair.Key);
+                string[] paths = pair.Value ?? new string[0];
+                if (paths.Any(path => path == null))
+                {
+                    result.Errors.Add($"{pair.Key}: 配列の中に空の指定があります。外すときは配列から除いてください。");
+                    continue;
+                }
+
+                Transform[] transforms = paths.Select(Resolve).ToArray();
+                pending.Add(() => field.SetValue(target, transforms));
+            }
+        }
+
+        private static void CollectValues(SettingsRequest request, YakimaTankSetupSettings target, SettingsWriteResult result, List<Action> pending)
+        {
+            foreach (KeyValuePair<string, object> pair in request.Values)
+            {
+                FieldInfo field = SettingsField(pair.Key);
+                bool writable = field != null && !ProtectedFields.Contains(pair.Key) &&
+                                (field.FieldType == typeof(float) || field.FieldType == typeof(Vector3) || BoolFields.Contains(pair.Key));
+                if (!writable)
+                {
+                    result.Errors.Add("書けない値です: " + pair.Key);
+                    continue;
+                }
+
+                if (!TryConvert(pair.Value, field.FieldType, out object converted))
+                {
+                    result.Errors.Add($"{pair.Key} の値を読めません: {pair.Value}");
+                    continue;
+                }
+
+                pending.Add(() => field.SetValue(target, converted));
+            }
+        }
+
+        private static void CollectAssets(SettingsRequest request, YakimaTankSetupSettings target, SettingsWriteResult result, List<Action> pending)
+        {
+            foreach (KeyValuePair<string, SettingsAssetReference> pair in request.Assets)
+            {
+                if (!AssetFields.Contains(pair.Key))
+                {
+                    result.Errors.Add("書けない項目です: " + pair.Key);
+                    continue;
+                }
+
+                FieldInfo field = SettingsField(pair.Key);
+                Object asset = null;
+                if (pair.Value != null && !TryLoadAsset(pair.Value, field.FieldType, out asset, out string error))
+                {
+                    result.Errors.Add($"{pair.Key}: {error}");
+                    continue;
+                }
+
+                pending.Add(() => field.SetValue(target, asset));
+            }
+        }
+
+        /// <summary>
+        /// 型の合うアセットを 1 つに決める。Prefab の項目はファイルの主のアセット（Prefab のルート）だけを候補にする。
+        /// FBX が持つ「__preview__」のクリップは、Unity が表示のために作るものなので候補にしない。
+        /// </summary>
+        private static bool TryLoadAsset(SettingsAssetReference reference, Type type, out Object asset, out string error)
+        {
+            asset = null;
+            error = null;
+            if (string.IsNullOrEmpty(reference.Path))
+            {
+                error = "アセットのパスがありません。";
+                return false;
+            }
+
+            Object main = AssetDatabase.LoadMainAssetAtPath(reference.Path);
+            if (main == null)
+            {
+                error = "アセットを読めません: " + reference.Path;
+                return false;
+            }
+
+            IEnumerable<Object> objects = type == typeof(GameObject) ? new[] { main } : AssetDatabase.LoadAllAssetsAtPath(reference.Path);
+            List<Object> candidates = objects
+                .Where(o => o != null && type.IsInstanceOfType(o) && !o.name.StartsWith("__preview__", StringComparison.Ordinal))
+                .ToList();
+            List<Object> matches = candidates
+                .Where(o => reference.Name == null || o.name == reference.Name)
+                .Where(o => reference.LocalFileId == 0 || LocalFileId(o) == reference.LocalFileId)
+                .ToList();
+            if (matches.Count == 1)
+            {
+                asset = matches[0];
+                return true;
+            }
+
+            string list = string.Join(", ", candidates.Select(o => $"{o.name} ({LocalFileId(o)})"));
+            error = candidates.Count == 0
+                ? $"「{reference.Path}」に {type.Name} がありません。"
+                : matches.Count == 0
+                    ? $"「{reference.Path}」に指定の {type.Name} がありません。候補（名前と local file ID）: {list}"
+                    : $"「{reference.Path}」の {type.Name} が {matches.Count} 個あり、1 つに決まりません。名前か local file ID で選んでください: {list}";
+            return false;
+        }
+
+        private static long LocalFileId(Object asset)
+        {
+            return AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string _, out long id) ? id : 0;
+        }
+
+        private static FieldInfo SettingsField(string name)
+        {
+            return typeof(YakimaTankSetupSettings).GetField(name, BindingFlags.Public | BindingFlags.Instance);
+        }
+
         private static bool TryConvert(object value, Type type, out object converted)
         {
             converted = null;
+
+            // bool を数に読み替えない（true が 1 になると、取り違えても気づけない）。
+            if (type == typeof(bool) || value is bool)
+            {
+                if (type == typeof(bool) && value is bool flag)
+                {
+                    converted = flag;
+                    return true;
+                }
+
+                return false;
+            }
+
             try
             {
                 if (type == typeof(float))
