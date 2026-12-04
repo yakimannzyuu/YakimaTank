@@ -15,6 +15,12 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>速さの大きさがこれより小さい側は止まっているとみなす（m/s）。</summary>
         public const float StopSpeed = 0.01f;
 
+        /// <summary>
+        /// 輪と履帯を 1 フレームで進める時間の上限（秒）。SPEC に値がないので、既定として 0.1 秒（10 FPS 相当）にした。
+        /// 通常のフレームは止めず、読み込みや一時停止の後の長いフレームだけを止める。
+        /// </summary>
+        public const float MaxFrameSeconds = 0.1f;
+
         private const float FullTurn = 2f * Mathf.PI;
 
         /// <summary>軸の長さがこれより短ければ、向きが決まらないとみなす。</summary>
@@ -101,7 +107,7 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            _Advance(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), Time.deltaTime);
+            _Advance(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), FrameSeconds(Time.deltaTime));
         }
 
         /// <summary>
@@ -216,6 +222,14 @@ namespace Yakimannzyuu.YakimaTank
         {
             float size = Mathf.Abs(speed);
             return size >= StopSpeed && size <= float.MaxValue ? speed : 0f;
+        }
+
+        /// <summary>1 フレームで進める秒数。<see cref="MaxFrameSeconds"/> より長いフレームは上限で止める。</summary>
+        public static float FrameSeconds(float deltaTime)
+        {
+            // 長いフレームをそのまま掛けると、そのフレームの瞬間の速さで長い距離を一度に進め、輪と履帯が飛ぶ。
+            // 止めた分は後のフレームで取り戻さない。表示の速さは瞬間の値で、止めた間に実際に進んだ距離ではないため。
+            return Mathf.Min(deltaTime, MaxFrameSeconds);
         }
 
         /// <summary>

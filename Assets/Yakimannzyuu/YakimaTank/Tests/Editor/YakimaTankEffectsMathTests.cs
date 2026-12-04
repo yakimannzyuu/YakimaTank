@@ -416,6 +416,35 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Effects.AdvanceAngle(1.5f, float.NegativeInfinity, 0.5f), Is.EqualTo(1.5f));
         }
 
+        // ---- 1 フレームで進める時間の上限 ----
+
+        [Test]
+        public void フレームで進める秒数は0点1秒で止め短いフレームはそのまま()
+        {
+            Assert.That(Effects.MaxFrameSeconds, Is.EqualTo(0.1f), "上限");
+            Assert.That(Effects.FrameSeconds(5f), Is.EqualTo(0.1f), "長いフレーム");
+            Assert.That(Effects.FrameSeconds(0.1f), Is.EqualTo(0.1f), "上限ちょうど");
+            Assert.That(Effects.FrameSeconds(1f / 60f), Is.EqualTo(1f / 60f), "通常のフレーム");
+        }
+
+        [Test]
+        public void 長いフレームでも1フレームの進みは上限の秒数分で止まり次のフレームで取り戻さない()
+        {
+            Transform wheel = Wheel(Tilted);
+            _effects.leftRoadWheels = new[] { wheel };
+            _effects.leftRoadWheelRadii = new[] { 0.5f };
+            _effects.leftWheelAxis = TiltedAxis;
+            Begin();
+
+            DriveFrame(2f, 5f);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(0.2f).Within(Tolerance), "5 秒のフレームでも 0.1 秒分の 0.2 m");
+            AssertRotation(wheel, Tilted * Quaternion.AngleAxis(0.4f * Mathf.Rad2Deg, TiltedAxis), "輪も 0.2 m 分の 0.4 rad");
+
+            DriveFrame(2f, 0.05f);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(0.3f).Within(Tolerance), "次の 0.05 秒のフレームは 0.1 m だけ");
+            AssertRotation(wheel, Tilted * Quaternion.AngleAxis(0.6f * Mathf.Rad2Deg, TiltedAxis), "輪も 0.1 m 分だけ足す");
+        }
+
         // ---- 同期しない（FX-DRV-01） ----
 
         [Test]
@@ -444,6 +473,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             Quaternion rotation = _root.transform.rotation;
             _effects._Advance(rotation * new Vector3(0f, 0f, forward), rotation * new Vector3(0f, yaw, 0f), 1f);
+        }
+
+        /// <summary>
+        /// Update と同じく、フレームの秒数を <see cref="Effects.FrameSeconds"/> に通して 1 フレーム進める。
+        /// Update そのものは呼ばない。EditMode では Time.deltaTime を決められないため。
+        /// </summary>
+        private void DriveFrame(float forward, float frameSeconds)
+        {
+            Quaternion rotation = _root.transform.rotation;
+            _effects._Advance(rotation * new Vector3(0f, 0f, forward), Vector3.zero, Effects.FrameSeconds(frameSeconds));
         }
 
         private Transform Wheel(Quaternion rotation)
