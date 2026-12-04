@@ -302,8 +302,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             List<WheelSpec> right = settings.rightWheels.Select(w => Wheel(Resolve(w), root.transform, settings)).ToList();
             float wheelCenterHeight = left.Concat(right).Average(w => w.Center.y);
 
-            Transform turret = settings.turret == null ? null : Resolve(settings.turret);
-            Transform barrel = settings.barrel == null ? null : Resolve(settings.barrel);
+            // 検証で砲塔は 1 組だけと決まっている。今の版の生成は要素 0 だけを使う。
+            YakimaTankTurretEntry mappedTurret = settings.FirstTurret;
+            Transform turret = mappedTurret?.turret == null ? null : Resolve(mappedTurret.turret);
+            Transform barrel = mappedTurret?.barrel == null ? null : Resolve(mappedTurret.barrel);
 
             // 子（砲塔・砲身）を含めると、砲身の分だけ前に見えない箱が張り出すので、車体自身のメッシュから作る。
             // 車体自身にメッシュがなければ子から求めるが、そのときも砲塔と砲身の階層は除く。
@@ -1038,8 +1040,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 "座席の参照が欠けています。");
             Require(vehicle.control != null && vehicle.control == seat.control, "車両の共通操作値の参照が欠けています。");
             Require(seat.transform.parent == root.transform, "座席がルートの下にありません。");
-            Transform turret = settings.turret == null ? null : seat.seatAnchor == null ? null : seat.seatAnchor.parent;
-            Require(turret != null && turret.name == settings.turret.name && seat.seatAnchor.name == SeatAnchorName, "座席の位置の参照が砲塔の下にありません。");
+            // 生成した砲塔・砲身が、設定の砲塔のリストの要素 0 から作ったものかを、元のモデルの対応で確かめる（名前だけでは同名の別の階層と区別できない）。
+            string modelPath = AssetDatabase.GetAssetPath(settings.modelPrefab);
+            Transform SourceOf(Transform generated) => generated == null ? null : PrefabUtility.GetCorrespondingObjectFromSourceAtPath(generated, modelPath);
+            YakimaTankTurretEntry mapped = settings.FirstTurret;
+            Transform turret = mapped?.turret == null || seat.seatAnchor == null ? null : seat.seatAnchor.parent;
+            Require(turret != null && SourceOf(turret) == mapped.turret && seat.seatAnchor.name == SeatAnchorName, "座席の位置の参照が、砲塔（砲塔のリストの要素 0）の下にありません。");
             YakimaTankVehicleSync sync = FindProxy<YakimaTankVehicleSync>(root, false);
             Require(sync != null && sync.vehicle == vehicle && sync.seat == seat && sync.body == root.GetComponent<Rigidbody>() && vehicle.sync == sync && seat.sync == sync,
                 "同期の Udon の参照が欠けています。");
@@ -1054,8 +1060,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankWeaponSync weapon = FindProxy<YakimaTankWeaponSync>(root, true);
             Require(weapon.transform.parent == root.transform && weapon.name == WeaponName, "武器の同期の Udon が、ルートの子の Weapon にありません。");
             Require(weapon.vehicleSync == sync && weapon.seat == seat && weapon.control == seat.control && weapon.turret == turret && seat.weapon == weapon &&
-                    weapon.barrel != null && weapon.barrel.IsChildOf(turret) && weapon.muzzle != null && weapon.muzzle.parent == weapon.barrel,
-                "武器の同期の Udon の参照が欠けています。");
+                    weapon.barrel != null && weapon.barrel.IsChildOf(turret) && SourceOf(weapon.barrel) == mapped.barrel &&
+                    weapon.muzzle != null && weapon.muzzle.parent == weapon.barrel,
+                "武器の同期の Udon の参照が欠けているか、砲身が砲塔のリストの要素 0 の砲身ではありません。");
             Require(weapon.shells != null && weapon.shells.Length == YakimaTankSetupMath.ShellCount(settings.shellLifetime, settings.reloadTime) && weapon.shells.All(shell => shell != null && shell.weapon == weapon && shell.shellRenderer != null),
                 "武器の同期の Udon が、砲弾をそろえて持っていません。");
             YakimaTankHitbox[] hitboxes = root.GetComponentsInChildren<UdonBehaviour>(true)

@@ -112,16 +112,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     pending.Add(() => target.rightWheels = wheels);
                 }
 
-                if (request.TurretPath != null)
+                // 砲塔と砲身は、砲塔のリストの要素 0 に書く。要求の形（TurretPath・BarrelPath）は変えない。
+                if (request.TurretPath != null || request.BarrelPath != null)
                 {
-                    Transform turret = request.TurretPath.Length == 0 ? null : Resolve(request.TurretPath);
-                    pending.Add(() => target.turret = turret);
-                }
-
-                if (request.BarrelPath != null)
-                {
-                    Transform barrel = request.BarrelPath.Length == 0 ? null : Resolve(request.BarrelPath);
-                    pending.Add(() => target.barrel = barrel);
+                    Transform turret = request.TurretPath == null || request.TurretPath.Length == 0 ? null : Resolve(request.TurretPath);
+                    Transform barrel = request.BarrelPath == null || request.BarrelPath.Length == 0 ? null : Resolve(request.BarrelPath);
+                    pending.Add(() => target.SetFirstTurret(
+                        request.TurretPath == null ? target.FirstTurret?.turret : turret,
+                        request.BarrelPath == null ? target.FirstTurret?.barrel : barrel));
                 }
             }
             else if (request.BodyPath != null || request.LeftWheelPaths != null || request.RightWheelPaths != null)
