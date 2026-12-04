@@ -1,0 +1,381 @@
+using UdonSharp;
+using UnityEngine;
+using VRC.SDKBase;
+
+namespace Yakimannzyuu.YakimaTank
+{
+    /// <summary>
+    /// 走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01）。車両ごとに 1 つ置き、同期しない。
+    /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進める。
+    /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
+    /// </summary>
+    [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
+    public class YakimaTankVehicleEffects : UdonSharpBehaviour
+    {
+        /// <summary>速さの大きさがこれより小さい側は止まっているとみなす（m/s）。</summary>
+        public const float StopSpeed = 0.01f;
+
+        private const float FullTurn = 2f * Mathf.PI;
+
+        /// <summary>軸の長さがこれより短ければ、向きが決まらないとみなす。</summary>
+        private const float MinAxisLength = 1e-6f;
+
+        [Header("輪（Play 中に再適用できる）")]
+        [Tooltip("転輪と回すだけの輪を、その側の進んだ距離で回す")]
+        public bool animateRoadWheels;
+
+        [Tooltip("左の輪を回すローカルの軸")]
+        public Vector3 leftWheelAxis = Vector3.right;
+
+        [Tooltip("右の輪を回すローカルの軸")]
+        public Vector3 rightWheelAxis = Vector3.right;
+
+        [Tooltip("左の輪だけ回す向きを逆にする")]
+        public bool invertLeftWheels;
+
+        [Tooltip("右の輪だけ回す向きを逆にする")]
+        public bool invertRightWheels;
+
+        [Header("履帯（Play 中に再適用できる）")]
+        [Tooltip("左の履帯のクリップが 1 周する距離（m）")]
+        public float leftTrackCycleMeters = 1f;
+
+        [Tooltip("右の履帯のクリップが 1 周する距離（m）")]
+        public float rightTrackCycleMeters = 1f;
+
+        /// <summary>車両のルート。速度をこの前（+Z）と上（+Y）の向きに写す。</summary>
+        [Header("生成で決まる値")]
+        public Transform root;
+
+        public YakimaTankVehicleSync vehicleSync;
+
+        /// <summary>
+        /// 左右の履帯の中心の間隔の半分（m）。生成が転輪の中心から <see cref="HalfTrackWidth"/> で求める。回すだけの輪は入れない。
+        /// 表示の Transform の位置からは求めない。転輪の Transform の原点がメッシュの中心とは限らないため。
+        /// </summary>
+        public float halfTrackWidth;
+
+        /// <summary>表示用の転輪（生成 Prefab の中。WheelCollider とは別）と、その半径（m）。同じ順に並べる。</summary>
+        public Transform[] leftRoadWheels = new Transform[0];
+        public float[] leftRoadWheelRadii = new float[0];
+        public Transform[] rightRoadWheels = new Transform[0];
+        public float[] rightRoadWheelRadii = new float[0];
+
+        /// <summary>回すだけの輪（起動輪・誘導輪・上部転輪）と、その半径（m）。同じ側の距離・軸・反転で回す。</summary>
+        public Transform[] leftExtraWheels = new Transform[0];
+        public float[] leftExtraWheelRadii = new float[0];
+        public Transform[] rightExtraWheels = new Transform[0];
+        public float[] rightExtraWheelRadii = new float[0];
+
+        /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
+        [Header("状態（実行中に変わる）")]
+        public float leftSpeed;
+        public float rightSpeed;
+
+        /// <summary>左右の履帯の位相（0 以上 1 未満）。</summary>
+        public float leftTrackPhase;
+        public float rightTrackPhase;
+
+        private bool _prepared;
+        private bool _skipDistance = true;
+        private bool _wheelsTurned;
+
+        private Transform[] _leftWheels;
+        private Quaternion[] _leftBases;
+        private float[] _leftRadii;
+        private float[] _leftAngles;
+        private Transform[] _rightWheels;
+        private Quaternion[] _rightBases;
+        private float[] _rightRadii;
+        private float[] _rightAngles;
+
+        private void Start()
+        {
+            _ResetDriveDisplay();
+        }
+
+        private void Update()
+        {
+            if (!Utilities.IsValid(vehicleSync))
+            {
+                return;
+            }
+
+            _Advance(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), Time.deltaTime);
+        }
+
+        /// <summary>
+        /// 走行表示の初期化。輪を初期の向きに、履帯の位相を 0 に戻し、次のフレームは距離を加えない。
+        /// 復活と、Play 中の再適用の後に呼ぶ。
+        /// </summary>
+        public void _ResetDriveDisplay()
+        {
+            _Prepare();
+            _RestoreWheels();
+            leftSpeed = 0f;
+            rightSpeed = 0f;
+            leftTrackPhase = 0f;
+            rightTrackPhase = 0f;
+            _skipDistance = true;
+        }
+
+        /// <summary>表示用の速度（m/s）と角速度（rad/s。どちらもワールドの向き）で、1 フレーム分進める。</summary>
+        public void _Advance(Vector3 velocity, Vector3 angularVelocity, float deltaTime)
+        {
+            _Prepare();
+            if (!Utilities.IsValid(root))
+            {
+                return;
+            }
+
+            float forward = ForwardSpeed(velocity, root.forward);
+            float yaw = YawRate(angularVelocity, root.up);
+            leftSpeed = StopIfSlow(LeftTrackSpeed(forward, yaw, halfTrackWidth));
+            rightSpeed = StopIfSlow(RightTrackSpeed(forward, yaw, halfTrackWidth));
+            float elapsed = _skipDistance ? 0f : deltaTime;
+            _skipDistance = false;
+            float leftDistance = leftSpeed * elapsed;
+            float rightDistance = rightSpeed * elapsed;
+
+            // 反転は輪の取り付けの向きにだけ掛け、履帯には掛けない。履帯の正の向きはクリップが決める（SPEC 1.3）。
+            leftTrackPhase = AdvancePhase(leftTrackPhase, leftDistance, leftTrackCycleMeters);
+            rightTrackPhase = AdvancePhase(rightTrackPhase, rightDistance, rightTrackCycleMeters);
+
+            if (!animateRoadWheels)
+            {
+                if (_wheelsTurned)
+                {
+                    _RestoreWheels();
+                }
+
+                return;
+            }
+
+            TurnWheels(_leftWheels, _leftBases, _leftRadii, _leftAngles, leftDistance, leftWheelAxis, invertLeftWheels);
+            TurnWheels(_rightWheels, _rightBases, _rightRadii, _rightAngles, rightDistance, rightWheelAxis, invertRightWheels);
+            _wheelsTurned = true;
+        }
+
+        /// <summary>
+        /// 輪を並べ、初期の向きを覚える（最初の 1 回だけ）。初期の向きは生成から渡さず、回す前の向きを読む。
+        /// 生成 Prefab の向きがそのまま初期の向きなので、配線を増やさずに済むため。
+        /// </summary>
+        private void _Prepare()
+        {
+            if (_prepared)
+            {
+                return;
+            }
+
+            _prepared = true;
+            _leftWheels = JoinWheels(leftRoadWheels, leftExtraWheels);
+            _leftRadii = JoinRadii(leftRoadWheels, leftRoadWheelRadii, leftExtraWheels, leftExtraWheelRadii);
+            _leftBases = CaptureRotations(_leftWheels);
+            _leftAngles = new float[_leftWheels.Length];
+            _rightWheels = JoinWheels(rightRoadWheels, rightExtraWheels);
+            _rightRadii = JoinRadii(rightRoadWheels, rightRoadWheelRadii, rightExtraWheels, rightExtraWheelRadii);
+            _rightBases = CaptureRotations(_rightWheels);
+            _rightAngles = new float[_rightWheels.Length];
+        }
+
+        private void _RestoreWheels()
+        {
+            RestoreWheels(_leftWheels, _leftBases, _leftAngles);
+            RestoreWheels(_rightWheels, _rightBases, _rightAngles);
+            _wheelsTurned = false;
+        }
+
+        // ---- 計算（EditMode で確かめる） ----
+
+        /// <summary>前進の速さ v（m/s）。速度を車両のルートの前の向きに写す。</summary>
+        public static float ForwardSpeed(Vector3 velocity, Vector3 forward)
+        {
+            return Vector3.Dot(velocity, forward);
+        }
+
+        /// <summary>旋回の速さ ω（rad/s、右旋回が正）。角速度を車両のルートの上の向きに写す。</summary>
+        public static float YawRate(Vector3 angularVelocity, Vector3 up)
+        {
+            return Vector3.Dot(angularVelocity, up);
+        }
+
+        /// <summary>左の履帯の速さ uL = v + ωb。</summary>
+        public static float LeftTrackSpeed(float forwardSpeed, float yawRate, float halfWidth)
+        {
+            return forwardSpeed + yawRate * halfWidth;
+        }
+
+        /// <summary>右の履帯の速さ uR = v − ωb。</summary>
+        public static float RightTrackSpeed(float forwardSpeed, float yawRate, float halfWidth)
+        {
+            return forwardSpeed - yawRate * halfWidth;
+        }
+
+        /// <summary>大きさが <see cref="StopSpeed"/> より小さい速さと、有限でない速さは 0 にする。</summary>
+        public static float StopIfSlow(float speed)
+        {
+            float size = Mathf.Abs(speed);
+            return size >= StopSpeed && size <= float.MaxValue ? speed : 0f;
+        }
+
+        /// <summary>
+        /// 左右の履帯の中心の間隔の半分 b。転輪の中心の x（車両のルートの座標）を側ごとに平均し、左右の差の半分にする。
+        /// 片側に転輪がなければ 0。
+        /// </summary>
+        public static float HalfTrackWidth(float[] leftX, float[] rightX)
+        {
+            if (leftX == null || rightX == null || leftX.Length == 0 || rightX.Length == 0)
+            {
+                return 0f;
+            }
+
+            return Mathf.Abs(Average(rightX) - Average(leftX)) * 0.5f;
+        }
+
+        /// <summary>輪の角度（rad）に、進んだ距離 ÷ 半径を足し、0 以上 2π 未満に折り返す。半径か距離が使えなければ角度を変えない。</summary>
+        public static float AdvanceAngle(float angle, float distance, float radius)
+        {
+            if (!(radius > 0f) || !IsFinite(radius) || !IsFinite(distance))
+            {
+                return angle;
+            }
+
+            float next = angle + distance / radius;
+            float wrapped = next - Mathf.Floor(next / FullTurn) * FullTurn;
+            return wrapped >= 0f && wrapped < FullTurn ? wrapped : 0f;
+        }
+
+        /// <summary>履帯の位相 φ' = frac(φ + 距離 ÷ 周期)。周期か距離が使えなければ位相を変えない。</summary>
+        public static float AdvancePhase(float phase, float distance, float cycle)
+        {
+            if (!(cycle > 0f) || !IsFinite(cycle) || !IsFinite(distance))
+            {
+                return phase;
+            }
+
+            float next = phase + distance / cycle;
+            float fraction = next - Mathf.Floor(next);
+
+            // 0 のわずかに手前は、丸めで 1 になる。位相 0 と 1 は同じ姿勢なので 0 にする。
+            return fraction >= 0f && fraction < 1f ? fraction : 0f;
+        }
+
+        /// <summary>初期の向きに、ローカルの軸まわりの回転を掛ける。反転なら逆に回す。軸が使えなければ初期の向きのまま。</summary>
+        public static Quaternion WheelRotation(Quaternion baseRotation, Vector3 axis, float angle, bool invert)
+        {
+            float length = axis.magnitude;
+            if (!(length > MinAxisLength) || !IsFinite(length))
+            {
+                return baseRotation;
+            }
+
+            float degrees = (invert ? -angle : angle) * Mathf.Rad2Deg;
+            return baseRotation * Quaternion.AngleAxis(degrees, axis / length);
+        }
+
+        /// <summary>その側の輪を、進んだ距離だけ回す。参照のない輪と、半径の使えない輪は飛ばす。</summary>
+        public static void TurnWheels(Transform[] wheels, Quaternion[] bases, float[] radii, float[] angles, float distance, Vector3 axis, bool invert)
+        {
+            if (distance == 0f)
+            {
+                return;
+            }
+
+            for (int index = 0; index < wheels.Length; index++)
+            {
+                Transform wheel = wheels[index];
+                if (!Utilities.IsValid(wheel))
+                {
+                    continue;
+                }
+
+                angles[index] = AdvanceAngle(angles[index], distance, radii[index]);
+                wheel.localRotation = WheelRotation(bases[index], axis, angles[index], invert);
+            }
+        }
+
+        /// <summary>輪を初期の向きに戻し、角度を 0 にする。</summary>
+        public static void RestoreWheels(Transform[] wheels, Quaternion[] bases, float[] angles)
+        {
+            for (int index = 0; index < wheels.Length; index++)
+            {
+                angles[index] = 0f;
+                Transform wheel = wheels[index];
+                if (Utilities.IsValid(wheel))
+                {
+                    wheel.localRotation = bases[index];
+                }
+            }
+        }
+
+        public static bool IsFinite(float value)
+        {
+            return Mathf.Abs(value) <= float.MaxValue;
+        }
+
+        private static float Average(float[] values)
+        {
+            float sum = 0f;
+            for (int index = 0; index < values.Length; index++)
+            {
+                sum += values[index];
+            }
+
+            return sum / values.Length;
+        }
+
+        private static int CountOf(Transform[] wheels)
+        {
+            return wheels == null ? 0 : wheels.Length;
+        }
+
+        private static Transform[] JoinWheels(Transform[] road, Transform[] extra)
+        {
+            int roadCount = CountOf(road);
+            int extraCount = CountOf(extra);
+            Transform[] joined = new Transform[roadCount + extraCount];
+            for (int index = 0; index < roadCount; index++)
+            {
+                joined[index] = road[index];
+            }
+
+            for (int index = 0; index < extraCount; index++)
+            {
+                joined[roadCount + index] = extra[index];
+            }
+
+            return joined;
+        }
+
+        /// <summary>輪と同じ順に半径を並べる。半径の配列が輪より短ければ、足りない輪の半径は 0（回さない）。</summary>
+        private static float[] JoinRadii(Transform[] road, float[] roadRadii, Transform[] extra, float[] extraRadii)
+        {
+            int roadCount = CountOf(road);
+            int extraCount = CountOf(extra);
+            float[] joined = new float[roadCount + extraCount];
+            for (int index = 0; index < roadCount; index++)
+            {
+                joined[index] = roadRadii != null && index < roadRadii.Length ? roadRadii[index] : 0f;
+            }
+
+            for (int index = 0; index < extraCount; index++)
+            {
+                joined[roadCount + index] = extraRadii != null && index < extraRadii.Length ? extraRadii[index] : 0f;
+            }
+
+            return joined;
+        }
+
+        private static Quaternion[] CaptureRotations(Transform[] wheels)
+        {
+            Quaternion[] rotations = new Quaternion[wheels.Length];
+            for (int index = 0; index < wheels.Length; index++)
+            {
+                Transform wheel = wheels[index];
+                rotations[index] = Utilities.IsValid(wheel) ? wheel.localRotation : Quaternion.identity;
+            }
+
+            return rotations;
+        }
+    }
+}
