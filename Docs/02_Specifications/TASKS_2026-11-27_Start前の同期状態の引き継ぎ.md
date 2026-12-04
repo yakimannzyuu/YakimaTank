@@ -15,7 +15,7 @@
 - [x] T4　武器の初回受信を修正し、T2を通す。（2026-12-04。`293af12`）
 - [x] T5　通常受信の回帰、通信形式の比較、コンパイル・EditMode・PlayMode の結果を記録する。（2026-12-04。下の「検証の記録」）
 - [ ] T6　VRChatで途中参加と乗車を確認する（AC1・AC4）。
-- [ ] リリース時に版を3か所に反映し、最終の検証結果とともに実装差分をレビューする（SPEC §4）。（版は `9a2e7bc` で 0.6.2 に反映。レビューは PR の前に行う）
+- [x] リリース時に版を3か所に反映し、最終の検証結果とともに実装差分をレビューする（SPEC §4）。（2026-12-04。版は `9a2e7bc` で 0.6.2 に反映。`origin/Prototype1.0` との差分を reviewer で見て、要修正 2 件を直した）
 
 ## 依存順と次へ進む条件
 
@@ -100,8 +100,8 @@
 |---|---|---|
 | C# のコンパイル | `648608666fa14ce9ae4139c77b634d6e` | 成功。世代 226、エラー 0・警告 0 |
 | UdonSharp のコンパイル | `c21231f2c829481aad9a51b6c8593440` | 成功。エラー 0、27 プログラム成功 |
-| EditMode（全件） | `67742eeb49b34417a376b335cf8dbfed` | 341 件すべて合格（失敗 0・スキップ 0） |
-| PlayMode（全件） | `8fa2e55a49294357a5d6c1e1bdc35619` | 200 件すべて合格（失敗 0・スキップ 0） |
+| EditMode（パッケージの Editor テストのアセンブリ `Yakimannzyuu.YakimaTank.Editor.Tests` の全件） | `67742eeb49b34417a376b335cf8dbfed` | 341 件すべて合格（失敗 0・スキップ 0） |
+| PlayMode（アセンブリを絞らない全件） | `8fa2e55a49294357a5d6c1e1bdc35619` | 200 件すべて合格（失敗 0・スキップ 0） |
 
 | AC | 証拠 | 結果 |
 |---|---|---|
@@ -109,7 +109,7 @@
 | AC2 | 上の表の AC2 の 2 件と「保留」の 1 件 | 修正前は失敗（`3e6534c5…`）、修正後は合格（`8fa2e55a…`） |
 | AC3 | 上の表の AC3 の 2 件 | 同上 |
 | AC4 | 自動：上の表の AC4 の 1 件。人間確認：T6 | 自動は同上。人間確認（A・B 両画面）は未確認 |
-| 回帰 | 自分がオーナーの 2 件・生存の対照、既存の PlayMode（通常の初回受信・同時刻と古い時刻・保留・所有権の移行）、EditMode の `YakimaTankSyncMathTests`・`YakimaTankWeaponMathTests`・`YakimaTankLifeMathTests` | 上の全件（200・341）に含まれ、合格 |
+| 回帰 | 自分がオーナーの 2 件・生存の対照、既存の PlayMode（通常の初回受信・同時刻と古い時刻・保留・所有権の移行）、EditMode の `YakimaTankSyncMathTests`・`YakimaTankWeaponMathTests`・`YakimaTankLifeMathTests` | 上の PlayMode 200 件・EditMode 341 件に含まれ、合格 |
 
 - 通信の形式（ソースの比較）：`origin/Prototype1.0` との差分で、`[UdonSynced]` のフィールド（属性・型・順・個数）、`SyncFormat`、送る側の `OnPreSerialization`、ネットワークのイベント、`YakimaTankSetupSettings` と設定アセットに変更がない。足したフィールドは同期しない private だけ。ネットワーク上のバイト列は実測していない。
 
@@ -119,6 +119,6 @@
 
 ## 再開の状態
 
-- 完了：T0〜T5（2026-12-04）。版を 0.6.2 に反映（`9a2e7bc`）。
-- 次：reviewer を通して、`Prototype1.0` に PR を出す。やきまが T6 で AC1・AC4 を VRChat の 2 クライアントで確かめ、上の「T6（VRChat）」に書く。
+- 完了：T0〜T5 と版の反映・レビュー（2026-12-04。版は `9a2e7bc`）。
+- 次：`Prototype1.0` への PR。やきまが T6 で AC1・AC4 を VRChat の 2 クライアントで確かめ、上の「T6（VRChat）」に書く。
 - VRChatでの確認：v0.6.2 は未確認。
