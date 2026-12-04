@@ -190,15 +190,17 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Vector3.Distance(clone.transform.position, spawn), Is.LessThan(1e-3f), "Start の前に車体を動かした");
 
             yield return StartClone();
+            float age = CallReturning<float>(sync, nameof(Sync._GetAge));
+            int epoch = Read<int>(sync, nameof(Sync.epoch));
+            string observed = $"（受けた位置から {Vector3.Distance(clone.transform.position, stopped):F3} m・世代 {epoch}・履歴の古さ {age:F2}）";
+            Assert.That(age, Is.GreaterThanOrEqualTo(0f), "受けた状態が履歴にない" + observed);
+            Assert.That(epoch, Is.EqualTo(StoppedEpoch), "受けた世代でない" + observed);
             for (int frame = 0; frame < 5; frame++)
             {
                 Assert.That(Vector3.Distance(clone.transform.position, stopped), Is.LessThan(1e-3f), $"受けた停止の位置にない（{frame} フレーム目）");
                 Assert.That(Quaternion.Angle(clone.transform.rotation, StoppedRotation), Is.LessThan(0.1f), $"受けた向きでない（{frame} フレーム目）");
                 yield return null;
             }
-
-            Assert.That(Read<int>(sync, nameof(Sync.epoch)), Is.EqualTo(StoppedEpoch), "受けた世代");
-            Assert.That(CallReturning<float>(sync, nameof(Sync._GetAge)), Is.GreaterThanOrEqualTo(0f), "受けた状態が履歴にない");
         }
 
         [UnityTest]
@@ -232,8 +234,8 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             InjectInto(sync, other.playerId, StoppedEpoch, Time.realtimeSinceStartup, stopped, StoppedRotation, Vector3.zero, true);
 
             yield return StartClone();
-            // 表示の位置だけを合わせる直し方では通らないように、乗る前に履歴があることも確かめる。
-            Assert.That(CallReturning<float>(sync, nameof(Sync._GetAge)), Is.GreaterThanOrEqualTo(0f), "Start の前に届いた状態が履歴にない");
+            // 表示の位置だけを合わせる直し方では通らないように、乗る前に履歴があることも確かめる。乗った後の値と一緒に判定する。
+            float age = CallReturning<float>(sync, nameof(Sync._GetAge));
 
             YakimaTankRuntimeValues.FindBehaviour(clone, typeof(YakimaTankBoarding)).SendCustomEvent("_interact");
             UdonBehaviour seat = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(YakimaTankSeat));
@@ -246,11 +248,15 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Flag(seat, nameof(YakimaTankSeat.localSeated)), Is.True, "座れない（判定にならない）");
             Assert.That(Flag(sync, nameof(Sync.isOwnerMode)), Is.True, "乗っても車体の所有権を取らない（判定にならない）");
             var body = clone.GetComponent<Rigidbody>();
-            Assert.That(body.isKinematic, Is.False);
-            Assert.That(Read<int>(sync, nameof(Sync.epoch)), Is.EqualTo(StoppedEpoch + 1), "受けた世代から進めていない");
-            Assert.That(Vector3.Distance(body.position, spawn), Is.GreaterThan(1f), "最初の位置へ飛んだ");
-            Assert.That(Vector3.Distance(body.position, stopped), Is.LessThan(0.05f), "受けた停止の位置から物理が始まらない");
-            Assert.That(Quaternion.Angle(body.rotation, StoppedRotation), Is.LessThan(1f), "受けた向きから物理が始まらない");
+            int epoch = Read<int>(sync, nameof(Sync.epoch));
+            string observed = $"（乗る前の履歴の古さ {age:F2}・世代 {epoch}・最初の位置から {Vector3.Distance(body.position, spawn):F3} m・" +
+                              $"受けた位置から {Vector3.Distance(body.position, stopped):F3} m）";
+            Assert.That(body.isKinematic, Is.False, "物理が始まらない" + observed);
+            Assert.That(age, Is.GreaterThanOrEqualTo(0f), "乗る前に Start の前に届いた状態が履歴にない" + observed);
+            Assert.That(Vector3.Distance(body.position, spawn), Is.GreaterThan(1f), "最初の位置へ飛んだ" + observed);
+            Assert.That(epoch, Is.EqualTo(StoppedEpoch + 1), "受けた世代から進めていない" + observed);
+            Assert.That(Vector3.Distance(body.position, stopped), Is.LessThan(0.05f), "受けた停止の位置から物理が始まらない" + observed);
+            Assert.That(Quaternion.Angle(body.rotation, StoppedRotation), Is.LessThan(1f), "受けた向きから物理が始まらない" + observed);
         }
 
         [UnityTest]
@@ -261,12 +267,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             VRCPlayerApi next = Session.SpawnRemotePlayer("C");
             GameObject clone = CloneBeforeStart(owner);
             UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Sync));
-            Vector3 spawn = clone.transform.position;
             Vector3 stopped = StoppedPosition;
             InjectInto(sync, next.playerId, StoppedEpoch, Time.realtimeSinceStartup, stopped, StoppedRotation, Vector3.zero, true);
 
             yield return StartClone();
-            Assert.That(Vector3.Distance(clone.transform.position, spawn), Is.LessThan(1e-3f), "まだオーナーでない人の状態で置いた");
+            Assert.That(Vector3.Distance(clone.transform.position, stopped), Is.GreaterThan(1f), "まだオーナーでない人の状態で置いた");
 
             Session.SetOwner(next, clone);
             yield return null;

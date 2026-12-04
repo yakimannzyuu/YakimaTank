@@ -203,13 +203,16 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(0f), "Start の前に角度を変えた");
 
             yield return StartClone();
-            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(30f).Within(0.01f), "Start の前に届いた左右の角度");
-            Assert.That(Read<float>(weapon, nameof(Weapon.pitch)), Is.EqualTo(5f).Within(0.01f), "Start の前に届いた上下の角度");
-            Assert.That(TurretYaw(clone, weapon), Is.EqualTo(30f).Within(0.5f), "砲塔が届いた角度を向いていない");
-            Assert.That(Flag(weapon, nameof(Weapon.loaded)), Is.False, "Start の前に届いた装填中");
-            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(7), "Start の前に届いた発射の番号");
-            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "途中参加で過去の発射を出した");
-            Assert.That(ActiveShells(clone, false), Is.EqualTo(0), "途中参加で過去の砲弾が飛んでいる");
+            string observed = $"（左右 {Read<float>(weapon, nameof(Weapon.yaw)):F2}・上下 {Read<float>(weapon, nameof(Weapon.pitch)):F2}・" +
+                              $"砲塔 {TurretYaw(clone, weapon):F2}・装填 {Flag(weapon, nameof(Weapon.loaded))}・番号 {Read<int>(weapon, nameof(Weapon.fireNumber))}・" +
+                              $"出した発射 {Read<int>(weapon, nameof(Weapon.shownFires))}・見た目の砲弾 {ActiveShells(clone, false)}）";
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "途中参加で過去の発射を出した" + observed);
+            Assert.That(ActiveShells(clone, false), Is.EqualTo(0), "途中参加で過去の砲弾が飛んでいる" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(30f).Within(0.01f), "Start の前に届いた左右の角度" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.pitch)), Is.EqualTo(5f).Within(0.01f), "Start の前に届いた上下の角度" + observed);
+            Assert.That(TurretYaw(clone, weapon), Is.EqualTo(30f).Within(0.5f), "砲塔が届いた角度を向いていない" + observed);
+            Assert.That(Flag(weapon, nameof(Weapon.loaded)), Is.False, "Start の前に届いた装填中" + observed);
+            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(7), "Start の前に届いた発射の番号" + observed);
 
             InjectWeapon(weapon, now + 0.1f, 30f, 5f, true, 7, position, direction);
             Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "同じ番号の送り直しで過去の発射を出した");
@@ -239,10 +242,12 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             InjectWeapon(weapon, now + 0.1f, 60f, 90f, false, 9, position, Vector3.forward);
 
             yield return StartClone();
-            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(30f).Within(0.01f), "最新の有効な状態の角度でない");
-            Assert.That(Read<float>(weapon, nameof(Weapon.pitch)), Is.EqualTo(5f).Within(0.01f));
-            Assert.That(Flag(weapon, nameof(Weapon.loaded)), Is.True);
-            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(8), "古い番号か不正な状態の番号を使った");
+            string observed = $"（左右 {Read<float>(weapon, nameof(Weapon.yaw)):F2}・上下 {Read<float>(weapon, nameof(Weapon.pitch)):F2}・" +
+                              $"装填 {Flag(weapon, nameof(Weapon.loaded))}・番号 {Read<int>(weapon, nameof(Weapon.fireNumber))}）";
+            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(8), "最新の有効な状態の番号でない" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(30f).Within(0.01f), "最新の有効な状態の角度でない" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.pitch)), Is.EqualTo(5f).Within(0.01f), observed);
+            Assert.That(Flag(weapon, nameof(Weapon.loaded)), Is.True, observed);
 
             InjectWeapon(weapon, now + 0.2f, 30f, 5f, true, 8, position, Vector3.forward);
             Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "Start の前に届いた番号の送り直しで過去の発射を出した");
