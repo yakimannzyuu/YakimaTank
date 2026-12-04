@@ -999,5 +999,353 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankSettingsWriter.Write(path, new SettingsRequest { TurretPath = string.Empty, BarrelPath = string.Empty }).Errors, Is.Empty);
             Assert.That(settings.turrets, Is.Empty, "両方を空にする要求で要素を作った");
         }
+
+        // ---- 型つきの書き込み（#14 T3） ----
+
+        /// <summary>演出の素材と部位。</summary>
+        private sealed class EffectAssets
+        {
+            public GameObject Model;
+            public AudioClip Engine;
+            public AudioClip Fire;
+            public AnimationClip LeftClip;
+            public AnimationClip RightClip;
+            public string ClipsPath;
+            public GameObject Flash;
+            public GameObject Impact;
+            public GameObject Destroyed;
+            public GameObject Burst;
+        }
+
+        private EffectAssets CreateEffectAssets()
+        {
+            AnimationClip[] clips = _workspace.CreateClips("Tracks", "LeftTrack", "RightTrack");
+            return new EffectAssets
+            {
+                Model = _workspace.CreateModel("EffectTank", withEffectParts: true),
+                Engine = _workspace.CreateAudioClip("Engine"),
+                Fire = _workspace.CreateAudioClip("Fire"),
+                LeftClip = clips[0],
+                RightClip = clips[1],
+                ClipsPath = AssetDatabase.GetAssetPath(clips[0]),
+                Flash = _workspace.CreateEffectPrefab("Flash"),
+                Impact = _workspace.CreateEffectPrefab("Impact"),
+                Destroyed = _workspace.CreateEffectPrefab("Destroyed"),
+                Burst = _workspace.CreateEffectPrefab("Burst")
+            };
+        }
+
+        private static SettingsAssetReference Ref(Object asset, string name = null)
+        {
+            return new SettingsAssetReference { Path = AssetDatabase.GetAssetPath(asset), Name = name };
+        }
+
+        /// <summary>演出の素材と対象と回すだけの輪を全部書く要求。</summary>
+        private static SettingsRequest FullEffectsRequest(EffectAssets assets)
+        {
+            var request = new SettingsRequest();
+            request.Assets[nameof(YakimaTankSetupSettings.engineLoopClip)] = Ref(assets.Engine);
+            request.Assets[nameof(YakimaTankSetupSettings.fireClip)] = Ref(assets.Fire);
+            request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = Ref(assets.LeftClip, "LeftTrack");
+            request.Assets[nameof(YakimaTankSetupSettings.rightTrackClip)] = Ref(assets.RightClip, "RightTrack");
+            request.Assets[nameof(YakimaTankSetupSettings.muzzleFlashPrefab)] = Ref(assets.Flash);
+            request.Assets[nameof(YakimaTankSetupSettings.impactEffectPrefab)] = Ref(assets.Impact);
+            request.Assets[nameof(YakimaTankSetupSettings.destroyedEffectPrefab)] = Ref(assets.Destroyed);
+            request.Assets[nameof(YakimaTankSetupSettings.destroyedBurstPrefab)] = Ref(assets.Burst);
+            request.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
+            request.ModelReferences[nameof(YakimaTankSetupSettings.rightTrackTarget)] = TestWorkspace.RightTrackPath;
+            request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "LeftExtra/Wheel[1]", "LeftExtra/Wheel[0]" };
+            request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.rightExtraWheels)] = new[] { "RightExtra/Wheel" };
+            return request;
+        }
+
+        [Test]
+        public void 音と複数のクリップとエフェクトと左右の対象と回すだけの輪を書くと保存して読み直しても同じ参照になる()
+        {
+            EffectAssets assets = CreateEffectAssets();
+            YakimaTankSetupSettings settings = _workspace.CreateSettings(assets.Model, "Effects");
+            Transform root = assets.Model.transform;
+            Transform[] leftWheels = settings.leftWheels.ToArray();
+            SettingsRequest request = FullEffectsRequest(assets);
+            request.Values[nameof(YakimaTankSetupSettings.animateRoadWheels)] = true;
+            request.Values[nameof(YakimaTankSetupSettings.invertRightWheels)] = true;
+            request.Values[nameof(YakimaTankSetupSettings.rightTrackCycleMeters)] = 2.5;
+            request.Values[nameof(YakimaTankSetupSettings.leftWheelAxis)] = new object[] { 0, 1, 0 };
+
+            SettingsWriteResult result = YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), request);
+
+            Assert.That(result.Errors, Is.Empty);
+            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+            Assert.That(reloaded.engineLoopClip, Is.SameAs(assets.Engine));
+            Assert.That(reloaded.fireClip, Is.SameAs(assets.Fire));
+            Assert.That(reloaded.leftTrackClip, Is.SameAs(assets.LeftClip), "同じファイルの中のクリップを名前で選ぶ");
+            Assert.That(reloaded.rightTrackClip, Is.SameAs(assets.RightClip));
+            Assert.That(reloaded.muzzleFlashPrefab, Is.SameAs(assets.Flash));
+            Assert.That(reloaded.impactEffectPrefab, Is.SameAs(assets.Impact));
+            Assert.That(reloaded.destroyedEffectPrefab, Is.SameAs(assets.Destroyed));
+            Assert.That(reloaded.destroyedBurstPrefab, Is.SameAs(assets.Burst));
+            Assert.That(reloaded.leftTrackTarget, Is.SameAs(root.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>()));
+            Assert.That(reloaded.rightTrackTarget, Is.SameAs(root.Find(TestWorkspace.RightTrackPath).GetComponent<SkinnedMeshRenderer>()));
+            Assert.That(reloaded.leftExtraWheels, Is.EqualTo(new[] { root.Find("LeftExtra").GetChild(1), root.Find("LeftExtra").GetChild(0) }), "書いた順番のまま");
+            Assert.That(reloaded.rightExtraWheels, Is.EqualTo(new[] { root.Find("RightExtra").GetChild(0) }));
+            Assert.That(reloaded.animateRoadWheels, Is.True);
+            Assert.That(reloaded.invertLeftWheels, Is.False);
+            Assert.That(reloaded.invertRightWheels, Is.True);
+            Assert.That(reloaded.rightTrackCycleMeters, Is.EqualTo(2.5f));
+            Assert.That(reloaded.leftWheelAxis, Is.EqualTo(Vector3.up));
+            Assert.That(reloaded.leftWheels, Is.EqualTo(leftWheels), "書かない対応は変えない");
+        }
+
+        [Test]
+        public void 省略した項目は今の値を残し値をnullにした項目は空にする()
+        {
+            EffectAssets assets = CreateEffectAssets();
+            YakimaTankSetupSettings settings = _workspace.CreateSettings(assets.Model, "Effects");
+            string path = AssetDatabase.GetAssetPath(settings);
+            Assert.That(YakimaTankSettingsWriter.Write(path, FullEffectsRequest(assets)).Errors, Is.Empty);
+            Transform turret = assets.Model.transform.Find(TestWorkspace.TurretPath);
+
+            var clear = new SettingsRequest();
+            clear.Assets[nameof(YakimaTankSetupSettings.engineLoopClip)] = null;
+            clear.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = null;
+            clear.Assets[nameof(YakimaTankSetupSettings.muzzleFlashPrefab)] = null;
+            clear.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = null;
+            clear.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = null;
+            clear.ModelReferences[YakimaTankSetupValidator.BarrelField] = null;
+            SettingsWriteResult result = YakimaTankSettingsWriter.Write(path, clear);
+
+            Assert.That(result.Errors, Is.Empty);
+            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+            Assert.That(reloaded.engineLoopClip == null, Is.True);
+            Assert.That(reloaded.leftTrackClip == null, Is.True);
+            Assert.That(reloaded.muzzleFlashPrefab == null, Is.True);
+            Assert.That(reloaded.leftTrackTarget == null, Is.True);
+            Assert.That(reloaded.leftExtraWheels, Is.Empty);
+            Assert.That(reloaded.FirstTurret.barrel == null, Is.True);
+            Assert.That(reloaded.fireClip, Is.SameAs(assets.Fire), "省略した素材は残す");
+            Assert.That(reloaded.rightTrackClip, Is.SameAs(assets.RightClip));
+            Assert.That(reloaded.impactEffectPrefab, Is.SameAs(assets.Impact));
+            Assert.That(reloaded.rightTrackTarget, Is.Not.Null, "省略した対象は残す");
+            Assert.That(reloaded.rightExtraWheels, Has.Length.EqualTo(1), "省略した輪は残す");
+            Assert.That(reloaded.FirstTurret.turret, Is.SameAs(turret), "省略した砲塔は残す");
+        }
+
+        [TestCase("型の違う素材")]
+        [TestCase("1つに決まらないクリップ")]
+        [TestCase("ないサブアセット")]
+        [TestCase("ないファイルの素材")]
+        [TestCase("書けない素材の項目")]
+        [TestCase("Prefabの項目にクリップ")]
+        [TestCase("解けない回すだけの輪")]
+        [TestCase("回すだけの輪の配列の中の空")]
+        [TestCase("SkinnedMeshRendererのない対象")]
+        [TestCase("要素0の砲口")]
+        [TestCase("要素1の砲身")]
+        [TestCase("2通りで指した砲塔")]
+        [TestCase("書けない参照の項目")]
+        [TestCase("boolの項目に数")]
+        [TestCase("数の項目にbool")]
+        [TestCase("許していないbool")]
+        public void 不正な指定が1つでもあればほかの項目もファイルも変えない(string invalid)
+        {
+            EffectAssets assets = CreateEffectAssets();
+            YakimaTankSetupSettings settings = _workspace.CreateSettings(assets.Model, "Effects");
+            string path = TestWorkspace.Save(settings);
+            string before = TestWorkspace.Hash(path);
+            float massBefore = settings.mass;
+            Transform barrelBefore = settings.FirstTurret.barrel;
+
+            var request = new SettingsRequest { BarrelPath = "Hull" };
+            request.Values[nameof(YakimaTankSetupSettings.mass)] = 1500.0;
+            request.Values[nameof(YakimaTankSetupSettings.animateRoadWheels)] = true;
+            request.Assets[nameof(YakimaTankSetupSettings.fireClip)] = Ref(assets.Fire);
+            request.Assets[nameof(YakimaTankSetupSettings.rightTrackClip)] = Ref(assets.RightClip, "RightTrack");
+            request.ModelReferences[nameof(YakimaTankSetupSettings.rightTrackTarget)] = TestWorkspace.RightTrackPath;
+            request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.rightExtraWheels)] = new[] { "RightExtra/Wheel" };
+            switch (invalid)
+            {
+                case "型の違う素材":
+                    request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = Ref(assets.Engine);
+                    break;
+                case "1つに決まらないクリップ":
+                    request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = assets.ClipsPath };
+                    break;
+                case "ないサブアセット":
+                    request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = assets.ClipsPath, Name = "NoSuchClip" };
+                    break;
+                case "ないファイルの素材":
+                    request.Assets[nameof(YakimaTankSetupSettings.engineLoopClip)] = new SettingsAssetReference { Path = _workspace.Folder + "/NoSuch.wav" };
+                    break;
+                case "書けない素材の項目":
+                    request.Assets[nameof(YakimaTankSetupSettings.modelPrefab)] = Ref(assets.Model);
+                    break;
+                case "Prefabの項目にクリップ":
+                    request.Assets[nameof(YakimaTankSetupSettings.impactEffectPrefab)] = Ref(assets.LeftClip, "LeftTrack");
+                    break;
+                case "解けない回すだけの輪":
+                    request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "LeftExtra/Wheel" };
+                    break;
+                case "回すだけの輪の配列の中の空":
+                    request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "LeftExtra/Wheel[0]", null };
+                    break;
+                case "SkinnedMeshRendererのない対象":
+                    request.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = "Hull";
+                    break;
+                case "要素0の砲口":
+                    request.ModelReferences[YakimaTankSetupValidator.ElementField(nameof(YakimaTankSetupSettings.turrets), 0, nameof(YakimaTankTurretEntry.muzzle))] = TestWorkspace.BarrelPath;
+                    break;
+                case "要素1の砲身":
+                    request.ModelReferences[YakimaTankSetupValidator.ElementField(nameof(YakimaTankSetupSettings.turrets), 1, nameof(YakimaTankTurretEntry.barrel))] = TestWorkspace.BarrelPath;
+                    break;
+                case "2通りで指した砲塔":
+                    request.ModelReferences[YakimaTankSetupValidator.BarrelField] = TestWorkspace.BarrelPath;
+                    break;
+                case "書けない参照の項目":
+                    request.ModelReferences[nameof(YakimaTankSetupSettings.body)] = "Hull";
+                    break;
+                case "boolの項目に数":
+                    request.Values[nameof(YakimaTankSetupSettings.invertLeftWheels)] = 1.0;
+                    break;
+                case "数の項目にbool":
+                    request.Values[nameof(YakimaTankSetupSettings.engineFullPitch)] = true;
+                    break;
+                case "許していないbool":
+                    request.Values[nameof(YakimaTankSetupSettings.hasPlacement)] = true;
+                    break;
+                default:
+                    Assert.Fail("テストの場合がない: " + invalid);
+                    break;
+            }
+
+            SettingsWriteResult result = YakimaTankSettingsWriter.Write(path, request);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Errors, Is.Not.Empty);
+            Assert.That(result.Written, Is.Empty);
+            Assert.That(settings.mass, Is.EqualTo(massBefore));
+            Assert.That(settings.animateRoadWheels, Is.False);
+            Assert.That(settings.fireClip == null && settings.rightTrackClip == null && settings.rightTrackTarget == null, Is.True, "正しい列も書かない");
+            Assert.That(settings.rightExtraWheels, Is.Empty);
+            Assert.That(settings.FirstTurret.barrel, Is.SameAs(barrelBefore));
+            Assert.That(TestWorkspace.Hash(path), Is.EqualTo(before), "ファイルを書き換えた");
+        }
+
+        [Test]
+        public void 配置の情報は値と参照と素材のどの書き方でも書けない()
+        {
+            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            settings.placementId = "placement-t3";
+            settings.hasPlacement = true;
+            settings.placementPosition = new Vector3(1f, 2f, 3f);
+            settings.placementRotation = new Vector3(0f, 90f, 0f);
+            string path = TestWorkspace.Save(settings);
+            string before = TestWorkspace.Hash(path);
+
+            var requests = new[]
+            {
+                new SettingsRequest(), new SettingsRequest(), new SettingsRequest(), new SettingsRequest(),
+                new SettingsRequest(), new SettingsRequest(), new SettingsRequest(), new SettingsRequest()
+            };
+            requests[0].Values[nameof(YakimaTankSetupSettings.hasPlacement)] = false;
+            requests[1].Values[nameof(YakimaTankSetupSettings.placementPosition)] = new object[] { 0, 0, 0 };
+            requests[2].Values[nameof(YakimaTankSetupSettings.placementRotation)] = new object[] { 0, 0, 0 };
+            requests[3].Values[nameof(YakimaTankSetupSettings.placementId)] = "other";
+            requests[4].Values[nameof(YakimaTankSetupSettings.schemaVersion)] = 6.0;
+            requests[5].ModelReferences[nameof(YakimaTankSetupSettings.placementId)] = "Hull";
+            requests[6].ModelReferenceArrays[nameof(YakimaTankSetupSettings.placementPosition)] = new[] { "Hull" };
+            requests[7].Assets[nameof(YakimaTankSetupSettings.placementId)] = Ref(_model);
+
+            for (int i = 0; i < requests.Length; i++)
+            {
+                Assert.That(YakimaTankSettingsWriter.Write(path, requests[i]).Succeeded, Is.False, "要求 " + i);
+            }
+
+            Assert.That(settings.placementId, Is.EqualTo("placement-t3"));
+            Assert.That(settings.hasPlacement, Is.True);
+            Assert.That(settings.placementPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
+            Assert.That(settings.placementRotation, Is.EqualTo(new Vector3(0f, 90f, 0f)));
+            Assert.That(settings.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
+            Assert.That(TestWorkspace.Hash(path), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void 砲塔のリストの要素0は要素を指す名前でも書け空のリストには要素0を作る()
+        {
+            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            string path = AssetDatabase.GetAssetPath(settings);
+            Transform hull = _model.transform.Find("Hull");
+            Transform turret = _model.transform.Find(TestWorkspace.TurretPath);
+            Transform barrel = _model.transform.Find(TestWorkspace.BarrelPath);
+
+            var barrelOnly = new SettingsRequest();
+            barrelOnly.ModelReferences[YakimaTankSetupValidator.BarrelField] = "Hull";
+            Assert.That(YakimaTankSettingsWriter.Write(path, barrelOnly).Errors, Is.Empty);
+            Assert.That(settings.FirstTurret.turret, Is.SameAs(turret), "書かない砲塔は残す");
+            Assert.That(settings.FirstTurret.barrel, Is.SameAs(hull));
+
+            var clearTurret = new SettingsRequest();
+            clearTurret.ModelReferences[YakimaTankSetupValidator.TurretField] = null;
+            Assert.That(YakimaTankSettingsWriter.Write(path, clearTurret).Errors, Is.Empty);
+            Assert.That(settings.FirstTurret.turret == null, Is.True);
+            Assert.That(settings.FirstTurret.barrel, Is.SameAs(hull));
+
+            settings.turrets = new YakimaTankTurretEntry[0];
+            TestWorkspace.Save(settings);
+            var both = new SettingsRequest();
+            both.ModelReferences[YakimaTankSetupValidator.TurretField] = TestWorkspace.TurretPath;
+            both.ModelReferences[YakimaTankSetupValidator.BarrelField] = TestWorkspace.BarrelPath;
+            Assert.That(YakimaTankSettingsWriter.Write(path, both).Errors, Is.Empty);
+            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+            Assert.That(reloaded.turrets, Has.Length.EqualTo(1));
+            Assert.That(reloaded.FirstTurret.turret, Is.SameAs(turret));
+            Assert.That(reloaded.FirstTurret.barrel, Is.SameAs(barrel));
+            Assert.That(reloaded.FirstTurret.muzzle == null, Is.True);
+        }
+
+        [Test]
+        public void 同じ名前のクリップが並ぶときは名前では決めずlocal_file_IDで1つに決められる()
+        {
+            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            string path = AssetDatabase.GetAssetPath(settings);
+            AnimationClip[] clips = _workspace.CreateClips("Duplicated", "Track", "Track");
+            string clipsPath = AssetDatabase.GetAssetPath(clips[0]);
+            Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(clips[1], out string _, out long secondId), Is.True);
+
+            var byName = new SettingsRequest();
+            byName.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = clipsPath, Name = "Track" };
+            SettingsWriteResult ambiguous = YakimaTankSettingsWriter.Write(path, byName);
+            Assert.That(ambiguous.Succeeded, Is.False);
+            StringAssert.Contains(secondId.ToString(), ambiguous.Errors.Single(), "候補の local file ID を返す");
+            Assert.That(settings.leftTrackClip == null, Is.True);
+
+            var byId = new SettingsRequest();
+            byId.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = clipsPath, Name = "Track", LocalFileId = secondId };
+            Assert.That(YakimaTankSettingsWriter.Write(path, byId).Errors, Is.Empty);
+            Assert.That(TestWorkspace.Reload(settings).leftTrackClip, Is.SameAs(clips[1]));
+        }
+
+        [Test]
+        public void 元のモデルがない設定には砲塔も演出の対象も書けない()
+        {
+            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            settings.modelPrefab = null;
+            string path = TestWorkspace.Save(settings);
+            Transform barrel = settings.FirstTurret.barrel;
+
+            var turret = new SettingsRequest { BarrelPath = "Hull" };
+            var target = new SettingsRequest();
+            target.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
+            var wheels = new SettingsRequest();
+            wheels.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "Left/Wheel[0]" };
+
+            foreach (SettingsRequest request in new[] { turret, target, wheels })
+            {
+                SettingsWriteResult result = YakimaTankSettingsWriter.Write(path, request);
+                Assert.That(result.Succeeded, Is.False);
+                StringAssert.Contains("元のモデルが要ります", result.Errors.Single());
+            }
+
+            Assert.That(settings.FirstTurret.barrel, Is.SameAs(barrel));
+        }
     }
 }

@@ -3,6 +3,7 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -48,11 +49,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         public string OutputPath => Folder + "/Generated/Vehicle.prefab";
 
+        /// <summary>演出の部位のあるモデル（<see cref="CreateModel"/> の withEffectParts）の、左右の履帯の SkinnedMeshRenderer。</summary>
+        public const string LeftTrackPath = "LeftTrack";
+        public const string RightTrackPath = "RightTrack";
+
         /// <summary>
         /// rootRotation は、FBX の軸の変換のようにモデルのルート自身が持つ回転。
         /// withColliders なら、車体にトリガーでない BoxCollider、砲塔にトリガーの SphereCollider を残す（コライダー付きのモデル）。
+        /// withEffectParts なら、左右の履帯（メッシュのない SkinnedMeshRenderer）と、回すだけの輪（LeftExtra に 2 つ・RightExtra に 1 つ）を足す。
         /// </summary>
-        public GameObject CreateModel(string name = "TestTank", Quaternion? rootRotation = null, bool withColliders = false)
+        public GameObject CreateModel(string name = "TestTank", Quaternion? rootRotation = null, bool withColliders = false, bool withEffectParts = false)
         {
             Scene preview = EditorSceneManager.NewPreviewScene();
             try
@@ -70,6 +76,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                     turret.AddComponent<SphereCollider>().isTrigger = true;
                 }
                 AddWheels(preview, root.transform);
+                if (withEffectParts)
+                {
+                    AddEffectParts(preview, root.transform);
+                }
 
                 string path = Folder + "/" + name + ".prefab";
                 GameObject prefab = PrefabUtility.SaveAsPrefabAsset(root, path);
@@ -177,6 +187,83 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 Wheel(scene, left.transform, new Vector3(-1.15f, WheelRadius, z));
                 Wheel(scene, right.transform, new Vector3(1.15f, WheelRadius, z));
+            }
+        }
+
+        private static void AddEffectParts(Scene scene, Transform root)
+        {
+            Node(scene, LeftTrackPath, root, new Vector3(-1.15f, WheelRadius, 0f)).AddComponent<SkinnedMeshRenderer>();
+            Node(scene, RightTrackPath, root, new Vector3(1.15f, WheelRadius, 0f)).AddComponent<SkinnedMeshRenderer>();
+            GameObject leftExtra = Node(scene, "LeftExtra", root, Vector3.zero);
+            GameObject rightExtra = Node(scene, "RightExtra", root, Vector3.zero);
+            Wheel(scene, leftExtra.transform, new Vector3(-1.15f, 0.6f, -2f));
+            Wheel(scene, leftExtra.transform, new Vector3(-1.15f, 0.6f, 2f));
+            Wheel(scene, rightExtra.transform, new Vector3(1.15f, 0.6f, 2f));
+        }
+
+        /// <summary>無音の短い WAV を置き、AudioClip として読み込む。</summary>
+        public AudioClip CreateAudioClip(string name)
+        {
+            const int sampleRate = 8000;
+            const int samples = 800;
+            string path = Folder + "/" + name + ".wav";
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+                writer.Write(36 + samples * 2);
+                writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+                writer.Write(Encoding.ASCII.GetBytes("fmt "));
+                writer.Write(16);
+                writer.Write((short)1);
+                writer.Write((short)1);
+                writer.Write(sampleRate);
+                writer.Write(sampleRate * 2);
+                writer.Write((short)2);
+                writer.Write((short)16);
+                writer.Write(Encoding.ASCII.GetBytes("data"));
+                writer.Write(samples * 2);
+                writer.Write(new byte[samples * 2]);
+                writer.Flush();
+                File.WriteAllBytes(path, stream.ToArray());
+            }
+
+            AssetDatabase.ImportAsset(path);
+            return AssetDatabase.LoadAssetAtPath<AudioClip>(path);
+        }
+
+        /// <summary>
+        /// 1 つのファイルに AnimationClip を並べる（FBX の中の複数のクリップの代わり）。主のアセットはファイル名のクリップで、
+        /// names のクリップはその下のサブアセット。返すのは names のクリップ（同じ順）。
+        /// </summary>
+        public AnimationClip[] CreateClips(string fileName, params string[] names)
+        {
+            var main = new AnimationClip { name = fileName };
+            AssetDatabase.CreateAsset(main, Folder + "/" + fileName + ".anim");
+            AnimationClip[] clips = names.Select(clipName => new AnimationClip { name = clipName }).ToArray();
+            foreach (AnimationClip clip in clips)
+            {
+                AssetDatabase.AddObjectToAsset(clip, main);
+            }
+
+            AssetDatabase.SaveAssetIfDirty(main);
+            return clips;
+        }
+
+        /// <summary>空の GameObject 1 つの Prefab（演出の Prefab の代わり）。</summary>
+        public GameObject CreateEffectPrefab(string name)
+        {
+            Scene preview = EditorSceneManager.NewPreviewScene();
+            try
+            {
+                GameObject root = Node(preview, name, null, Vector3.zero);
+                GameObject prefab = PrefabUtility.SaveAsPrefabAsset(root, Folder + "/" + name + ".prefab");
+                Object.DestroyImmediate(root);
+                return prefab;
+            }
+            finally
+            {
+                EditorSceneManager.ClosePreviewScene(preview);
             }
         }
 
