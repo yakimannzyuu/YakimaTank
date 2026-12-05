@@ -1034,6 +1034,41 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 "メッシュのない輪は 0（演出の Udon がその輪だけを回さない）");
         }
 
+        // ---- エンジン音の生成（基本演出 SPEC の FX-ENG-01・FX-OPT-01、TASKS の T6） ----
+
+        [Test]
+        public void エンジンの音源は素材がなくてもEffectsの子に1本だけ車体の中心に置きループして自動で鳴らさず3Dで設定のクリップを持つ()
+        {
+            AudioClip clip = _workspace.CreateAudioClip("Engine");
+            long first = 0;
+            foreach ((string pass, AudioClip expected) in new[] { ("素材なし", (AudioClip)null), ("素材あり", clip), ("素材を外して作り直す", (AudioClip)null) })
+            {
+                _settings.engineLoopClip = expected;
+                GameObject prefab = GenerateOrFail();
+                AudioSource[] sources = prefab.GetComponentsInChildren<AudioSource>(true);
+                Assert.That(sources, Has.Length.EqualTo(1), pass + "：音源は車両に 1 本");
+                AudioSource source = sources[0];
+                UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.engineSource)), Is.SameAs(source), pass + "：演出の Udon が音源を指す");
+                Assert.That(source.transform.parent, Is.SameAs(effects.transform), pass);
+                Assert.That(source.name, Is.EqualTo(YakimaTankSetupService.EngineSoundName), pass);
+                var body = prefab.transform.Find(YakimaTankSetupService.CollidersName + "/" + YakimaTankSetupService.BodyColliderName).GetComponent<BoxCollider>();
+                Assert.That(Vector3.Distance(source.transform.position, body.transform.TransformPoint(body.center)), Is.LessThan(1e-4f), pass + "：車体のコライダーの中心");
+                Assert.That(source.clip, Is.SameAs(expected), pass);
+                Assert.That(source.loop, Is.True, pass);
+                Assert.That(source.playOnAwake, Is.False, pass);
+                Assert.That(source.spatialBlend, Is.EqualTo(1f), pass);
+                if (first == 0)
+                {
+                    first = LocalId(source);
+                }
+                else
+                {
+                    Assert.That(LocalId(source), Is.EqualTo(first), pass + "：作り直すと音源が替わった");
+                }
+            }
+        }
+
         [Test]
         public void 走行の演出のUdonに再適用できる13項目の設定の値が入る()
         {
