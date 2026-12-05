@@ -696,7 +696,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 {
                     typeof(YakimaTankVehicle), typeof(YakimaTankVehicleSync), typeof(YakimaTankControlState), typeof(YakimaTankDesktopInput),
                     typeof(YakimaTankVRInput), typeof(YakimaTankBoarding), typeof(YakimaTankSeat), typeof(YakimaTankWeaponSync),
-                    typeof(YakimaTankHitbox), typeof(YakimaTankHitbox), typeof(YakimaTankLife)
+                    typeof(YakimaTankHitbox), typeof(YakimaTankHitbox), typeof(YakimaTankLife), typeof(YakimaTankVehicleEffects)
                 }.Concat(Enumerable.Repeat(typeof(YakimaTankShell), YakimaTankSetupMath.ShellCount(_settings.shellLifetime, _settings.reloadTime)))));
             Assert.That(prefab.GetComponentsInChildren<VRC.SDK3.Components.VRCStation>(true), Has.Length.EqualTo(1));
             Assert.That(prefab.transform.Cast<Transform>().Count(t => PrefabUtility.IsAnyPrefabInstanceRoot(t.gameObject)), Is.EqualTo(1));
@@ -898,6 +898,175 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Udon<YakimaTankSeat>(second).transform.parent, Is.SameAs(second.transform), "座席がルートの下でない");
             var anchor = (Transform)Reference(Udon<YakimaTankSeat>(second), nameof(YakimaTankSeat.seatAnchor));
             Assert.That(anchor.parent, Is.SameAs(model.Find(TestWorkspace.TurretPath)), "位置の参照が新しいモデルの砲塔の下でない");
+        }
+
+        // ---- 走行の演出の生成（基本演出 SPEC の FX-GEN-01・FX-WHL-01・FX-TUN-01、TASKS の T5） ----
+
+        [Test]
+        public void 走行の演出のUdonは新しく作っても作り直してもルートの子のEffectsに1つで同期せずルートと車体の同期と生存の状態を指す()
+        {
+            long first = 0;
+            foreach (string pass in new[] { "新しく作る", "作り直す" })
+            {
+                GameObject prefab = GenerateOrFail();
+                UdonBehaviour[] all = prefab.GetComponentsInChildren<UdonBehaviour>(true)
+                    .Where(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == typeof(YakimaTankVehicleEffects))
+                    .ToArray();
+
+                Assert.That(all, Has.Length.EqualTo(1), pass);
+                UdonBehaviour effects = all[0];
+                Assert.That(effects.transform.parent, Is.SameAs(prefab.transform), pass);
+                Assert.That(effects.name, Is.EqualTo(YakimaTankSetupService.EffectsName), pass);
+                Assert.That(effects.GetComponents<UdonBehaviour>(), Has.Length.EqualTo(1), pass + "：同じ GameObject にほかの Udon がない（同期の方式が混ざらない）");
+                Assert.That(effects.SyncMethod, Is.EqualTo(VRC.SDKBase.Networking.SyncType.None), pass);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.root)), Is.SameAs(prefab.transform), pass);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.vehicleSync)), Is.SameAs(Udon<YakimaTankVehicleSync>(prefab)), pass);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.life)), Is.SameAs(Udon<YakimaTankLife>(prefab)), pass);
+                if (first == 0)
+                {
+                    first = LocalId(effects.gameObject);
+                }
+                else
+                {
+                    Assert.That(LocalId(effects.gameObject), Is.EqualTo(first), "作り直すと Effects のオブジェクトが替わった");
+                }
+            }
+        }
+
+        [Test]
+        public void 走行の演出の転輪は左右で数と半径が違っても設定と同じ順に生成したモデルの中の輪を指しWheelColliderと同じ半径を持つ()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel("MixedWheels"),
+                root => TestWorkspace.ResizeWheel(root.Find("Right").GetChild(1), 0.5f));
+            _settings = _workspace.CreateSettings(model, "MixedSettings");
+            _settings.leftWheels = _settings.leftWheels.Reverse().ToArray();
+            _settings.rightWheels = _settings.rightWheels.Take(2).ToArray();
+            GameObject prefab = GenerateOrFail();
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Transform modelInstance = prefab.transform.Find(YakimaTankSetupService.ModelName);
+            string modelPath = AssetDatabase.GetAssetPath(model);
+
+            void AssertSide(string side, string wheelsName, string radiiName, Transform[] mapped, string collidersName)
+            {
+                Transform[] shown = Value<Transform[]>(effects, wheelsName);
+                float[] radii = Value<float[]>(effects, radiiName);
+                WheelCollider[] colliders = Value<WheelCollider[]>(Vehicle(prefab), collidersName);
+                Assert.That(shown, Has.Length.EqualTo(mapped.Length), side);
+                Assert.That(radii, Has.Length.EqualTo(mapped.Length), side);
+                for (int index = 0; index < mapped.Length; index++)
+                {
+                    Assert.That(shown[index].IsChildOf(modelInstance), Is.True, $"{side} {index}：生成したモデルの中");
+                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSourceAtPath(shown[index], modelPath), Is.SameAs(mapped[index]), $"{side} {index}：設定と同じ順");
+                    Assert.That(shown[index].GetComponent<WheelCollider>() == null, Is.True, $"{side} {index}：WheelCollider とは別の Transform");
+                    Assert.That(shown[index], Is.Not.SameAs(colliders[index].transform), $"{side} {index}");
+                    Assert.That(radii[index], Is.EqualTo(colliders[index].radius).Within(1e-5f), $"{side} {index}：同じ番号の WheelCollider と同じ半径");
+                }
+            }
+
+            AssertSide("左", nameof(YakimaTankVehicleEffects.leftRoadWheels), nameof(YakimaTankVehicleEffects.leftRoadWheelRadii), _settings.leftWheels, nameof(YakimaTankVehicle.leftWheels));
+            AssertSide("右", nameof(YakimaTankVehicleEffects.rightRoadWheels), nameof(YakimaTankVehicleEffects.rightRoadWheelRadii), _settings.rightWheels, nameof(YakimaTankVehicle.rightWheels));
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.rightRoadWheelRadii)), Is.EqualTo(new[] { TestWorkspace.WheelRadius, 0.5f }).Within(1e-4f),
+                "右は大きさの違う 2 つ（判定にならない）");
+        }
+
+        [Test]
+        public void 回すだけの輪を足しても左右の履帯の中心の間隔の半分は転輪だけから求めた値のままで回すだけの輪にWheelColliderを作らない()
+        {
+            // 回すだけの輪を転輪より内側へ寄せ、左右で数も変える。b に入れてしまうと値が変わる置き方にする（入れると 0.949 になる）。
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel("ExtraWheels", withEffectParts: true), root =>
+            {
+                foreach (Transform wheel in TestWorkspace.Children(root.Find("LeftExtra")))
+                {
+                    wheel.localPosition = new Vector3(-0.3f, wheel.localPosition.y, wheel.localPosition.z);
+                }
+
+                foreach (Transform wheel in TestWorkspace.Children(root.Find("RightExtra")))
+                {
+                    wheel.localPosition = new Vector3(0.9f, wheel.localPosition.y, wheel.localPosition.z);
+                }
+            });
+            _settings = _workspace.CreateSettings(model, "ExtraSettings");
+            float without = Value<float>(Udon<YakimaTankVehicleEffects>(GenerateOrFail()), nameof(YakimaTankVehicleEffects.halfTrackWidth));
+            Assert.That(without, Is.EqualTo(1.15f).Within(1e-4f), "転輪の中心の x は左右 ±1.15");
+
+            _settings.leftExtraWheels = TestWorkspace.Children(model.transform.Find("LeftExtra"));
+            _settings.rightExtraWheels = TestWorkspace.Children(model.transform.Find("RightExtra"));
+            GameObject prefab = GenerateOrFail();
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+
+            Transform[] leftExtra = Value<Transform[]>(effects, nameof(YakimaTankVehicleEffects.leftExtraWheels));
+            Transform[] rightExtra = Value<Transform[]>(effects, nameof(YakimaTankVehicleEffects.rightExtraWheels));
+            Assert.That(leftExtra, Has.Length.EqualTo(2), "回すだけの輪を渡していない（判定にならない）");
+            Assert.That(rightExtra, Has.Length.EqualTo(1), "回すだけの輪を渡していない（判定にならない）");
+            Assert.That(Value<float>(effects, nameof(YakimaTankVehicleEffects.halfTrackWidth)), Is.EqualTo(without).Within(1e-6f));
+            Assert.That(prefab.GetComponentsInChildren<WheelCollider>(true), Has.Length.EqualTo(6), "WheelCollider は転輪の数のまま");
+            Assert.That(Value<WheelCollider[]>(Vehicle(prefab), nameof(YakimaTankVehicle.leftWheels)), Has.Length.EqualTo(3));
+            Assert.That(Value<WheelCollider[]>(Vehicle(prefab), nameof(YakimaTankVehicle.rightWheels)), Has.Length.EqualTo(3));
+            Assert.That(leftExtra.Concat(rightExtra).All(w => w.GetComponentInChildren<WheelCollider>(true) == null), Is.True, "回すだけの輪に WheelCollider がない");
+        }
+
+        [Test]
+        public void 回すだけの輪は設定と同じ順に生成したモデルの中の輪を指し半径は手動の半径を使わずその輪のメッシュから求めメッシュがなければ0にする()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel("ExtraRadius", withEffectParts: true), root =>
+            {
+                TestWorkspace.ResizeWheel(root.Find("LeftExtra").GetChild(1), 0.3f);
+                new GameObject("Marker").transform.SetParent(root.Find("RightExtra"), false);
+            });
+            _settings = _workspace.CreateSettings(model, "ExtraRadiusSettings");
+            _settings.wheelRadius = 0.45f;
+            Transform[] leftMapped = TestWorkspace.Children(model.transform.Find("LeftExtra")).Reverse().ToArray();
+            Transform[] rightMapped = TestWorkspace.Children(model.transform.Find("RightExtra"));
+            Assert.That(rightMapped.Last().name, Is.EqualTo("Marker"), "前提：右の 2 つ目はメッシュのない輪");
+            _settings.leftExtraWheels = leftMapped;
+            _settings.rightExtraWheels = rightMapped;
+            GameObject prefab = GenerateOrFail();
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Transform modelInstance = prefab.transform.Find(YakimaTankSetupService.ModelName);
+            string modelPath = AssetDatabase.GetAssetPath(model);
+
+            Transform[] leftShown = Value<Transform[]>(effects, nameof(YakimaTankVehicleEffects.leftExtraWheels));
+            Assert.That(leftShown.Select(w => w.IsChildOf(modelInstance)), Is.All.True, "生成したモデルの中");
+            Assert.That(leftShown.Select(w => PrefabUtility.GetCorrespondingObjectFromSourceAtPath(w, modelPath)), Is.EqualTo(leftMapped), "設定と同じ順");
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.leftRoadWheelRadii)), Is.All.EqualTo(0.45f).Within(1e-5f), "転輪は手動の半径");
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.leftExtraWheelRadii)), Is.EqualTo(new[] { 0.3f, TestWorkspace.WheelRadius }).Within(1e-4f));
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.rightExtraWheelRadii)), Is.EqualTo(new[] { TestWorkspace.WheelRadius, 0f }).Within(1e-4f),
+                "メッシュのない輪は 0（演出の Udon がその輪だけを回さない）");
+        }
+
+        [Test]
+        public void 走行の演出のUdonに再適用できる13項目の設定の値が入る()
+        {
+            _settings.animateRoadWheels = true;
+            _settings.leftWheelAxis = new Vector3(0f, 1f, 0f);
+            _settings.rightWheelAxis = new Vector3(0f, 0f, 1f);
+            _settings.invertLeftWheels = true;
+            _settings.invertRightWheels = true;
+            _settings.engineFullLoadSpeed = 5f;
+            _settings.engineIdlePitch = 0.7f;
+            _settings.engineFullPitch = 1.6f;
+            _settings.engineIdleVolume = 0.3f;
+            _settings.engineFullVolume = 0.9f;
+            _settings.engineResponseSeconds = 0.4f;
+            _settings.leftTrackCycleMeters = 1.5f;
+            _settings.rightTrackCycleMeters = 2.5f;
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(GenerateOrFail());
+            var defaults = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            try
+            {
+                Assert.That(YakimaTankRuntimeValues.EffectsNames.Count, Is.EqualTo(13));
+                foreach (string name in YakimaTankRuntimeValues.EffectsNames)
+                {
+                    object expected = YakimaTankRuntimeValues.SettingsField(name).GetValue(_settings);
+                    Assert.That(expected, Is.Not.EqualTo(YakimaTankRuntimeValues.SettingsField(name).GetValue(defaults)), name + " を既定値と違う値にしていない（判定にならない）");
+                    Assert.That(effects.publicVariables.TryGetVariableValue(name, out object value), Is.True, name + " が Udon に入っていない");
+                    Assert.That(value, Is.EqualTo(expected), name);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(defaults);
+            }
         }
     }
 }

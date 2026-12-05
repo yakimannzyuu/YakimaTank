@@ -402,9 +402,33 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             return line.StartsWith("  " + name + ":");
         }
 
-        private static Transform[] Children(Transform parent)
+        public static Transform[] Children(Transform parent)
         {
             return Enumerable.Range(0, parent.childCount).Select(parent.GetChild).ToArray();
+        }
+
+        /// <summary>保存したモデルを開いて変え、保存し直す。中のオブジェクトを保つので、モデルの中を指す設定の参照はそのまま使える。</summary>
+        public static GameObject EditModel(GameObject model, Action<Transform> edit)
+        {
+            string path = AssetDatabase.GetAssetPath(model);
+            GameObject contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                edit(contents.transform);
+                PrefabUtility.SaveAsPrefabAsset(contents, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+
+            return AssetDatabase.LoadAssetAtPath<GameObject>(path);
+        }
+
+        /// <summary>転輪の円柱（<see cref="Wheel"/>）の半径を変える。</summary>
+        public static void ResizeWheel(Transform wheel, float radius)
+        {
+            wheel.localScale = new Vector3(radius * 2f, wheel.localScale.y, radius * 2f);
         }
 
         /// <summary>
