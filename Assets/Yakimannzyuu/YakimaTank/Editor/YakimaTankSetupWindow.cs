@@ -132,6 +132,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 settings.body = TransformPopup("車体", settings.body, nodes, paths, true);
                 settings.leftWheels = TransformList("左の転輪", settings.leftWheels, nodes, paths);
                 settings.rightWheels = TransformList("右の転輪", settings.rightWheels, nodes, paths);
+
+                // モデルを入れたときには拾わず、押したときだけ拾う。セットアップ画面 SPEC の「候補は押したときだけ入る」
+                // （0.1.0 からの「対応を自動で推測しない」）を守るため。
+                if (GUILayout.Button($"左右の転輪を {YakimaTankWheelPicker.RootName} の階層から拾う"))
+                {
+                    PickWheels();
+                }
+
                 // 今の版の画面は固定 1 組（砲塔のリストの要素 0）だけを編集する。2 組目以降は Inspector で整理する。
                 YakimaTankTurretEntry first = settings.FirstTurret;
                 Transform turret = TransformPopup("砲塔", first?.turret, nodes, paths, true);
@@ -160,6 +168,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 settings.outputPrefabPath = $"Assets/YakimaTank Generated/{settings.modelPrefab.name}.prefab";
                 EditorUtility.SetDirty(settings);
             }
+        }
+
+        private void PickWheels()
+        {
+            SettingsWriteResult result = YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), new SettingsRequest { PickWheels = true });
+            _messages.Clear();
+            _messages.AddRange(result.Errors.Select(error => "Error " + error));
+            _messages.AddRange(result.Notes);
         }
 
         private static void DrawRuntimeFields(SerializedObject serialized)
