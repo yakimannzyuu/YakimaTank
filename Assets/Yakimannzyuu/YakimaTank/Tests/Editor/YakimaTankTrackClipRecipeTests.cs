@@ -198,8 +198,6 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankTrackClipGenerator.ListShapes(_settings.leftTrackTarget), Is.EqualTo(new[] { ShapeD, ShapeC, ShapeB, ShapeA }));
         }
 
-        // 1 つのメッシュに同じ名前のシェイプが 2 つ以上あるとき（ShapeAmbiguous）の試験はない。Mesh.AddBlendShapeFrame は、
-        // 既にある名前を「Blend shape name already exists」で断るか、最後のシェイプのフレームに足すので、その形のメッシュを Unity の API で作れない。
         [Test]
         public void 採用したシェイプがメッシュから消えると側と名前を示して止まりほかのシェイプで代えない()
         {
@@ -209,6 +207,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             AssertOnly(Resolve(Sides.Left), Sides.Left, Problem.ShapeMissing, ShapeB);
         }
+
+        // 試験なし：1 つのメッシュに同じ名前のシェイプが 2 つ以上あるときの ShapeAmbiguous。試験のメッシュを作る Mesh.AddBlendShapeFrame は、
+        // 既にある名前を「Blend shape name already exists」で断るか、最後のシェイプのフレームに足すので、その形にならない。
+        // アセットや SerializedObject の書き換え、FBX の取り込みで作れるかは確かめていない。
 
         [Test]
         public void モデルを差し替えると古い対象を使わず選び直した後も確かめ直すまで解かない()
