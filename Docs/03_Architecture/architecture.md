@@ -258,7 +258,7 @@ sequenceDiagram
 | `YakimaTankDebugPanel` | Runtime | デバッグ UI。共通操作値を箱の大きさで、同期と接触の状態と送った大きさ（車体・武器・生存の状態）を UI の文字で見せる。別 Prefab |
 | `YakimaTankSetupSettings` | Editor | 設定アセット（正本）。読み込むときに今の版へ移す |
 | `YakimaTankSetupValidator` | Editor | 設定の検証（Error・Warning）。`Walkthrough` レイヤー・砲塔・元のモデルのコライダー・砲塔と砲身を除いた車体のメッシュも見る |
-| `YakimaTankSettingsWriter` | Editor | 階層パスとアセットの指定で設定を書く（対応・数値・ベクトル・許した bool・演出の素材・履帯の対象・回すだけの輪・砲塔のリストの要素 0 の砲塔と砲身）。項目を省けば今の値を残し、null なら解除する。1 つのファイルに同じ型のアセットが複数あれば、名前か local file ID で 1 つに決める。解決できない指定・書けない項目が 1 つでもあれば何も書かない |
+| `YakimaTankSettingsWriter` | Editor | 階層パスとアセットの指定で設定を書く（対応・数値・ベクトル・許した bool・演出の素材・履帯の対象・回すだけの輪・砲塔のリストの要素 0 の砲塔と砲身）。項目を省けば今の値を残し、null なら解除する。1 つのファイルに同じ型のアセットが複数あれば、名前か local file ID で 1 つに決める。左右の転輪は、指定があれば `YakimaTankWheelPicker` で階層から拾って書く（形に合わなければ転輪を変えず理由を返す。転輪のパスと一緒には指定できない）。解決できない指定・書けない項目が 1 つでもあれば何も書かない |
 | `YakimaTankSetupService` | Editor | 生成（座席・乗車の判定・入力・レイヤー・武器・砲弾・命中用のトリガー・砲口・生存の状態・HP のバー・走行の演出を含む）。ウィンドウと連携が共用する。砲口は砲身の下の印（名前に Muzzle）か砲身のメッシュの前の端 |
 | `YakimaTankScenePlacement` | Editor | シーンへの配置。車両は生成 Prefab のインスタンスで見分け、その車両を指すデバッグ UI を 1 枚まで許す。ほかの手の変更があれば変えずに止める（UdonSharp が書く上書きは除く）。配置のたびにシーンの車両の一覧を作り直す |
 | `YakimaTankSceneRegistry` | Editor | シーンの車両の一覧を作り直す・実際の車両と合っているかを確かめる。車両の中を指す型の古い Network ID（前の版でビルドしたシーン。0.2.0 の同期の Udon・0.6.0 の生存の状態のように、ルートの Udon が増えたとき）を外す。VRChat SDK のビルドの前に、古い ID を外してから確かめ、一覧が合わなければ止める（`YakimaTankRegistryBuildCheck`） |
@@ -271,6 +271,7 @@ sequenceDiagram
 | `YakimaTankBounds` | Editor | メッシュの範囲（SkinnedMeshRenderer はルートのボーンの座標）。車体・砲塔自身にメッシュがなければ、子から砲塔・砲身の階層を除いて求める |
 | `YakimaTankSetupMath` | Editor | 転輪の半径・位置、サスペンションの自動の値 |
 | `YakimaTankModelInspector` | Editor | モデルを読むだけで、階層・範囲・軸・名前からの候補を返す（連携の `inspect-model`） |
+| `YakimaTankWheelPicker` | Editor | 左右の転輪を決まった形の階層から拾う：モデルにただ 1 つある `WheelsRoot` の子の `Left…Suspension`・`Right…Suspension`（`Suspention` も可）の子で、名前が `Wheel` で始まるもの。兄弟の並び順のままで、名前では並べ替えない。形に合わなければ拾わない。Writer が使い、ウィンドウのボタンと連携の `write-settings`（`pickWheels`）から、押したときだけ呼ぶ |
 | `TestWorkspace` | Tests/Editor | テストの一時フォルダと、立方体と円柱のモデル |
 | `YakimaTankDriveTestBase` | Tests/Runtime | 走行・乗降・同期・接触・武器・生存の判定（PlayMode・ClientSim）。生成物ごとに派生させる。乗降と同期のテストと、ほかの人の車両との接触のテストだけ ClientSim を始める。受ける状態は `_AcceptState` に、受ける命中の申告は `_AcceptHit` に直接入れ、送る要求にはテストが OnPreSerialization・OnPostSerialization で応える |
 

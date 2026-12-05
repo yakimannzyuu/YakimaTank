@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -9,7 +10,7 @@ using Effects = Yakimannzyuu.YakimaTank.YakimaTankVehicleEffects;
 namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 {
     /// <summary>
-    /// 生成した車両の走行の演出（基本演出 SPEC の FX-DRV-01・FX-TUN-01）。生成が配線した演出の Udon を、Udon VM の上で動かす。
+    /// 生成した車両の走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TUN-01）。生成が配線した演出の Udon を、Udon VM の上で動かす。
     /// エンジン音・生死・履帯のクリップの試験も、ここに足す。
     /// </summary>
     public abstract partial class YakimaTankDriveTestBase
@@ -31,6 +32,40 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             float right = Read<float>(effects, nameof(Effects.rightSpeed));
             Assert.That(left, Is.GreaterThan(0f), "左は前");
             Assert.That(right, Is.LessThan(left), "右旋回では右が左より遅い");
+        }
+
+        /// <summary>
+        /// 再適用を通さず、生成で入った値だけで回ることを確かめる。再適用で輪を回すにする試験だけでは、
+        /// 設定で輪を回すにしていない生成物（輪が回らない）を見逃すため。
+        /// </summary>
+        [UnityTest]
+        public IEnumerator 輪を回す設定で生成した車両は再適用せずに前進すると左右の転輪がすべて回る()
+        {
+            yield return Place();
+            UdonBehaviour effects = Part(typeof(Effects));
+            Assert.That(Read<bool>(effects, nameof(Effects.animateRoadWheels)), Is.True, "生成の設定で輪を回すにしていない（判定にならない）");
+            Transform[] left = Read<Transform[]>(effects, nameof(Effects.leftRoadWheels));
+            Transform[] right = Read<Transform[]>(effects, nameof(Effects.rightRoadWheels));
+            Assert.That(left, Is.Not.Empty, "生成が左の転輪を渡していない");
+            Assert.That(right, Is.Not.Empty, "生成が右の転輪を渡していない");
+            Transform[] wheels = left.Concat(right).ToArray();
+            Assert.That(wheels, Has.None.Null, "転輪の参照が空");
+            Quaternion[] initial = wheels.Select(wheel => wheel.localRotation).ToArray();
+
+            // 一度でも 1 度以上回ったかを数える。最後の向きだけで比べると、ちょうど 1 周したときに回っていないと読むため。
+            var turned = new bool[wheels.Length];
+            SetInput(1f, 0f, 0f);
+            float deadline = Time.realtimeSinceStartup + 10f;
+            while (!turned.All(value => value) && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+                for (int index = 0; index < wheels.Length; index++)
+                {
+                    turned[index] |= Quaternion.Angle(wheels[index].localRotation, initial[index]) >= 1f;
+                }
+            }
+
+            Assert.That(wheels.Where((wheel, index) => !turned[index]).Select(wheel => wheel.name), Is.Empty, "回らない転輪");
         }
 
         [UnityTest]
