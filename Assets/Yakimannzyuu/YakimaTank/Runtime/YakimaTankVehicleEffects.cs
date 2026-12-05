@@ -49,11 +49,27 @@ namespace Yakimannzyuu.YakimaTank
         [Tooltip("右の履帯のクリップが 1 周する距離（m）")]
         public float rightTrackCycleMeters = 1f;
 
+        /// <summary>エンジン音の数値（基本演出 SPEC の FX-ENG-01）。設定と同じ名前で受け、Play 中に再適用できる（FX-TUN-01）。</summary>
+        [Header("エンジン音（Play 中に再適用できる）")]
+        [Tooltip("負荷が最大になる左右の速さの平均（m/s）")]
+        public float engineFullLoadSpeed = 4f;
+
+        public float engineIdlePitch = 0.8f;
+        public float engineFullPitch = 1.4f;
+        public float engineIdleVolume = 0.2f;
+        public float engineFullVolume = 0.8f;
+
+        [Tooltip("負荷の変わり方の時定数（秒）。0 ならすぐに変わる")]
+        public float engineResponseSeconds = 0.15f;
+
         /// <summary>車両のルート。速度をこの前（+Z）と上（+Y）の向きに写す。</summary>
         [Header("生成で決まる値")]
         public Transform root;
 
         public YakimaTankVehicleSync vehicleSync;
+
+        /// <summary>生存の状態。破壊と復活の読み取り元（基本演出 SPEC の FX-LIF-01）。</summary>
+        public YakimaTankLife life;
 
         /// <summary>
         /// 左右の履帯の中心の間隔の半分（m）。生成が転輪の中心から <see cref="HalfTrackWidth"/> で求める。回すだけの輪は入れない。

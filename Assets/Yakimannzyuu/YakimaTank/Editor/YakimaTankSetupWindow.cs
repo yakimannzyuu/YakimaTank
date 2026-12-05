@@ -22,6 +22,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         // 1 発のダメージは武器の Udon が受けるが、ウィンドウでは「HP・復活」に並べる（仕様書 0.6.0 の 1.5）。
         private static readonly string[] WeaponFieldNames = YakimaTankRuntimeValues.WeaponNames.Where(name => name != nameof(YakimaTankSetupSettings.damage)).ToArray();
 
+        private static readonly string[] EffectsFieldNames = YakimaTankRuntimeValues.EffectsNames.ToArray();
+
         private static readonly string[] LifeFieldNames =
         {
             nameof(YakimaTankSetupSettings.maxHealth),
@@ -178,6 +180,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Section("接触（Play 中に再適用できる）", ContactFieldNames);
             Section("砲塔・武器（Play 中に再適用できる）", WeaponFieldNames);
             Section("HP・復活（Play 中に再適用できる）", LifeFieldNames);
+
+            // 画面の作り直し（セットアップ画面 SPEC）の前なので、演出の 13 項目はここに 1 区分で足す。手順 1・6 への振り分けは作り直しのとき。
+            Section("走行の演出（Play 中に再適用できる）", EffectsFieldNames);
         }
 
         private Transform TransformPopup(string label, Transform current, Transform[] nodes, string[] paths, bool allowNone)
