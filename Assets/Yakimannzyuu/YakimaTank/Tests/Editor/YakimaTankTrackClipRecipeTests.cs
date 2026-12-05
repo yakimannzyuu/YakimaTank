@@ -198,6 +198,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankTrackClipGenerator.ListShapes(_settings.leftTrackTarget), Is.EqualTo(new[] { ShapeD, ShapeC, ShapeB, ShapeA }));
         }
 
+        // 1 つのメッシュに同じ名前のシェイプが 2 つ以上あるとき（ShapeAmbiguous）の試験はない。Mesh.AddBlendShapeFrame は、
+        // 既にある名前を「Blend shape name already exists」で断るか、最後のシェイプのフレームに足すので、その形のメッシュを Unity の API で作れない。
         [Test]
         public void 採用したシェイプがメッシュから消えると側と名前を示して止まりほかのシェイプで代えない()
         {
@@ -238,6 +240,42 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             YakimaTankTrackClipGenerator.Confirm(_settings, _recipe, Sides.Left);
             AssertSucceeded(Resolve(Sides.Left));
+        }
+
+        [Test]
+        public void 確かめた後に同じモデルの中で対象だけを変えると前と今の対象を示し確かめ直すまで解かない()
+        {
+            // 新しい対象に同じメッシュを付け、モデルとメッシュの識別は変わらず、対象だけが変わる形にする。
+            Mesh leftMesh = _settings.leftTrackTarget.sharedMesh;
+            _model = EditModel(_model, contents => SetMesh(contents, TestWorkspace.RightTrackPath, leftMesh));
+            Use(Sides.Left, ShapeA, ShapeB);
+            SkinnedMeshRenderer changed = Renderer(_model, TestWorkspace.RightTrackPath);
+            _settings.leftTrackTarget = changed;
+            Assert.That(changed.sharedMesh, Is.SameAs(leftMesh), "メッシュも変わった（対象だけの変更にならない）");
+
+            AssertOnly(Resolve(Sides.Left), Sides.Left, Problem.TargetChanged, TestWorkspace.LeftTrackPath + " から " + TestWorkspace.RightTrackPath);
+
+            YakimaTankTrackClipGenerator.Confirm(_settings, _recipe, Sides.Left);
+            YakimaTankTrackClipResolution resolution = Resolve(Sides.Left);
+            AssertSucceeded(resolution);
+            YakimaTankTrackClipPlan plan = resolution.Plan(Sides.Left);
+            Assert.That(plan.Bindings.Select(Key), Is.EqualTo(new[] { Key(RightBindingPath, ShapeA), Key(RightBindingPath, ShapeB) }));
+            foreach (EditorCurveBinding binding in plan.Bindings)
+            {
+                Assert.That(AnimatedSource(binding), Is.SameAs(changed), Key(binding));
+            }
+        }
+
+        [TestCase("メッシュなし")]
+        [TestCase("シェイプキーのないメッシュ")]
+        public void シェイプキーのあるメッシュがない対象は側と階層と手順1を示して止まる(string layout)
+        {
+            Use(Sides.Left, ShapeA, ShapeB);
+            Mesh mesh = layout == "メッシュなし" ? null : CreateMesh("PlainMesh");
+            _model = EditModel(_model, contents => SetMesh(contents, TestWorkspace.LeftTrackPath, mesh));
+            Assert.That(YakimaTankTrackClipGenerator.ListShapes(_settings.leftTrackTarget), Is.Empty, "シェイプが残っている（判定にならない）");
+
+            AssertOnly(Resolve(Sides.Left), Sides.Left, Problem.NoShapes, TestWorkspace.LeftTrackPath, "手順1");
         }
 
         [TestCase("途中の親が同じ名前", "Tracks")]
@@ -396,9 +434,28 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(resolution.Plan(Sides.Left).EndPose, Is.EqualTo(new[] { 100f }));
         }
 
+        [Test]
+        public void ポーズが2つ以上でも終端を指定すると位相1にその重みを置き先頭の写しにしない()
+        {
+            Use(Sides.Left, ShapeA, ShapeB, ShapeC);
+            _recipe.left.useEndPose = true;
+            _recipe.left.endPose = Pose(50f, 0f, 50f);
+
+            YakimaTankTrackClipResolution resolution = Resolve(Sides.Left);
+
+            AssertSucceeded(resolution);
+            Assert.That(resolution.Plan(Sides.Left).Poses, Is.EqualTo(new[] { new[] { 100f, 0f, 0f }, new[] { 0f, 100f, 0f }, new[] { 0f, 0f, 100f } }));
+            Assert.That(resolution.Plan(Sides.Left).EndPose, Is.EqualTo(new[] { 50f, 0f, 50f }));
+        }
+
         [TestCase("範囲外の重み", Problem.InvalidWeight, "150")]
         [TestCase("有限でない重み", Problem.InvalidWeight, "NaN")]
+        [TestCase("0を少し下回る重み", Problem.InvalidWeight, "2 番目のポーズの「" + ShapeA + "」")]
+        [TestCase("100を少し超える重み", Problem.InvalidWeight, "2 番目のポーズの「" + ShapeA + "」")]
+        [TestCase("正の無限大の重み", Problem.InvalidWeight, "2 番目のポーズの「" + ShapeA + "」")]
+        [TestCase("負の無限大の重み", Problem.InvalidWeight, "2 番目のポーズの「" + ShapeA + "」")]
         [TestCase("重みの数が違う", Problem.PoseSize, "2 番目")]
+        [TestCase("終端の重みの数が違う", Problem.PoseSize, "終端のポーズの重みが 2 個")]
         [TestCase("同じポーズ", Problem.SamePoses, "1 番目と 3 番目")]
         [TestCase("ポーズなし", Problem.TooFewPoses, "ポーズがありません")]
         [TestCase("ポーズ1つで終端も同じ", Problem.TooFewPoses, "1 つだけ")]
@@ -417,8 +474,26 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 case "有限でない重み":
                     left.poses[1].weights[0] = float.NaN;
                     break;
+                case "0を少し下回る重み":
+                    left.poses[1].weights[0] = -float.Epsilon;
+                    break;
+                case "100を少し超える重み":
+                    // 100 の次の float。境目に許す幅がないことを見る。
+                    left.poses[1].weights[0] = 100.00001f;
+                    Assert.That(left.poses[1].weights[0], Is.GreaterThan(100f), "100 に丸められた（判定にならない）");
+                    break;
+                case "正の無限大の重み":
+                    left.poses[1].weights[0] = float.PositiveInfinity;
+                    break;
+                case "負の無限大の重み":
+                    left.poses[1].weights[0] = float.NegativeInfinity;
+                    break;
                 case "重みの数が違う":
                     left.poses[1].weights.RemoveAt(0);
+                    break;
+                case "終端の重みの数が違う":
+                    left.useEndPose = true;
+                    left.endPose = Pose(50f, 50f);
                     break;
                 case "同じポーズ":
                     left.poses[2] = Pose(100f, 0f, 0f);
