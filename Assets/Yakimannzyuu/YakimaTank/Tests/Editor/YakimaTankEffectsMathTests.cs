@@ -6,7 +6,10 @@ using Effects = Yakimannzyuu.YakimaTank.YakimaTankVehicleEffects;
 
 namespace Yakimannzyuu.YakimaTank.Editor.Tests
 {
-    /// <summary>走行の演出の計算と、演出 Udon が輪と履帯の位相を進める所（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01、#14 T4）。</summary>
+    /// <summary>
+    /// 走行の演出の計算と、演出 Udon が輪と履帯の位相を進める所（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01、#14 T4）と、
+    /// エンジン音と生存の状態の反映（FX-ENG-01・FX-LIF-01、#14 T6）。
+    /// </summary>
     public class YakimaTankEffectsMathTests
     {
         private const float Tolerance = 1e-4f;
@@ -20,6 +23,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         private GameObject _root;
         private Effects _effects;
+        private AudioSource _source;
+        private AudioClip _clip;
 
         [SetUp]
         public void SetUp()
@@ -37,6 +42,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void TearDown()
         {
             Object.DestroyImmediate(_root);
+            if (_clip != null)
+            {
+                Object.DestroyImmediate(_clip);
+            }
         }
 
         // ---- 左右の速さ（FX-DRV-01） ----
@@ -445,6 +454,329 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             AssertRotation(wheel, Tilted * Quaternion.AngleAxis(0.6f * Mathf.Rad2Deg, TiltedAxis), "輪も 0.1 m 分だけ足す");
         }
 
+        // ---- エンジン音（FX-ENG-01） ----
+
+        [TestCase(0f, 0f, 0f)]
+        [TestCase(2f, 2f, 0.5f)]
+        [TestCase(-2f, -2f, 0.5f)]
+        [TestCase(2f, -2f, 0.5f)]
+        [TestCase(-2f, 2f, 0.5f)]
+        [TestCase(4f, 0f, 0.5f)]
+        [TestCase(0f, -4f, 0.5f)]
+        [TestCase(4f, 4f, 1f)]
+        [TestCase(8f, 8f, 1f)]
+        [TestCase(-6f, 0f, 0.75f)]
+        [TestCase(12f, -2f, 1f)]
+        public void エンジンの負荷は左右の速さの大きさの平均を全負荷の速さで割り0から1に収めるので前進と後退と超信地旋回で同じになる(float left, float right, float load)
+        {
+            Assert.That(Effects.EngineLoadTarget(left, right, 4f), Is.EqualTo(load).Within(Tolerance));
+        }
+
+        [TestCase(0f)]
+        [TestCase(-4f)]
+        [TestCase(float.NaN)]
+        [TestCase(float.PositiveInfinity)]
+        public void 全負荷の速さが正の有限でなければエンジンの負荷は0(float fullLoadSpeed)
+        {
+            Assert.That(Effects.EngineLoadTarget(4f, 4f, fullLoadSpeed), Is.EqualTo(0f));
+        }
+
+        [TestCase(0f, 0f, 0.8f, 0.2f)]
+        [TestCase(2f, 2f, 1.1f, 0.5f)]
+        [TestCase(-2f, -2f, 1.1f, 0.5f)]
+        [TestCase(2f, -2f, 1.1f, 0.5f)]
+        [TestCase(4f, 0f, 1.1f, 0.5f)]
+        [TestCase(4f, 4f, 1.4f, 0.8f)]
+        [TestCase(10f, 10f, 1.4f, 0.8f)]
+        public void 運転手がいて同じ速さが続くと音の高さと大きさはSPECの表の定常の値になる(float left, float right, float pitch, float volume)
+        {
+            AttachEngine();
+            for (int frame = 0; frame < 200; frame++)
+            {
+                RunEngine(left, right, true, 0.05f);
+            }
+
+            Assert.That(_effects.enginePitch, Is.EqualTo(pitch).Within(Tolerance), "高さ");
+            Assert.That(_effects.engineVolume, Is.EqualTo(volume).Within(Tolerance), "大きさ");
+            Assert.That(_source.pitch, Is.EqualTo(pitch).Within(Tolerance), "音源の高さ");
+            Assert.That(_source.volume, Is.EqualTo(volume).Within(Tolerance), "音源の大きさ");
+        }
+
+        [Test]
+        public void 負荷は時定数で目標へ近づき行き過ぎず単調でフレームの分け方を変えても同じ()
+        {
+            const float tau = 0.15f;
+            Assert.That(Effects.SmoothLoad(0f, 1f, tau, tau), Is.EqualTo(1f - Mathf.Exp(-1f)).Within(Tolerance), "τ 秒で 1 − 1/e");
+
+            float load = 0f;
+            for (int frame = 0; frame < 100; frame++)
+            {
+                float next = Effects.SmoothLoad(load, 1f, 0.01f, tau);
+                Assert.That(next, Is.GreaterThanOrEqualTo(load), "上がるときは単調");
+                Assert.That(next, Is.LessThanOrEqualTo(1f), "行き過ぎない");
+                load = next;
+            }
+
+            for (int frame = 0; frame < 100; frame++)
+            {
+                float next = Effects.SmoothLoad(load, 0.2f, 0.01f, tau);
+                Assert.That(next, Is.LessThanOrEqualTo(load), "下がるときも単調");
+                Assert.That(next, Is.GreaterThanOrEqualTo(0.2f), "下がるときも行き過ぎない");
+                load = next;
+            }
+
+            float once = Effects.SmoothLoad(0.1f, 0.9f, 0.3f, tau);
+            foreach (int frames in new[] { 3, 7, 30 })
+            {
+                float split = 0.1f;
+                for (int frame = 0; frame < frames; frame++)
+                {
+                    split = Effects.SmoothLoad(split, 0.9f, 0.3f / frames, tau);
+                }
+
+                Assert.That(split, Is.EqualTo(once).Within(Tolerance), frames + " フレームに分けた 0.3 秒");
+            }
+        }
+
+        [Test]
+        public void 時定数が0なら負荷はすぐに目標になり降りるとすぐに音量を0にする()
+        {
+            Assert.That(Effects.SmoothLoad(0f, 0.7f, 0.001f, 0f), Is.EqualTo(0.7f));
+            Assert.That(Effects.FadeVolume(0.5f, 0.001f, 0f), Is.EqualTo(0f));
+
+            AttachEngine();
+            _effects.engineResponseSeconds = 0f;
+            RunEngine(0f, 0f, true, 0.05f);
+            RunEngine(4f, 4f, true, 0.05f);
+            Assert.That(_effects.engineLoad, Is.EqualTo(1f), "乗った後の最初の変化ですぐに全負荷");
+            RunEngine(4f, 4f, false, 0.05f);
+            Assert.That(_effects.engineRunning, Is.False, "降りたらすぐに止める");
+        }
+
+        [Test]
+        public void 運転手が降りると音の高さを保ったまま音量だけが時定数で下がり0点01未満で止める()
+        {
+            const float tau = 0.15f;
+            Assert.That(Effects.FadeVolume(0.8f, tau, tau), Is.EqualTo(0.8f * Mathf.Exp(-1f)).Within(Tolerance), "τ 秒で 1/e 倍");
+
+            AttachEngine();
+            for (int frame = 0; frame < 100; frame++)
+            {
+                RunEngine(4f, 4f, true, 0.05f);
+            }
+
+            Assert.That(_effects.engineVolume, Is.EqualTo(0.8f).Within(Tolerance), "全負荷（判定にならない）");
+            RunEngine(4f, 4f, false, tau);
+            Assert.That(_effects.engineRunning, Is.True, "下げている間は鳴らす");
+            Assert.That(_effects.engineVolume, Is.EqualTo(0.8f * Mathf.Exp(-1f)).Within(Tolerance), "τ 秒で 1/e 倍");
+            Assert.That(_effects.enginePitch, Is.EqualTo(1.4f).Within(Tolerance), "高さは保つ");
+            Assert.That(_source.volume, Is.EqualTo(_effects.engineVolume).Within(Tolerance), "音源の大きさ");
+            Assert.That(_source.pitch, Is.EqualTo(1.4f).Within(Tolerance), "音源の高さは保つ");
+
+            float last = _effects.engineVolume;
+            int frames = 0;
+            while (_effects.engineRunning && frames < 1000)
+            {
+                Assert.That(_effects.engineVolume, Is.GreaterThanOrEqualTo(Effects.EngineStopVolume), "0.01 未満のまま鳴らさない");
+                RunEngine(4f, 4f, false, 0.01f);
+                Assert.That(_effects.engineVolume, Is.LessThanOrEqualTo(last), "下がり続ける");
+                last = _effects.engineVolume;
+                frames++;
+            }
+
+            Assert.That(_effects.engineRunning, Is.False, "止まらない");
+            float expected = 0.8f * Mathf.Exp(-1f) * Mathf.Exp(-frames * 0.01f / tau);
+            Assert.That(expected, Is.LessThan(Effects.EngineStopVolume), "止めた時点で 0.01 未満");
+            Assert.That(0.8f * Mathf.Exp(-1f) * Mathf.Exp(-(frames - 1) * 0.01f / tau), Is.GreaterThanOrEqualTo(Effects.EngineStopVolume), "0.01 未満になった最初のフレームで止める");
+        }
+
+        [Test]
+        public void 運転手が乗り直すと速さがあっても負荷0のアイドルから鳴らし次のフレームから負荷を上げる()
+        {
+            AttachEngine();
+            for (int frame = 0; frame < 100; frame++)
+            {
+                RunEngine(4f, 4f, true, 0.05f);
+            }
+
+            RunEngine(4f, 4f, false, 0.05f);
+            Assert.That(_effects.engineRunning, Is.True, "音量を下げている途中（判定にならない）");
+
+            RunEngine(4f, 4f, true, 0.05f);
+            Assert.That(_effects.engineRunning, Is.True);
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f), "下げている途中で乗り直してもアイドルから");
+            Assert.That(_effects.enginePitch, Is.EqualTo(0.8f).Within(Tolerance));
+            Assert.That(_effects.engineVolume, Is.EqualTo(0.2f).Within(Tolerance));
+
+            for (int frame = 0; frame < 100; frame++)
+            {
+                RunEngine(0f, 0f, false, 0.05f);
+            }
+
+            Assert.That(_effects.engineRunning, Is.False, "止まった（判定にならない）");
+            RunEngine(4f, 4f, true, 0.05f);
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f), "止まった後に乗ってもアイドルから");
+            Assert.That(_effects.enginePitch, Is.EqualTo(0.8f).Within(Tolerance));
+            RunEngine(4f, 4f, true, 0.05f);
+            Assert.That(_effects.engineLoad, Is.GreaterThan(0f), "次のフレームから負荷を上げる");
+        }
+
+        [Test]
+        public void 運転手がいない間はエンジン音を鳴らさない()
+        {
+            AttachEngine();
+            for (int frame = 0; frame < 10; frame++)
+            {
+                RunEngine(4f, 4f, false, 0.05f);
+                Assert.That(_effects.engineRunning, Is.False);
+            }
+        }
+
+        [Test]
+        public void 音源かクリップがないか数値が使えなければエンジン音を休ませる()
+        {
+            AttachEngine();
+            _effects.engineSource = null;
+            RunEngine(0f, 0f, true, 0.05f);
+            Assert.That(_effects.engineRunning, Is.False, "音源がない");
+
+            AttachEngine();
+            _source.clip = null;
+            RunEngine(0f, 0f, true, 0.05f);
+            Assert.That(_effects.engineRunning, Is.False, "クリップがない");
+
+            _source.clip = _clip;
+            RunEngine(0f, 0f, true, 0.05f);
+            Assert.That(_effects.engineRunning, Is.True, "クリップを入れると鳴らす（判定にならない）");
+            _effects.engineIdlePitch = 0f;
+            RunEngine(0f, 0f, true, 0.05f);
+            Assert.That(_effects.engineRunning, Is.False, "鳴っている間に数値が使えなくなるとすぐに止める");
+        }
+
+        [TestCase(4f, 0.8f, 1.4f, 0.2f, 0.8f, 0.15f, true)]
+        [TestCase(4f, 1.4f, 1.4f, 0.8f, 0.8f, 0f, true)]
+        [TestCase(4f, 0.8f, 3f, 0f, 1f, 0.15f, true)]
+        [TestCase(0f, 0.8f, 1.4f, 0.2f, 0.8f, 0.15f, false)]
+        [TestCase(float.PositiveInfinity, 0.8f, 1.4f, 0.2f, 0.8f, 0.15f, false)]
+        [TestCase(4f, 0f, 1.4f, 0.2f, 0.8f, 0.15f, false)]
+        [TestCase(4f, 1.5f, 1.4f, 0.2f, 0.8f, 0.15f, false)]
+        [TestCase(4f, 0.8f, 3.1f, 0.2f, 0.8f, 0.15f, false)]
+        [TestCase(4f, 0.8f, 1.4f, -0.1f, 0.8f, 0.15f, false)]
+        [TestCase(4f, 0.8f, 1.4f, 0.9f, 0.8f, 0.15f, false)]
+        [TestCase(4f, 0.8f, 1.4f, 0.2f, 1.1f, 0.15f, false)]
+        [TestCase(4f, 0.8f, 1.4f, 0.2f, 0.8f, -0.1f, false)]
+        [TestCase(4f, 0.8f, 1.4f, 0.2f, 0.8f, float.NaN, false)]
+        [TestCase(4f, float.NaN, 1.4f, 0.2f, 0.8f, 0.15f, false)]
+        public void エンジン音の数値はSPECの入力値の範囲のときだけ使う(float fullLoadSpeed, float idlePitch, float fullPitch, float idleVolume, float fullVolume, float tau, bool usable)
+        {
+            Assert.That(Effects.EngineValuesUsable(fullLoadSpeed, idlePitch, fullPitch, idleVolume, fullVolume, tau), Is.EqualTo(usable));
+        }
+
+        // ---- 生存の状態（FX-LIF-01） ----
+
+        [Test]
+        public void 破壊されている間は速さがあっても輪と位相を止めて音をすぐに止め戻った最初のフレームは距離を加えない()
+        {
+            Transform wheel = Wheel(Tilted);
+            _effects.leftRoadWheels = new[] { wheel };
+            _effects.leftRoadWheelRadii = new[] { 0.5f };
+            AttachEngine();
+            YakimaTankLife life = AttachLife();
+            Begin();
+            Step(0.3f, true);
+            Assert.That(_effects.engineRunning, Is.True, "鳴っている（判定にならない）");
+            Quaternion moved = wheel.localRotation;
+            float phase = _effects.leftTrackPhase;
+
+            life.health = 0;
+            Step(0.3f, true);
+            Assert.That(_effects.lifeDestroyed, Is.True);
+            Assert.That(_effects.engineRunning, Is.False, "運転手がいても破壊されたらすぐに止める");
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f), "負荷を捨てる");
+            for (int frame = 0; frame < 3; frame++)
+            {
+                Step(0.3f, true);
+                AssertRotation(wheel, moved, "輪の角度を保つ");
+                Assert.That(_effects.leftTrackPhase, Is.EqualTo(phase), "位相を保つ（0 に飛ばさない）");
+                Assert.That(_effects.engineRunning, Is.False, "破壊中は鳴らさない");
+            }
+
+            life.health = 50;
+            Step(0.3f, true);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(phase), "戻った最初のフレームは距離を加えない");
+            AssertRotation(wheel, moved, "戻った最初のフレームは輪を回さない");
+            Assert.That(_effects.engineRunning, Is.True, "運転手がいれば鳴らす");
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f), "アイドルから");
+            Step(0.3f, true);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(phase + 0.3f).Within(Tolerance), "その次から進む");
+        }
+
+        [Test]
+        public void 生存の世代が変わったときだけ走行表示を1回初期化し同じ世代の読み直しと被弾では初期化しない()
+        {
+            Transform wheel = Wheel(Tilted);
+            _effects.leftRoadWheels = new[] { wheel };
+            _effects.leftRoadWheelRadii = new[] { 0.5f };
+            AttachEngine();
+            YakimaTankLife life = AttachLife();
+            Begin();
+            Step(0.3f, true);
+            Step(0.3f, true);
+            float phase = _effects.leftTrackPhase;
+            Quaternion moved = wheel.localRotation;
+            Assert.That(phase, Is.EqualTo(0.6f).Within(Tolerance), "進んだ（判定にならない）");
+
+            life.health = 40;
+            _effects._ApplyLife();
+            _effects._ApplyLife();
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(phase), "同じ世代では位相を戻さない");
+            AssertRotation(wheel, moved, "同じ世代では輪を戻さない");
+            Assert.That(_effects.engineLoad, Is.GreaterThan(0f), "同じ世代では負荷を戻さない");
+            Step(0f, true);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(phase), "毎フレームの監視でも同じ世代では位相を戻さない");
+
+            life.respawnGeneration = 1;
+            _effects._ApplyLife();
+            Assert.That(_effects.lifeGeneration, Is.EqualTo(1));
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(0f), "新しい世代で位相を 0 に");
+            AssertRotation(wheel, Tilted, "新しい世代で輪を初期の向きに");
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f), "新しい世代で負荷をアイドルに");
+
+            Step(0.3f, true);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(0f), "初期化の次のフレームは距離を加えない");
+            Step(0.3f, true);
+            Step(0.3f, true);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(0.6f).Within(Tolerance), "通知の後の毎フレームの監視で同じ世代をもう一度初期化しない");
+        }
+
+        [Test]
+        public void 新しい世代の走行表示の初期化では鳴っているエンジン音を止めずに負荷だけをアイドルに戻す()
+        {
+            AttachEngine();
+            YakimaTankLife life = AttachLife();
+            Begin();
+            for (int frame = 0; frame < 5; frame++)
+            {
+                Step(4f, true);
+            }
+
+            Assert.That(_effects.engineLoad, Is.GreaterThan(0.5f), "負荷が上がった（判定にならない）");
+            life.respawnGeneration = 1;
+            Step(0f, true);
+            Assert.That(_effects.engineRunning, Is.True, "止めない");
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f).Within(Tolerance), "負荷はアイドルへ");
+            Assert.That(_effects.enginePitch, Is.EqualTo(0.8f).Within(Tolerance));
+        }
+
+        [Test]
+        public void 生存の状態がなければ健在として走行表示を進める()
+        {
+            Begin();
+            Step(0.3f, false);
+            Assert.That(_effects.lifeDestroyed, Is.False);
+            Assert.That(_effects.leftTrackPhase, Is.EqualTo(0.3f).Within(Tolerance));
+        }
+
         // ---- 同期しない（FX-DRV-01） ----
 
         [Test]
@@ -461,11 +793,53 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         // ---- 補助 ----
 
-        /// <summary>初期化して、距離を加えない最初のフレームを済ませる。</summary>
+        /// <summary>Start と同じく生存の状態を読んで初期化し、距離を加えない最初のフレームを済ませる。</summary>
         private void Begin()
         {
-            _effects._ResetDriveDisplay();
+            _effects._ApplyLife();
             _effects._Advance(Vector3.zero, Vector3.zero, 1f);
+        }
+
+        /// <summary>Update と同じ入口（生存の状態・輪と履帯・エンジン音）で、車両のルートから見た前進の速さ（m/s）の 1 秒のフレームを 1 つ進める。</summary>
+        private void Step(float forward, bool driven)
+        {
+            _effects._Step(_root.transform.rotation * new Vector3(0f, 0f, forward), Vector3.zero, driven, 1f);
+        }
+
+        /// <summary>左右の履帯の速さ（m/s）を入れて、エンジン音だけを 1 フレーム進める。</summary>
+        private void RunEngine(float left, float right, bool driven, float deltaTime)
+        {
+            _effects.leftSpeed = left;
+            _effects.rightSpeed = right;
+            _effects._UpdateEngine(driven, deltaTime);
+        }
+
+        /// <summary>無音のクリップを持つ音源を置き、演出の Udon に渡す。数値は設定の既定値（アイドル 0.8・0.2、最大 1.4・0.8、基準 4 m/s、τ 0.15 秒）。</summary>
+        private void AttachEngine()
+        {
+            var holder = new GameObject("EngineSound");
+            holder.transform.SetParent(_root.transform, false);
+            _source = holder.AddComponent<AudioSource>();
+            if (_clip == null)
+            {
+                _clip = AudioClip.Create("Engine", 800, 1, 8000, false);
+            }
+
+            _source.clip = _clip;
+            _source.loop = true;
+            _source.playOnAwake = false;
+            _effects.engineSource = _source;
+        }
+
+        /// <summary>健在（HP 100・世代 0）の生存の状態を置き、演出の Udon に渡す。</summary>
+        private YakimaTankLife AttachLife()
+        {
+            var holder = new GameObject("Life");
+            holder.transform.SetParent(_root.transform, false);
+            YakimaTankLife life = holder.AddComponent<YakimaTankLife>();
+            life.health = 100;
+            _effects.life = life;
+            return life;
         }
 
         /// <summary>車両のルートから見た前進の速さ（m/s）と旋回の速さ（rad/s）で、1 秒のフレームを 1 つ進める。</summary>
