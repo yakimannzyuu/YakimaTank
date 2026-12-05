@@ -7,7 +7,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
     /// 転輪を、決まった形の階層から拾う。モデルの中にただ 1 つある <see cref="RootName"/> の子のうち、
-    /// 名前が「Left」「Right」に「Suspention」か「Suspension」を続けて始まるものを左右のサスペンションとし、
+    /// 名前が「Left」「Right」に「Suspension」か「Suspention」を続けて始まるものを左右のサスペンションとし、
     /// その子で名前が「Wheel」で始まるものを、その側の転輪にする。
     /// 並びは階層の兄弟の順のまま。名前では並べ替えない（名前の順では Wheel10 が Wheel2 の前に来る）。
     /// 名前の大文字と小文字は区別する。形に合わなければ何も拾わず、対応は利用者が手で決める。
@@ -16,7 +16,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
     {
         public const string RootName = "WheelsRoot";
 
-        // 綴りは「Suspention」と「Suspension」の両方を受ける。前者は、この形を使うモデルの実際の綴り。
         private static readonly Regex SuspensionPattern = new Regex("^(?<side>Left|Right)Suspen[ts]ion", RegexOptions.CultureInvariant);
         private const string WheelPrefix = "Wheel";
 
@@ -50,7 +49,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (leftWheels.Count == 0 || rightWheels.Count == 0)
             {
-                reason = $"{RootName} の下の左右のサスペンション（Left…Suspention・Right…Suspention）の子に、Wheel で始まる輪がありません" +
+                reason = $"{RootName} の下の左右のサスペンション（Left…Suspension・Right…Suspension。Suspention も可）の子に、Wheel で始まる輪がありません" +
                          $"（左 {leftWheels.Count}・右 {rightWheels.Count}）。";
                 return false;
             }

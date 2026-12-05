@@ -58,12 +58,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void WheelsRootの下の左右のサスペンションの子の輪を兄弟の並び順で拾い名前では並べ替えない()
         {
             Transform wheelsRoot = WheelsRoot();
-            Transform right2 = Suspension(wheelsRoot, "RightSuspention2", "Wheel2");
-            Transform left2 = Suspension(wheelsRoot, "LeftSuspention2", "Wheel2");
-            Transform left10 = Suspension(wheelsRoot, "LeftSuspention10", "Wheel10");
-            Transform right10 = Suspension(wheelsRoot, "RightSuspention10", "Wheel10");
-            Transform left1 = Suspension(wheelsRoot, "LeftSuspention1", "Wheel1");
-            Transform right1 = Suspension(wheelsRoot, "RightSuspention1", "Wheel1");
+            Transform right2 = Suspension(wheelsRoot, "RightSuspension2", "Wheel2");
+            Transform left2 = Suspension(wheelsRoot, "LeftSuspension2", "Wheel2");
+            Transform left10 = Suspension(wheelsRoot, "LeftSuspension10", "Wheel10");
+            Transform right10 = Suspension(wheelsRoot, "RightSuspension10", "Wheel10");
+            Transform left1 = Suspension(wheelsRoot, "LeftSuspension1", "Wheel1");
+            Transform right1 = Suspension(wheelsRoot, "RightSuspension1", "Wheel1");
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
 
@@ -73,11 +73,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 綴りがSuspensionのサスペンションからも拾う()
+        public void 綴りがSuspentionのサスペンションからも拾う()
         {
             Transform wheelsRoot = WheelsRoot();
-            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspension.A");
-            Transform rightWheel = Suspension(wheelsRoot, "RightSuspension.A");
+            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspention.A");
+            Transform rightWheel = Suspension(wheelsRoot, "RightSuspention.A");
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
             Assert.That(left, Is.EqualTo(new[] { leftWheel }));
@@ -88,10 +88,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void サスペンションの子にWheelで始まる部位が2つあれば並び順で両方拾う()
         {
             Transform wheelsRoot = WheelsRoot();
-            Transform suspension = Node("LeftSuspention1", wheelsRoot);
+            Transform suspension = Node("LeftSuspension1", wheelsRoot);
             Transform outer = Node("WheelOuter", suspension);
             Transform inner = Node("WheelInner", suspension);
-            Transform rightWheel = Suspension(wheelsRoot, "RightSuspention1");
+            Transform rightWheel = Suspension(wheelsRoot, "RightSuspension1");
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
             Assert.That(left, Is.EqualTo(new[] { outer, inner }));
@@ -104,10 +104,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Transform wheelsRoot = WheelsRoot();
             Node("IdlerWheel", wheelsRoot);
             Node("Wheel", wheelsRoot);
-            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspention1");
+            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspension1");
             Node("Wheel", Node("Arm", leftWheel.parent));
             Node("RoadWheel", leftWheel.parent);
-            Transform rightWheel = Suspension(wheelsRoot, "RightSuspention1");
+            Transform rightWheel = Suspension(wheelsRoot, "RightSuspension1");
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
             Assert.That(left, Is.EqualTo(new[] { leftWheel }));
@@ -118,12 +118,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 名前の頭がLeftかRightでないサスペンションと大文字小文字の違う名前からは拾わない()
         {
             Transform wheelsRoot = WheelsRoot();
-            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspention1");
-            Transform rightWheel = Suspension(wheelsRoot, "RightSuspention1");
-            Suspension(wheelsRoot, "FrontSuspention1");
-            Suspension(wheelsRoot, "SuspentionLeft1");
-            Suspension(wheelsRoot, "leftSuspention2");
-            Suspension(wheelsRoot, "RightSuspention2", "wheel");
+            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspension1");
+            Transform rightWheel = Suspension(wheelsRoot, "RightSuspension1");
+            Suspension(wheelsRoot, "FrontSuspension1");
+            Suspension(wheelsRoot, "SuspensionLeft1");
+            Suspension(wheelsRoot, "leftSuspension2");
+            Suspension(wheelsRoot, "RightSuspension2", "wheel");
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
             Assert.That(left, Is.EqualTo(new[] { leftWheel }));
@@ -134,8 +134,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void WheelsRootがルートの子でなくても1つだけなら拾う()
         {
             Transform wheelsRoot = WheelsRoot(Node("Hull", _root));
-            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspention1");
-            Transform rightWheel = Suspension(wheelsRoot, "RightSuspention1");
+            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspension1");
+            Transform rightWheel = Suspension(wheelsRoot, "RightSuspension1");
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
             Assert.That(left, Is.EqualTo(new[] { leftWheel }));
@@ -146,8 +146,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void WheelsRootがなければ拾わずに理由を返す()
         {
             Transform other = Node("Wheels", _root);
-            Suspension(other, "LeftSuspention1");
-            Suspension(other, "RightSuspention1");
+            Suspension(other, "LeftSuspension1");
+            Suspension(other, "RightSuspension1");
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.False);
             Assert.That(left, Is.Empty);
@@ -160,8 +160,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             foreach (Transform wheelsRoot in new[] { WheelsRoot(), WheelsRoot(Node("Hull", _root)) })
             {
-                Suspension(wheelsRoot, "LeftSuspention1");
-                Suspension(wheelsRoot, "RightSuspention1");
+                Suspension(wheelsRoot, "LeftSuspension1");
+                Suspension(wheelsRoot, "RightSuspension1");
             }
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.False);
@@ -174,8 +174,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 片側の輪しかなければ拾わずに理由を返す()
         {
             Transform wheelsRoot = WheelsRoot();
-            Suspension(wheelsRoot, "LeftSuspention1");
-            Node("RightSuspention1", wheelsRoot);
+            Suspension(wheelsRoot, "LeftSuspension1");
+            Node("RightSuspension1", wheelsRoot);
 
             Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.False);
             Assert.That(left, Is.Empty);
@@ -192,8 +192,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Transform wheelsRoot = WheelsRoot();
             foreach (string index in new[] { "2", "1" })
             {
-                Suspension(wheelsRoot, "LeftSuspention" + index);
-                Suspension(wheelsRoot, "RightSuspention" + index);
+                Suspension(wheelsRoot, "LeftSuspension" + index);
+                Suspension(wheelsRoot, "RightSuspension" + index);
             }
 
             return PrefabUtility.SaveAsPrefabAsset(_root.gameObject, _workspace.Folder + "/WheelsRootTank.prefab");
@@ -217,8 +217,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(result.Notes, Has.Count.EqualTo(1), "拾ったことを知らせる");
             YakimaTankSetupSettings settings = TestWorkspace.Reload(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path));
             Assert.That(settings.modelPrefab, Is.SameAs(model));
-            Assert.That(settings.leftWheels, Is.EqualTo(WheelsUnder(model, "LeftSuspention2", "LeftSuspention1")));
-            Assert.That(settings.rightWheels, Is.EqualTo(WheelsUnder(model, "RightSuspention2", "RightSuspention1")));
+            Assert.That(settings.leftWheels, Is.EqualTo(WheelsUnder(model, "LeftSuspension2", "LeftSuspension1")));
+            Assert.That(settings.rightWheels, Is.EqualTo(WheelsUnder(model, "RightSuspension2", "RightSuspension1")));
         }
 
         [Test]
@@ -251,7 +251,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 ModelPath = AssetDatabase.GetAssetPath(model),
                 PickWheels = true,
-                LeftWheelPaths = new[] { $"{YakimaTankWheelPicker.RootName}/LeftSuspention1/Wheel" }
+                LeftWheelPaths = new[] { $"{YakimaTankWheelPicker.RootName}/LeftSuspension1/Wheel" }
             };
 
             SettingsWriteResult result = YakimaTankSettingsWriter.Write(path, request);

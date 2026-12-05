@@ -271,7 +271,7 @@ sequenceDiagram
 | `YakimaTankBounds` | Editor | メッシュの範囲（SkinnedMeshRenderer はルートのボーンの座標）。車体・砲塔自身にメッシュがなければ、子から砲塔・砲身の階層を除いて求める |
 | `YakimaTankSetupMath` | Editor | 転輪の半径・位置、サスペンションの自動の値 |
 | `YakimaTankModelInspector` | Editor | モデルを読むだけで、階層・範囲・軸・名前からの候補を返す（連携の `inspect-model`） |
-| `YakimaTankWheelPicker` | Editor | 左右の転輪を決まった形の階層から拾う：モデルにただ 1 つある `WheelsRoot` の子の `Left…Suspention`・`Right…Suspention`（`Suspension` も可）の子で、名前が `Wheel` で始まるもの。兄弟の並び順のままで、名前では並べ替えない。形に合わなければ拾わない。Writer が使い、ウィンドウのボタンと連携の `write-settings`（`pickWheels`）から、押したときだけ呼ぶ |
+| `YakimaTankWheelPicker` | Editor | 左右の転輪を決まった形の階層から拾う：モデルにただ 1 つある `WheelsRoot` の子の `Left…Suspension`・`Right…Suspension`（`Suspention` も可）の子で、名前が `Wheel` で始まるもの。兄弟の並び順のままで、名前では並べ替えない。形に合わなければ拾わない。Writer が使い、ウィンドウのボタンと連携の `write-settings`（`pickWheels`）から、押したときだけ呼ぶ |
 | `TestWorkspace` | Tests/Editor | テストの一時フォルダと、立方体と円柱のモデル |
 | `YakimaTankDriveTestBase` | Tests/Runtime | 走行・乗降・同期・接触・武器・生存の判定（PlayMode・ClientSim）。生成物ごとに派生させる。乗降と同期のテストと、ほかの人の車両との接触のテストだけ ClientSim を始める。受ける状態は `_AcceptState` に、受ける命中の申告は `_AcceptHit` に直接入れ、送る要求にはテストが OnPreSerialization・OnPostSerialization で応える |
 
