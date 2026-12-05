@@ -264,7 +264,7 @@ sequenceDiagram
 | `YakimaTankSceneRegistry` | Editor | シーンの車両の一覧を作り直す・実際の車両と合っているかを確かめる。車両の中を指す型の古い Network ID（前の版でビルドしたシーン。0.2.0 の同期の Udon・0.6.0 の生存の状態のように、ルートの Udon が増えたとき）を外す。VRChat SDK のビルドの前に、古い ID を外してから確かめ、一覧が合わなければ止める（`YakimaTankRegistryBuildCheck`） |
 | `YakimaTankDebugPanelPlacement` | Editor | 入れ物にデバッグ UI を 1 枚置く（開発ワールドの更新が配置の後に呼ぶ） |
 | `YakimaTankDebugPanelBuilder` | Editor | パッケージのデバッグ UI の Prefab を作る（作り直すときも使う） |
-| `YakimaTankPlayTuning` | Editor | Play 中の再適用・出し直し・作業値の保存。値を受ける Udon（車両・座席・VR の入力・同期・武器・生存の状態）に書く。出し直したら、前の車両を表示していたデバッグ UI を新しい車両につなぎ直す |
+| `YakimaTankPlayTuning` | Editor | Play 中の再適用・出し直し・作業値の保存。値を受ける Udon（車両・座席・VR の入力・同期・武器・生存の状態・走行の演出）に書く。再適用では、書いた後に走行の演出の表示を初期化する（`_ResetDriveDisplay`）。出し直したら、前の車両を表示していたデバッグ UI を新しい車両につなぎ直す |
 | `YakimaTankWorkingValues` | Editor | Play 中の作業値。作った元の設定と組にし、設定が替われば作り直す |
 | `YakimaTankRuntimeValues` | Editor | 設定と、値を受ける Udon（車両・座席・VR の入力・同期と接触・武器・生存の状態）で同じ名前の値 |
 | `YakimaTankModelPaths` | Editor | モデルの中の階層パス（同じ名前の兄弟は番号つき。名前の中の `\` `/` `[` `]` はエスケープ） |
