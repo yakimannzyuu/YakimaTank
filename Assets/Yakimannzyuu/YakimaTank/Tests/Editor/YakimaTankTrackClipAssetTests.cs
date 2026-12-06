@@ -299,6 +299,39 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             AssertRolledBack(when, "試験で右の保存を失敗させた");
         }
 
+        [Test]
+        public void 初回の保存に失敗しても組み立てた結果は壊れずアセットにもならず同じ結果で保存し直せる()
+        {
+            Use(Sides.Left, ShapeA, ShapeB);
+            Use(Sides.Right, ShapeC, ShapeD);
+            YakimaTankTrackClipBuild build = Build(Sides.Both);
+            string left = DescribeClip(build.Clip(Sides.Left));
+            string right = DescribeClip(build.Clip(Sides.Right));
+            YakimaTankTrackClipAssets.BeforeWriteForTests = path =>
+            {
+                if (path == RightPath)
+                {
+                    throw new InvalidOperationException("試験で右の保存を失敗させた");
+                }
+            };
+
+            YakimaTankTrackClipSaveResult failed = YakimaTankTrackClipAssets.Save(_settings, _recipe, build, Root);
+
+            Assert.That(failed.Succeeded, Is.False);
+            Assert.That(failed.Error, Does.Contain("試験で右の保存を失敗させた"));
+            Assert.That(build.Clips.Select(clip => clip != null && !EditorUtility.IsPersistent(clip)), Is.All.True, "失敗の後に、組み立てたクリップが消えたかアセットになった");
+            Assert.That(DescribeClip(build.Clip(Sides.Left)), Is.EqualTo(left), "失敗の後に、組み立てたクリップの中身が変わった");
+
+            YakimaTankTrackClipAssets.BeforeWriteForTests = null;
+            YakimaTankTrackClipSaveResult retried = YakimaTankTrackClipAssets.Save(_settings, _recipe, build, Root);
+
+            AssertSucceeded(retried);
+            UseStored(retried);
+            Assert.That(DescribeClip(Reload(LeftPath)), Is.EqualTo(left));
+            Assert.That(DescribeClip(Reload(RightPath)), Is.EqualTo(right));
+            Assert.That(build.Clips.Select(clip => clip != null && !EditorUtility.IsPersistent(clip)), Is.All.True, "組み立てたクリップそのものをアセットにした");
+        }
+
         [TestCase("初回")]
         [TestCase("再生成")]
         public void 保存して読み直した右の中身が組み立てたものと違えば止めて左右とも元に戻す(string when)

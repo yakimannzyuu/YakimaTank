@@ -179,7 +179,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 組み立てたクリップ（<see cref="YakimaTankTrackClipGenerator.Build"/> の結果）を正規の出力に保存し、所有の記録とレシピの入力を保存する。
         /// 書く前に、所有（<see cref="Plan"/>）と書き込み先（<see cref="YakimaTankTrackClipGenerator.CheckClips"/>）を確かめ、誤りがあれば何も書かない。
         /// 既存の正規の出力は、組み立てたクリップで中身を全部置き換え、保存したクリップは読み直して組み立てたものと突き合わせる。
-        /// レシピの保存まで済めば成功。途中で失敗すれば、書いたものを元に戻す。組み立ての結果は、使い終えたら Dispose する。
+        /// レシピの保存まで済めば成功。途中で失敗すれば、書いたものを元に戻す。組み立ての結果は写し元として読むだけで変えないので、
+        /// 失敗しても同じ結果で保存し直せる。使い終えたら Dispose する。
         /// </summary>
         public static YakimaTankTrackClipSaveResult Save(
             YakimaTankSetupSettings settings,
@@ -313,8 +314,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     BeforeWriteForTests?.Invoke(output.Path);
                     if (output.Write == YakimaTankTrackClipWrite.Create)
                     {
+                        // 組み立てたクリップそのものをアセットにしない。失敗して消すと呼び出し元の組み立ての結果まで壊れ、同じ結果で保存し直せなくなる。
+                        var copy = new AnimationClip();
+                        EditorUtility.CopySerialized(made, copy);
                         undo.Created.Add(output.Path);
-                        AssetDatabase.CreateAsset(made, output.Path);
+                        undo.Copies.Add(copy);
+                        AssetDatabase.CreateAsset(copy, output.Path);
                     }
                     else
                     {
@@ -474,6 +479,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             public readonly List<string> Folders = new List<string>();
 
+            /// <summary>新しく作る出力のために、組み立てたクリップから写したもの（アセットにならずに残ったものを捨てる）。</summary>
+            public readonly List<AnimationClip> Copies = new List<AnimationClip>();
+
             /// <summary>レシピの所有の記録を書き換え始めた。</summary>
             public bool RecipeTouched;
 
@@ -543,6 +551,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 foreach (string path in Enumerable.Reverse(Created).Where(Exists))
                 {
                     Try(path, () => Require(AssetDatabase.DeleteAsset(path), "消せませんでした"));
+                }
+
+                foreach (AnimationClip copy in Copies.Where(copy => copy != null && !EditorUtility.IsPersistent(copy)))
+                {
+                    Object.DestroyImmediate(copy);
                 }
 
                 if (transientRecipe != null && !EditorUtility.IsPersistent(transientRecipe))
