@@ -53,6 +53,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public const string LeftTrackPath = "LeftTrack";
         public const string RightTrackPath = "RightTrack";
 
+        /// <summary>生成車両のルートから見た、左右の履帯の SkinnedMeshRenderer のパス（クリップのバインドのパス）。</summary>
+        public const string GeneratedLeftTrackPath = "Model/" + LeftTrackPath;
+        public const string GeneratedRightTrackPath = "Model/" + RightTrackPath;
+
         /// <summary>
         /// rootRotation は、FBX の軸の変換のようにモデルのルート自身が持つ回転。
         /// withColliders なら、車体にトリガーでない BoxCollider、砲塔にトリガーの SphereCollider を残す（コライダー付きのモデル）。
@@ -248,6 +252,71 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             AssetDatabase.SaveAssetIfDirty(main);
             return clips;
+        }
+
+        /// <summary>履帯のクリップ（<see cref="CreateTrackClip"/>）が位相 0 と 1 で入れる重み。位相 0 でも 0 にしないのは、既定の状態が評価されたことも重みで分かるようにするため（T1 と同じ）。</summary>
+        public const float TrackBaseWeight = 10f;
+        public const float TrackSpanWeight = 80f;
+
+        /// <summary><see cref="CreateTrackModel"/> の左右の履帯のメッシュのシェイプキー。</summary>
+        public const string LeftTrackShape = "LeftTrack";
+        public const string RightTrackShape = "RightTrack";
+
+        /// <summary>
+        /// 演出の部位のあるモデル（<see cref="CreateModel"/> の withEffectParts）の左右の履帯に、シェイプキーを持つメッシュを入れたモデル。
+        /// 左の履帯は <see cref="LeftTrackShape"/>、右の履帯は <see cref="RightTrackShape"/> を持つ。sharedTrack なら、左の履帯の Renderer だけで両方のシェイプキーを持つ。
+        /// </summary>
+        public GameObject CreateTrackModel(string name = "TrackTank", bool sharedTrack = false)
+        {
+            Mesh left = sharedTrack ? CreateShapeMesh(name + "Shared", LeftTrackShape, RightTrackShape) : CreateShapeMesh(name + "Left", LeftTrackShape);
+            Mesh right = CreateShapeMesh(name + "Right", RightTrackShape);
+            return EditModel(CreateModel(name, withEffectParts: true), root =>
+            {
+                root.Find(LeftTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = left;
+                root.Find(RightTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = right;
+            });
+        }
+
+        /// <summary>三角形 1 枚に、名前の違うシェイプキーを並べたメッシュ。どのシェイプキーも重み 100 で同じ形にずらす。</summary>
+        public Mesh CreateShapeMesh(string name, params string[] shapes)
+        {
+            var mesh = new Mesh { name = name };
+            mesh.vertices = new[] { Vector3.zero, Vector3.right * 0.1f, Vector3.up * 0.1f };
+            mesh.triangles = new[] { 0, 1, 2 };
+            Vector3[] delta = { Vector3.forward * 0.01f, Vector3.forward * 0.01f, Vector3.forward * 0.01f };
+            foreach (string shape in shapes)
+            {
+                mesh.AddBlendShapeFrame(shape, 100f, delta, null, null);
+            }
+
+            mesh.RecalculateBounds();
+            AssetDatabase.CreateAsset(mesh, Folder + "/" + name + ".asset");
+            return mesh;
+        }
+
+        /// <summary>生成車両のルートから rendererPath にある SkinnedMeshRenderer の、シェイプキー shape のバインド。</summary>
+        public static EditorCurveBinding TrackShape(string rendererPath, string shape)
+        {
+            return EditorCurveBinding.FloatCurve(rendererPath, typeof(SkinnedMeshRenderer), "blendShape." + shape);
+        }
+
+        /// <summary>
+        /// 履帯のクリップの代わり（手で作ったクリップ）。各バインドを、0 秒から length 秒（位相 0 から 1）で <see cref="TrackBaseWeight"/> から
+        /// <see cref="TrackBaseWeight"/> + <see cref="TrackSpanWeight"/> へ直線で動かす、ループのクリップ。
+        /// </summary>
+        public AnimationClip CreateTrackClip(string name, float length, params EditorCurveBinding[] bindings)
+        {
+            var clip = new AnimationClip { name = name };
+            foreach (EditorCurveBinding binding in bindings)
+            {
+                AnimationUtility.SetEditorCurve(clip, binding, AnimationCurve.Linear(0f, TrackBaseWeight, length, TrackBaseWeight + TrackSpanWeight));
+            }
+
+            AnimationClipSettings clipSettings = AnimationUtility.GetAnimationClipSettings(clip);
+            clipSettings.loopTime = true;
+            AnimationUtility.SetAnimationClipSettings(clip, clipSettings);
+            AssetDatabase.CreateAsset(clip, Folder + "/" + name + ".anim");
+            return clip;
         }
 
         /// <summary>空の GameObject 1 つの Prefab（演出の Prefab の代わり）。</summary>

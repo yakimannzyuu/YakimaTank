@@ -5,6 +5,7 @@ using System.Linq;
 using UdonSharp;
 using UdonSharpEditor;
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -62,6 +63,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public const string EffectsName = "Effects";
         public const string EngineSoundName = "EngineSound";
 
+        /// <summary>生成の結果（作った・変えたもの）に書く、ルートの履帯の表示用 Animator の名前。</summary>
+        public const string TrackAnimatorName = "Animator（履帯の表示）";
+
         /// <summary>HP のバーを置く高さ（モデルの上端からの m、仕様書 0.6.0 の 1.7）と、バーの幅・高さ・厚さ（m）。</summary>
         public const float HealthBarClearance = 0.6f;
         public const float HealthBarWidth = 1.2f;
@@ -83,6 +87,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>テストで「保存の後」に失敗させ、控えから戻すことを確かめるための口。</summary>
         internal static Action<string> AfterSaveForTests;
 
+        /// <summary>テストで「履帯の表示用の Controller を保存した後」に失敗させ、Controller と Prefab の組を前に戻すことを確かめるための口。</summary>
+        internal static Action<string> AfterTrackControllerSaveForTests;
+
         public static SetupResult Generate(YakimaTankSetupSettings settings)
         {
             var result = new SetupResult { OutputPath = settings != null ? settings.outputPrefabPath : null };
@@ -103,6 +110,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             string backup = exists ? Backup(path, fullPath) : null;
+
+            // 表示用の Controller は Prefab より先に保存する。失敗したら Prefab と一緒に前の中身へ戻し、前の Prefab が新しい Controller を指さないようにする。
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(path);
+            string controllerBackup = AssetDatabase.LoadMainAssetAtPath(controllerPath) != null ? Backup(controllerPath, Path.GetFullPath(controllerPath)) : null;
 
             // 新しく作るときも、開いているシーンに一時のオブジェクトを置かない（ユーザーのシーンを未保存にしないため）。
             Scene preview = exists ? default : EditorSceneManager.NewPreviewScene();
@@ -133,6 +144,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Created.Clear();
                 result.Updated.Clear();
                 result.Removed.Clear();
+                result.RestoredPrevious = RestoreTrackController(controllerPath, controllerBackup);
                 if (saved && backup != null)
                 {
                     File.Copy(backup, fullPath, true);
@@ -218,9 +230,31 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static string Backup(string path, string fullPath)
         {
             Directory.CreateDirectory(BackupFolder);
-            string backup = Path.Combine(BackupFolder, AssetDatabase.AssetPathToGUID(path) + ".prefab");
+            string backup = Path.Combine(BackupFolder, AssetDatabase.AssetPathToGUID(path) + Path.GetExtension(path));
             File.Copy(fullPath, backup, true);
             return backup;
+        }
+
+        /// <summary>
+        /// 履帯の表示用の Controller を生成の前に戻す。前からあれば控えの中身に戻し（.meta と GUID はそのまま）、この生成で作ったものなら消す。
+        /// 前の中身に戻したら true。
+        /// </summary>
+        private static bool RestoreTrackController(string controllerPath, string backup)
+        {
+            if (backup != null)
+            {
+                File.Copy(backup, Path.GetFullPath(controllerPath), true);
+                AssetDatabase.ImportAsset(controllerPath, ImportAssetOptions.ForceUpdate);
+                return true;
+            }
+
+            // 生成の前に置き場所が空いていたことは検証で確かめてあるので、今あるのはこの生成で作ったもの。
+            if (AssetDatabase.LoadMainAssetAtPath(controllerPath) != null)
+            {
+                AssetDatabase.DeleteAsset(controllerPath);
+            }
+
+            return false;
         }
 
         private static void EnsureFolder(string folder)
@@ -498,6 +532,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Transform[] leftExtra = (settings.leftExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
             Transform[] rightExtra = (settings.rightExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
             YakimaTankVehicleEffects effects = BuildEffects(settings, root.transform, box.center, sync, life, leftShown, left, rightShown, right, leftExtra, rightExtra, Record);
+            BuildTrackDisplay(settings, root, modelInstance.transform, lookup, effects, result, Record);
 
             foreach (UdonSharpBehaviour proxy in new UdonSharpBehaviour[] { vehicle, sync, life, control, desktop, vr, boarding, seat, weapon, effects }.Concat(shells).Concat(hitboxes))
             {
@@ -539,6 +574,73 @@ namespace Yakimannzyuu.YakimaTank.Editor
             effects.rightExtraWheelRadii = rightExtra.Select(w => ExtraWheelRadius(w, root)).ToArray();
             record(EffectsName, effectsObjectCreated || effectsCreated);
             return effects;
+        }
+
+        /// <summary>
+        /// 履帯の表示（基本演出 SPEC の FX-TRK-01・FX-OPT-01、#14 T7）。ルートに表示用 Animator を 1 個置き、出力 Prefab ごとの Controller の左右の状態に、
+        /// 使える側のクリップを結線する。演出の Udon には、その Animator と、各側のレイヤーの番号（使えない側は -1）と状態のハッシュを渡す。
+        /// 素材がなくても Animator と Controller は置き、Animator を無効にする。素材を付け外しして生成し直しても、生成物の形と参照を変えないため。
+        /// 元のモデルの Animator と Controller には触れない。クリップがあるのに使えない側は、休ませて Warning で知らせる（詳しい診断は #16）。
+        /// </summary>
+        private static void BuildTrackDisplay(YakimaTankSetupSettings settings, GameObject root, Transform model, Dictionary<Object, Transform> lookup,
+            YakimaTankVehicleEffects effects, SetupResult result, Action<string, bool> record)
+        {
+            YakimaTankTrackDisplay.Side Resolve(AnimationClip clip, SkinnedMeshRenderer target)
+            {
+                SkinnedMeshRenderer shown = null;
+                bool unmapped = target != null &&
+                                !(lookup.TryGetValue(target.transform, out Transform mapped) && (shown = mapped.GetComponent<SkinnedMeshRenderer>()) != null);
+                return YakimaTankTrackDisplay.Resolve(clip, shown, unmapped, root.transform, model);
+            }
+
+            YakimaTankTrackDisplay.Side left = Resolve(settings.leftTrackClip, settings.leftTrackTarget);
+            YakimaTankTrackDisplay.Side right = Resolve(settings.rightTrackClip, settings.rightTrackTarget);
+            YakimaTankTrackDisplay.RejectShared(left, right);
+            foreach ((string field, string name, YakimaTankTrackDisplay.Side side) in new[]
+                     {
+                         (nameof(settings.leftTrackClip), "左", left),
+                         (nameof(settings.rightTrackClip), "右", right)
+                     })
+            {
+                if (side.Clip != null && !side.Usable)
+                {
+                    result.Diagnostics.Add(new SetupDiagnostic
+                    {
+                        Severity = SetupSeverity.Warning,
+                        Field = field,
+                        Message = $"{name}の履帯のクリップを使えないので、{name}の履帯は動かしません。{side.Problem}"
+                    });
+                }
+            }
+
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(settings.outputPrefabPath);
+            EnsureFolder(Path.GetDirectoryName(controllerPath)?.Replace('\\', '/'));
+            AnimatorController controller = YakimaTankTrackDisplay.Write(controllerPath, left.Usable ? left.Clip : null, right.Usable ? right.Clip : null, out bool controllerCreated);
+            AfterTrackControllerSaveForTests?.Invoke(controllerPath);
+            record(controllerPath, controllerCreated);
+
+            Animator animator = root.GetComponent<Animator>();
+            bool animatorCreated = animator == null;
+            if (animatorCreated)
+            {
+                animator = root.AddComponent<Animator>();
+            }
+
+            animator.runtimeAnimatorController = controller;
+            animator.avatar = null;
+            animator.applyRootMotion = false;
+            animator.updateMode = AnimatorUpdateMode.Normal;
+
+            // T1 で確かめた設定のまま。見えない間に止める設定は、Play で入れた位相が見え始めたときに出るかを確かめていない。
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            animator.enabled = left.Usable || right.Usable;
+            record(TrackAnimatorName, animatorCreated);
+
+            effects.trackAnimator = animator;
+            effects.leftTrackLayer = left.Usable ? YakimaTankTrackDisplay.LeftLayer : YakimaTankTrackDisplay.UnusedLayer;
+            effects.leftTrackState = YakimaTankTrackDisplay.StateHash(controller, YakimaTankTrackDisplay.LeftLayer);
+            effects.rightTrackLayer = right.Usable ? YakimaTankTrackDisplay.RightLayer : YakimaTankTrackDisplay.UnusedLayer;
+            effects.rightTrackState = YakimaTankTrackDisplay.StateHash(controller, YakimaTankTrackDisplay.RightLayer);
         }
 
         /// <summary>
@@ -1201,6 +1303,31 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(SameWheels(effects.leftExtraWheels, effects.leftExtraWheelRadii, settings.leftExtraWheels ?? new Transform[0], false) &&
                     SameWheels(effects.rightExtraWheels, effects.rightExtraWheelRadii, settings.rightExtraWheels ?? new Transform[0], false),
                 "走行の演出の回すだけの輪が、設定の回すだけの輪と同じ順の生成したモデルの中の輪ではありません。");
+
+            Animator display = root.GetComponent<Animator>();
+            var controller = display == null ? null : display.runtimeAnimatorController as AnimatorController;
+            Require(root.GetComponents<Animator>().Length == 1 && effects.trackAnimator == display && !display.applyRootMotion && controller != null &&
+                    AssetDatabase.GetAssetPath(controller) == YakimaTankTrackDisplay.ControllerPath(settings.outputPrefabPath) &&
+                    YakimaTankTrackDisplay.HasTrackLayers(controller),
+                "履帯の表示用 Animator が、ルートに 1 つで、出力 Prefab の左右 2 レイヤーの Controller を持ち、走行の演出の Udon から指されている形ではありません。");
+            Require(model.GetComponentsInChildren<Animator>(true).All(animator => animator.runtimeAnimatorController != controller),
+                "元のモデルの Animator が、履帯の表示用の Controller を指しています。");
+            Require(TrackSideWired(controller, YakimaTankTrackDisplay.LeftLayer, effects.leftTrackLayer, effects.leftTrackState, settings.leftTrackClip) &&
+                    TrackSideWired(controller, YakimaTankTrackDisplay.RightLayer, effects.rightTrackLayer, effects.rightTrackState, settings.rightTrackClip) &&
+                    display.enabled == (effects.leftTrackLayer >= 0 || effects.rightTrackLayer >= 0),
+                "走行の演出の Udon に渡した履帯のレイヤーと状態が、表示用の Controller の左右の状態と合いません。");
+        }
+
+        /// <summary>
+        /// その側の状態の結線と、演出の Udon に渡した値が合うか。使う側は、決まったレイヤーの状態のハッシュと設定のクリップを持つ。
+        /// 使わない側（レイヤーが -1）は、状態がクリップを持たない。
+        /// </summary>
+        private static bool TrackSideWired(AnimatorController controller, int index, int layer, int state, AnimationClip clip)
+        {
+            Motion motion = YakimaTankTrackDisplay.State(controller, index).motion;
+            return layer == YakimaTankTrackDisplay.UnusedLayer
+                ? motion == null
+                : layer == index && state == YakimaTankTrackDisplay.StateHash(controller, index) && clip != null && motion == clip;
         }
 
         // UdonSharp の値は裏の UdonBehaviour に写して初めて Prefab に残るので、保存した Prefab を読み直して確かめる。
@@ -1340,6 +1467,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.halfTrackWidth), out float halfTrackWidth) &&
                     Mathf.Abs(halfTrackWidth - expected) <= 1e-4f,
                 "保存した Prefab の走行の演出の Udon に、左右の履帯の中心の間隔の半分が入っていません。");
+
+            // 保存した Prefab のルートの Animator と、保存した Controller を読み直して比べる。値が裏の Udon に写っていなければ、ここで分かる。
+            Animator display = prefab.GetComponent<Animator>();
+            var controller = display == null ? null : display.runtimeAnimatorController as AnimatorController;
+            Require(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.trackAnimator), out object savedAnimator) &&
+                    Inside(savedAnimator) && (Object)savedAnimator == display && controller != null &&
+                    AssetDatabase.GetAssetPath(controller) == YakimaTankTrackDisplay.ControllerPath(settings.outputPrefabPath) &&
+                    YakimaTankTrackDisplay.HasTrackLayers(controller),
+                "保存した Prefab の走行の演出の Udon が、保存した Prefab のルートの履帯の表示用 Animator と、出力 Prefab の Controller を指していません。");
+
+            // UdonSharp は、プログラムの既定値と同じ値を裏の Udon に書かない。書かれていなければ既定値（使わない側の -1、ハッシュの 0）とみなす。
+            int SavedInt(string name, int fallback) => effects.publicVariables.TryGetVariableValue(name, out int saved) ? saved : fallback;
+            Require(TrackSideWired(controller, YakimaTankTrackDisplay.LeftLayer,
+                        SavedInt(nameof(YakimaTankVehicleEffects.leftTrackLayer), YakimaTankTrackDisplay.UnusedLayer),
+                        SavedInt(nameof(YakimaTankVehicleEffects.leftTrackState), 0), settings.leftTrackClip) &&
+                    TrackSideWired(controller, YakimaTankTrackDisplay.RightLayer,
+                        SavedInt(nameof(YakimaTankVehicleEffects.rightTrackLayer), YakimaTankTrackDisplay.UnusedLayer),
+                        SavedInt(nameof(YakimaTankVehicleEffects.rightTrackState), 0), settings.rightTrackClip),
+                "保存した Prefab の走行の演出の Udon の履帯のレイヤーと状態が、保存した Controller の左右の状態と合いません。");
         }
 
         private static UdonBehaviour SavedUdon(GameObject prefab, Type type)

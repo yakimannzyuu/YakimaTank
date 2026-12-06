@@ -422,6 +422,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (existing != null && existing.GetComponent<YakimaTankVehicle>() == null)
             {
                 error(nameof(settings.outputPrefabPath), "出力先に、このツールで作っていない Prefab があります。上書きしないので、別の出力先にしてください。");
+                return;
+            }
+
+            // 履帯の表示用の Controller は、出力 Prefab ごとに生成が持つ。ほかのアセットや元のモデルの Controller を上書きしない。
+            string claim = YakimaTankTrackDisplay.ClaimProblem(YakimaTankTrackDisplay.ControllerPath(path), existing, settings.modelPrefab);
+            if (claim != null)
+            {
+                error(nameof(settings.outputPrefabPath), claim);
             }
         }
     }
