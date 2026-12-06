@@ -382,9 +382,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return resolution;
         }
 
+        /// <summary>テストで、側ごとのクリップを組み立てた直後に失敗させるための口（組み立てたクリップを受け取る）。</summary>
+        internal static Action<AnimationClip> AfterClipForTests;
+
         /// <summary>
         /// レシピの選んだ側を解き、側ごとに 1 周期のクリップをメモリの中に組み立てる（保存しない）。両側を選べば 2 本とも組み立ててから、
         /// 保存の前の突き合わせ（<see cref="CheckClips"/>）を通す。解けないか突き合わせで誤りがあれば、組み立てたクリップを捨てて診断だけを返す。
+        /// 途中で例外が出れば、組み立てたクリップを捨ててから例外をそのまま投げる。
         /// </summary>
         public static YakimaTankTrackClipBuild Build(YakimaTankSetupSettings settings, YakimaTankTrackClipRecipe recipe, YakimaTankTrackSides sides)
         {
@@ -396,13 +400,27 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return build;
             }
 
-            foreach (YakimaTankTrackClipPlan plan in resolution.Plans)
+            try
             {
-                build.Plans.Add(plan);
-                build.Clips.Add(CreateClip(plan));
+                foreach (YakimaTankTrackClipPlan plan in resolution.Plans)
+                {
+                    // カーブを書く前に結果へ入れる。書いている途中の例外でも、作ったクリップを Dispose で捨てられるようにするため。
+                    var clip = new AnimationClip { name = ClipName(plan.Side) };
+                    build.Plans.Add(plan);
+                    build.Clips.Add(clip);
+                    WriteCurves(clip, plan);
+                    AfterClipForTests?.Invoke(clip);
+                }
+
+                build.Diagnostics.AddRange(CheckClips(settings, build));
+            }
+            catch
+            {
+                // 例外では結果が呼び出し元へ返らず、呼び出し元は Dispose できない。
+                build.Dispose();
+                throw;
             }
 
-            build.Diagnostics.AddRange(CheckClips(settings, build));
             if (!build.Succeeded)
             {
                 build.Dispose();
@@ -415,9 +433,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// ポーズ i（0 から N 個）を i/N 秒、終端を 1 秒に置き、各区間を線形でつなぐ。時刻はフレームに丸めない。
         /// 終端から先頭へ戻す区間は足さない（ループで 1 秒から 0 秒へ移る）。
         /// </summary>
-        private static AnimationClip CreateClip(YakimaTankTrackClipPlan plan)
+        private static void WriteCurves(AnimationClip clip, YakimaTankTrackClipPlan plan)
         {
-            var clip = new AnimationClip { name = ClipName(plan.Side) };
             int count = plan.Poses.Length;
             for (int shape = 0; shape < plan.Bindings.Length; shape++)
             {
@@ -441,7 +458,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             AnimationClipSettings clipSettings = AnimationUtility.GetAnimationClipSettings(clip);
             clipSettings.loopTime = true;
             AnimationUtility.SetAnimationClipSettings(clip, clipSettings);
-            return clip;
         }
 
         /// <summary>

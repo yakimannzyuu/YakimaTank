@@ -49,6 +49,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [TearDown]
         public void TearDown()
         {
+            YakimaTankTrackClipGenerator.AfterClipForTests = null;
             foreach (YakimaTankTrackClipBuild build in _builds)
             {
                 build.Dispose();
@@ -351,6 +352,31 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(right == null, Is.True, "保存していないクリップが残った");
             Assert.That(build.Clips, Is.Empty);
             Assert.That(build.Plans, Is.Empty);
+        }
+
+        [TestCase(Sides.Left)]
+        [TestCase(Sides.Right)]
+        public void 組み立ての途中で例外が出るとそれまでに作ったクリップを捨ててから同じ例外を投げる(Sides failAt)
+        {
+            Use(Sides.Left, ShapeA, ShapeB);
+            Use(Sides.Right, ShapeC, ShapeD);
+            var made = new List<AnimationClip>();
+            var names = new List<string>();
+            YakimaTankTrackClipGenerator.AfterClipForTests = clip =>
+            {
+                made.Add(clip);
+                names.Add(clip.name);
+                if (clip.name == YakimaTankTrackClipGenerator.ClipName(failAt))
+                {
+                    throw new InvalidOperationException("試験で組み立てを失敗させた");
+                }
+            };
+
+            var thrown = Assert.Throws<InvalidOperationException>(() => YakimaTankTrackClipGenerator.Build(_settings, _recipe, Sides.Both));
+
+            Assert.That(thrown.Message, Is.EqualTo("試験で組み立てを失敗させた"));
+            Assert.That(names, Is.EqualTo(failAt == Sides.Left ? new[] { "Track_L" } : new[] { "Track_L", "Track_R" }), "失敗させた所までに作ったクリップが違う（判定にならない）");
+            Assert.That(made.Select(clip => clip == null), Is.All.True, "組み立てたクリップがメモリに残った");
         }
 
         private void Use(Sides side, params string[] shapes)
