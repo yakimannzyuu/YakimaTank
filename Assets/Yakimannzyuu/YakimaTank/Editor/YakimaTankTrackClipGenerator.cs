@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
+using Object = UnityEngine.Object;
 
 namespace Yakimannzyuu.YakimaTank.Editor
 {
@@ -61,7 +64,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
         SamePoses,
 
         /// <summary>左右、または作る側と反対側に割り当て済みのクリップが、同じ書き込み先（パス・型・プロパティ）を持つ。</summary>
-        DuplicateBinding
+        DuplicateBinding,
+
+        /// <summary>組み立てたクリップのカーブかイベントが、解いた結果と合わない（保存の前の突き合わせ）。</summary>
+        ClipMismatch,
+
+        /// <summary>書き込み先が、今の元のモデルを生成車両の形に置いたとき、その側の対象のシェイプに結び付かない（保存の前の突き合わせ）。</summary>
+        BindingUnresolved
     }
 
     public sealed class YakimaTankTrackClipDiagnostic
@@ -132,13 +141,46 @@ namespace Yakimannzyuu.YakimaTank.Editor
     }
 
     /// <summary>
-    /// 履帯のクリップ（#17）の、候補の列挙・確認の記録・再解決と検証。画面から独立していて、画面と試験が同じ処理を呼ぶ。
-    /// 設定とレシピは読むだけで、書き込みはしない（確認の記録はメモリのレシピだけ）。
+    /// メモリの中に組み立てた側ごとのクリップ（保存していない）。Plans と Clips は同じ順。診断が 1 つでもあれば、どちらも空。
+    /// 使い終えたら Dispose で、保存していないクリップを捨てる。保存してアセットになったクリップは残す。
+    /// </summary>
+    public sealed class YakimaTankTrackClipBuild : IDisposable
+    {
+        public readonly List<YakimaTankTrackClipPlan> Plans = new List<YakimaTankTrackClipPlan>();
+        public readonly List<AnimationClip> Clips = new List<AnimationClip>();
+        public readonly List<YakimaTankTrackClipDiagnostic> Diagnostics = new List<YakimaTankTrackClipDiagnostic>();
+
+        public bool Succeeded => Diagnostics.Count == 0;
+
+        public AnimationClip Clip(YakimaTankTrackSides side)
+        {
+            int index = Plans.FindIndex(plan => plan.Side == side);
+            return index < 0 ? null : Clips[index];
+        }
+
+        public void Dispose()
+        {
+            foreach (AnimationClip clip in Clips.Where(clip => clip != null && !EditorUtility.IsPersistent(clip)))
+            {
+                Object.DestroyImmediate(clip);
+            }
+
+            Plans.Clear();
+            Clips.Clear();
+        }
+    }
+
+    /// <summary>
+    /// 履帯のクリップ（#17）の、候補の列挙・確認の記録・再解決と検証、1 周期のクリップのメモリの中での組み立てと、保存の前の突き合わせ。
+    /// 画面から独立していて、画面と試験が同じ処理を呼ぶ。設定とレシピは読むだけで、書き込みはしない（確認の記録はメモリのレシピだけ）。
     /// </summary>
     public static class YakimaTankTrackClipGenerator
     {
         public const float MaxWeight = 100f;
         public const string BlendShapePrefix = "blendShape.";
+
+        /// <summary>クリップの長さ（秒）。位相 φ の時刻は φ × この長さ。</summary>
+        public const float ClipLength = 1f;
 
         public static IEnumerable<YakimaTankTrackSides> Each(YakimaTankTrackSides sides)
         {
@@ -176,6 +218,20 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public static AnimationClip Clip(YakimaTankSetupSettings settings, YakimaTankTrackSides side)
         {
             return side == YakimaTankTrackSides.Left ? settings.leftTrackClip : settings.rightTrackClip;
+        }
+
+        /// <summary>組み立てるクリップの名前。正規の出力（Track_L.anim・Track_R.anim）のファイル名と同じにする。</summary>
+        public static string ClipName(YakimaTankTrackSides side)
+        {
+            switch (side)
+            {
+                case YakimaTankTrackSides.Left:
+                    return "Track_L";
+                case YakimaTankTrackSides.Right:
+                    return "Track_R";
+                default:
+                    throw new ArgumentException("左か右の 1 つを指定してください: " + side, nameof(side));
+            }
         }
 
         /// <summary>生成車両のルートから見たパス。元のモデルは車両のルートの子 Model になるので、モデルのルート自身なら Model。</summary>
@@ -306,7 +362,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (resolution.Succeeded)
             {
-                CheckBindings(settings, resolution.Plans, Add);
+                CheckOverlap(settings, resolution.Plans.Select(plan => (plan.Side, plan.Bindings)).ToList(), Add);
             }
 
             if (!resolution.Succeeded)
@@ -315,6 +371,189 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             return resolution;
+        }
+
+        /// <summary>
+        /// レシピの選んだ側を解き、側ごとに 1 周期のクリップをメモリの中に組み立てる（保存しない）。両側を選べば 2 本とも組み立ててから、
+        /// 保存の前の突き合わせ（<see cref="CheckClips"/>）を通す。解けないか突き合わせで誤りがあれば、組み立てたクリップを捨てて診断だけを返す。
+        /// </summary>
+        public static YakimaTankTrackClipBuild Build(YakimaTankSetupSettings settings, YakimaTankTrackClipRecipe recipe, YakimaTankTrackSides sides)
+        {
+            YakimaTankTrackClipResolution resolution = Resolve(settings, recipe, sides);
+            var build = new YakimaTankTrackClipBuild();
+            if (!resolution.Succeeded)
+            {
+                build.Diagnostics.AddRange(resolution.Diagnostics);
+                return build;
+            }
+
+            foreach (YakimaTankTrackClipPlan plan in resolution.Plans)
+            {
+                build.Plans.Add(plan);
+                build.Clips.Add(CreateClip(plan));
+            }
+
+            build.Diagnostics.AddRange(CheckClips(settings, build));
+            if (!build.Succeeded)
+            {
+                build.Dispose();
+            }
+
+            return build;
+        }
+
+        /// <summary>
+        /// ポーズ i（0 から N 個）を i/N 秒、終端を 1 秒に置き、各区間を線形でつなぐ。時刻はフレームに丸めない。
+        /// 終端から先頭へ戻す区間は足さない（ループで 1 秒から 0 秒へ移る）。
+        /// </summary>
+        private static AnimationClip CreateClip(YakimaTankTrackClipPlan plan)
+        {
+            var clip = new AnimationClip { name = ClipName(plan.Side) };
+            int count = plan.Poses.Length;
+            for (int shape = 0; shape < plan.Bindings.Length; shape++)
+            {
+                var keys = new Keyframe[count + 1];
+                for (int i = 0; i < count; i++)
+                {
+                    keys[i] = new Keyframe(i / (float)count * ClipLength, plan.Poses[i][shape]);
+                }
+
+                keys[count] = new Keyframe(ClipLength, plan.EndPose[shape]);
+                var curve = new AnimationCurve(keys);
+                for (int key = 0; key < curve.length; key++)
+                {
+                    AnimationUtility.SetKeyLeftTangentMode(curve, key, AnimationUtility.TangentMode.Linear);
+                    AnimationUtility.SetKeyRightTangentMode(curve, key, AnimationUtility.TangentMode.Linear);
+                }
+
+                AnimationUtility.SetEditorCurve(clip, plan.Bindings[shape], curve);
+            }
+
+            AnimationClipSettings clipSettings = AnimationUtility.GetAnimationClipSettings(clip);
+            clipSettings.loopTime = true;
+            AnimationUtility.SetAnimationClipSettings(clip, clipSettings);
+            return clip;
+        }
+
+        /// <summary>
+        /// 保存の前に、組み立てたクリップの書き込み先を突き合わせる。保存（E4）と設定への適用（E5）は、保存の直前にもう一度呼ぶ。
+        /// 各クリップは解いた結果の書き込み先だけを持ち（反対側・Transform・参照のカーブとイベントはない）、
+        /// 今の元のモデルを生成車両の形（ルートの子 Model）に置くと、どの書き込み先もその側の今の対象のシェイプに結び付き、
+        /// 左右、または作る側と反対側に割り当て済みのクリップで重ならない。
+        /// </summary>
+        public static List<YakimaTankTrackClipDiagnostic> CheckClips(YakimaTankSetupSettings settings, YakimaTankTrackClipBuild build)
+        {
+            if (settings == null)
+            {
+                throw new ArgumentNullException(nameof(settings));
+            }
+
+            if (build == null)
+            {
+                throw new ArgumentNullException(nameof(build));
+            }
+
+            var diagnostics = new List<YakimaTankTrackClipDiagnostic>();
+            void Add(YakimaTankTrackSides at, YakimaTankTrackClipProblem problem, string message) =>
+                diagnostics.Add(new YakimaTankTrackClipDiagnostic { Sides = at, Problem = problem, Message = message });
+
+            for (int i = 0; i < build.Plans.Count; i++)
+            {
+                CheckClip(build.Plans[i], build.Clips[i], Add);
+            }
+
+            if (diagnostics.Count > 0)
+            {
+                return diagnostics;
+            }
+
+            CheckTargets(settings, build.Plans, Add);
+            CheckOverlap(settings, build.Plans.Select((plan, i) => (plan.Side, Written(build.Clips[i]))).ToList(), Add);
+            return diagnostics;
+        }
+
+        private static void CheckClip(YakimaTankTrackClipPlan plan, AnimationClip clip, Action<YakimaTankTrackSides, YakimaTankTrackClipProblem, string> add)
+        {
+            string label = Label(plan.Side);
+            if (clip == null)
+            {
+                add(plan.Side, YakimaTankTrackClipProblem.ClipMismatch, $"{label}のクリップがありません。組み立て直してください。");
+                return;
+            }
+
+            EditorCurveBinding[] written = Written(clip);
+            HashSet<string> planned = new HashSet<string>(plan.Bindings.Select(Key));
+            HashSet<string> present = new HashSet<string>(written.Select(Key));
+            var found = new List<string>();
+            found.AddRange(written.Where(binding => !planned.Contains(Key(binding))).Select(binding => "余分なカーブ " + DescribeBinding(binding)));
+            found.AddRange(plan.Bindings.Where(binding => !present.Contains(Key(binding))).Select(binding => "足りないカーブ " + DescribeBinding(binding)));
+            int events = AnimationUtility.GetAnimationEvents(clip).Length;
+            if (events > 0)
+            {
+                found.Add($"イベント {events} 個");
+            }
+
+            if (found.Count > 0)
+            {
+                add(plan.Side, YakimaTankTrackClipProblem.ClipMismatch,
+                    $"{label}のクリップ「{clip.name}」が、解いた結果と合いません：{string.Join("、", found)}。履帯のクリップは、選んだシェイプのカーブだけを持ちます。組み立て直してください。");
+            }
+        }
+
+        private static void CheckTargets(
+            YakimaTankSetupSettings settings,
+            IReadOnlyList<YakimaTankTrackClipPlan> plans,
+            Action<YakimaTankTrackSides, YakimaTankTrackClipProblem, string> add)
+        {
+            if (plans.Count == 0)
+            {
+                return;
+            }
+
+            GameObject model = settings.modelPrefab;
+            if (model == null)
+            {
+                YakimaTankTrackSides sides = plans.Aggregate(YakimaTankTrackSides.None, (all, plan) => all | plan.Side);
+                add(sides, YakimaTankTrackClipProblem.NoModel, $"{Label(sides)}：元のモデルがありません。手順1「モデルと部位」で、元のモデルを選んでください。");
+                return;
+            }
+
+            Scene preview = EditorSceneManager.NewPreviewScene();
+            try
+            {
+                GameObject root = YakimaTankSetupService.CreateInScene(preview, "Vehicle");
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(model, root.transform);
+                instance.name = YakimaTankSetupService.ModelName;
+                foreach (YakimaTankTrackClipPlan plan in plans)
+                {
+                    string label = Label(plan.Side);
+                    SkinnedMeshRenderer target = Target(settings, plan.Side);
+                    string[] unbound = plan.Bindings.Where(binding => !BindsTo(root, binding, target)).Select(DescribeBinding).ToArray();
+                    if (unbound.Length > 0)
+                    {
+                        add(plan.Side, YakimaTankTrackClipProblem.BindingUnresolved,
+                            $"{label}：元のモデル「{model.name}」を車両に置くと、書き込み先が{label}の履帯の対象{(target == null ? "（なし）" : $"「{target.name}」")}のシェイプに結び付きません：{string.Join("、", unbound)}。" +
+                            "組み立てた後に、モデル・対象・シェイプが変わりました。確かめ直してから作り直してください。");
+                    }
+                }
+            }
+            finally
+            {
+                // Generate と違い、片付けを遅らせない。元のモデルを置くだけで、UdonSharp の部品を足さないため。
+                EditorSceneManager.ClosePreviewScene(preview);
+            }
+        }
+
+        /// <summary>書き込み先が、車両のルートから見て対象の Renderer に結び付き、Animation ウィンドウの Add Property の候補にもある。</summary>
+        private static bool BindsTo(GameObject root, EditorCurveBinding binding, SkinnedMeshRenderer target)
+        {
+            if (target == null || !(AnimationUtility.GetAnimatedObject(root, binding) is SkinnedMeshRenderer renderer))
+            {
+                return false;
+            }
+
+            return PrefabUtility.GetCorrespondingObjectFromSource(renderer) == target &&
+                   AnimationUtility.GetAnimatableBindings(renderer.gameObject, root).Any(offered => Key(offered) == Key(binding));
         }
 
         private static YakimaTankTrackClipPlan ResolveSide(
@@ -493,15 +732,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void CheckBindings(
+        /// <summary>
+        /// 作る側の書き込み先が、左右で重ならないことと、片側だけ作るときは反対側に割り当て済みのクリップと重ならないことを確かめる。
+        /// 解く前の入力（Resolve）と、組み立てたクリップ（CheckClips）の両方に使う。
+        /// </summary>
+        private static void CheckOverlap(
             YakimaTankSetupSettings settings,
-            List<YakimaTankTrackClipPlan> plans,
+            IReadOnlyList<(YakimaTankTrackSides side, EditorCurveBinding[] bindings)> made,
             Action<YakimaTankTrackSides, YakimaTankTrackClipProblem, string> add)
         {
-            if (plans.Count == 2)
+            if (made.Count == 0)
             {
-                HashSet<string> right = new HashSet<string>(plans[1].Bindings.Select(Key));
-                foreach (EditorCurveBinding binding in plans[0].Bindings.Where(binding => right.Contains(Key(binding))))
+                return;
+            }
+
+            if (made.Count == 2)
+            {
+                HashSet<string> right = new HashSet<string>(made[1].bindings.Select(Key));
+                foreach (EditorCurveBinding binding in made[0].bindings.Where(binding => right.Contains(Key(binding))))
                 {
                     add(YakimaTankTrackSides.Both, YakimaTankTrackClipProblem.DuplicateBinding,
                         $"左右が同じ書き込み先を持ちます：対象 {binding.path} のシェイプ「{ShapeName(binding)}」（{binding.propertyName}）。左右で別のシェイプにしてください。");
@@ -510,23 +758,27 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            YakimaTankTrackClipPlan plan = plans[0];
-            YakimaTankTrackSides other = plan.Side == YakimaTankTrackSides.Left ? YakimaTankTrackSides.Right : YakimaTankTrackSides.Left;
+            (YakimaTankTrackSides side, EditorCurveBinding[] bindings) = made[0];
+            YakimaTankTrackSides other = side == YakimaTankTrackSides.Left ? YakimaTankTrackSides.Right : YakimaTankTrackSides.Left;
             AnimationClip otherClip = Clip(settings, other);
             if (otherClip == null)
             {
                 return;
             }
 
-            HashSet<string> kept = new HashSet<string>(AnimationUtility.GetCurveBindings(otherClip)
-                .Concat(AnimationUtility.GetObjectReferenceCurveBindings(otherClip))
-                .Select(Key));
-            foreach (EditorCurveBinding binding in plan.Bindings.Where(binding => kept.Contains(Key(binding))))
+            HashSet<string> kept = new HashSet<string>(Written(otherClip).Select(Key));
+            foreach (EditorCurveBinding binding in bindings.Where(binding => kept.Contains(Key(binding))))
             {
                 add(YakimaTankTrackSides.Both, YakimaTankTrackClipProblem.DuplicateBinding,
-                    $"左右の書き込み先が重なります：{Label(plan.Side)}の対象 {binding.path} のシェイプ「{ShapeName(binding)}」（{binding.propertyName}）を、{Label(other)}に割り当て済みのクリップ「{otherClip.name}」も書きます。" +
-                    $"{Label(plan.Side)}で別のシェイプにするか、{Label(other)}のクリップを見直してください。");
+                    $"左右の書き込み先が重なります：{Label(side)}の対象 {binding.path} のシェイプ「{ShapeName(binding)}」（{binding.propertyName}）を、{Label(other)}に割り当て済みのクリップ「{otherClip.name}」も書きます。" +
+                    $"{Label(side)}で別のシェイプにするか、{Label(other)}のクリップを見直してください。");
             }
+        }
+
+        /// <summary>クリップのすべての書き込み先（float と参照のカーブ）。</summary>
+        private static EditorCurveBinding[] Written(AnimationClip clip)
+        {
+            return AnimationUtility.GetCurveBindings(clip).Concat(AnimationUtility.GetObjectReferenceCurveBindings(clip)).ToArray();
         }
 
         private static string NoTargetMessage(GameObject model, YakimaTankTrackClipSideRecipe input, string label)
@@ -554,6 +806,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static string Describe(string modelPath)
         {
             return string.IsNullOrEmpty(modelPath) ? "(モデルのルート)" : modelPath;
+        }
+
+        private static string DescribeBinding(EditorCurveBinding binding)
+        {
+            return $"{(string.IsNullOrEmpty(binding.path) ? "(車両のルート)" : binding.path)} の {binding.type?.Name}「{binding.propertyName}」";
         }
     }
 }
