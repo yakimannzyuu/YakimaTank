@@ -70,7 +70,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
         ClipMismatch,
 
         /// <summary>書き込み先が、今の元のモデルを生成車両の形に置いたとき、その側の対象のシェイプに結び付かない（保存の前の突き合わせ）。</summary>
-        BindingUnresolved
+        BindingUnresolved,
+
+        /// <summary>設定がアセットとして保存されていないので、出力先（設定の GUID のフォルダ）が決まらない。</summary>
+        SettingsNotSaved,
+
+        /// <summary>正規の出力先かレシピの置き場所に、レシピが出力として記録していないアセットがある。</summary>
+        OutputOccupied,
+
+        /// <summary>レシピがない・レシピか記録した出力が移されたなどで、正規の出力をこの設定が作ったと確かめられない。</summary>
+        OwnershipUnknown
     }
 
     public sealed class YakimaTankTrackClipDiagnostic
@@ -335,7 +344,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             sides &= YakimaTankTrackSides.Both;
             if (recipe.settings != settings)
             {
-                Add(sides, YakimaTankTrackClipProblem.NotOwner, $"{Label(sides)}：このレシピは別の設定（{(recipe.settings == null ? "なし" : recipe.settings.name)}）のものです。");
+                Add(sides, YakimaTankTrackClipProblem.NotOwner, NotOwnerMessage(recipe, sides));
                 return resolution;
             }
 
@@ -781,6 +790,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return AnimationUtility.GetCurveBindings(clip).Concat(AnimationUtility.GetObjectReferenceCurveBindings(clip)).ToArray();
         }
 
+        internal static string NotOwnerMessage(YakimaTankTrackClipRecipe recipe, YakimaTankTrackSides sides)
+        {
+            return $"{Label(sides)}：このレシピは別の設定（{(recipe.settings == null ? "なし" : recipe.settings.name)}）のものです。";
+        }
+
         private static string NoTargetMessage(GameObject model, YakimaTankTrackClipSideRecipe input, string label)
         {
             string previous = string.IsNullOrEmpty(input.targetPath) ? string.Empty : $"前に確かめた対象は {Describe(input.targetPath)} です。";
@@ -791,7 +805,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return $"{label}の履帯の対象が空です。{previous}手順1「モデルと部位」で、{label}の履帯の SkinnedMeshRenderer を選んでください。{offered}";
         }
 
-        private static string Key(EditorCurveBinding binding)
+        internal static string Key(EditorCurveBinding binding)
         {
             return binding.path + "\n" + binding.type?.FullName + "\n" + binding.propertyName;
         }
@@ -808,7 +822,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return string.IsNullOrEmpty(modelPath) ? "(モデルのルート)" : modelPath;
         }
 
-        private static string DescribeBinding(EditorCurveBinding binding)
+        internal static string DescribeBinding(EditorCurveBinding binding)
         {
             return $"{(string.IsNullOrEmpty(binding.path) ? "(車両のルート)" : binding.path)} の {binding.type?.Name}「{binding.propertyName}」";
         }
