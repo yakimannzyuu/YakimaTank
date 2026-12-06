@@ -37,16 +37,16 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         /// <summary>
         /// 床と車両を置く。withPlayer なら先に ClientSim を始め、ローカルのプレイヤーと座席（VRCStation）の処理を使えるようにする。
-        /// 走行だけのテストでは始めない（Udon VM だけで足りる）。
+        /// 走行だけのテストでは始めない（Udon VM だけで足りる）。settings を渡せば、その設定で生成した車両を置く（既定は <see cref="LoadSettings"/>）。
         /// </summary>
-        private IEnumerator Place(bool withPlayer = false)
+        private IEnumerator Place(bool withPlayer = false, YakimaTankSetupSettings settings = null)
         {
             if (withPlayer)
             {
                 yield return Session.Start();
             }
 
-            _settings = LoadSettings();
+            _settings = settings != null ? settings : LoadSettings();
             Assert.That(_settings, Is.Not.Null, "設定が読めない");
             _prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
             Assert.That(_prefab, Is.Not.Null, "生成した車両がない: " + _settings.outputPrefabPath);

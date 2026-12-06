@@ -49,11 +49,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 Object.DestroyImmediate(root);
                 EditorSceneManager.ClosePreviewScene(preview);
             });
+
+            GenerateTrackVehicles();
         }
 
         public virtual void Cleanup()
         {
             new TestWorkspace(RegistryWorkspaceName).Dispose();
+            DisposeTrackVehicles();
             TestWorkspace.DeleteRootIfEmpty();
         }
 
