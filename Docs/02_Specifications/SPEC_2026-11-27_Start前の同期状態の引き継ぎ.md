@@ -3,6 +3,7 @@
 - 日付：2026-11-27
 - 対象：[Issue #11](https://github.com/yakimannzyuu/YakimaTank/issues/11)。実装の入口は [TASKS](TASKS_2026-11-27_Start前の同期状態の引き継ぎ.md)。
 - 方針：やきまは 2026-11-27 に v0.6.2 の単独パッチと独立ブランチ `claude/preserve-prestart-sync` を選択した。この文書は実装に引き継ぐ仕様で、実装・検証は未着手。
+  - （注: 2026-12-04 に実装した。ブランチは `claude/fix-11-pre-start-sync` で、PR は `Prototype1.0` に向ける（ADR 0010）。コンパイルとテストは Editor 連携で流して合格し、VRChat の実機確認（T6）は未確認。記録は TASKS の「検証の記録」。）
 
 ## 0. バージョンと制約
 
