@@ -108,6 +108,23 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_control.fire, Is.True);
         }
 
+        [Test]
+        public void Desktopは有効にしたときに押していた射撃のボタンを離すまで射撃にせず離してから押すと射撃にする()
+        {
+            var input = _holder.AddComponent<YakimaTankDesktopInput>();
+            input.control = _control;
+            input._SetActive(true);
+
+            input._ApplyKeys(false, false, false, false, true, Vector3.forward);
+            Assert.That(_control.fire, Is.False, "有効にしたときに押していたボタン");
+            input._ApplyKeys(false, false, false, false, true, Vector3.forward);
+            Assert.That(_control.fire, Is.False, "有効にしたときから押し続けているボタン");
+
+            input._ApplyKeys(false, false, false, false, false, Vector3.forward);
+            input._ApplyKeys(false, false, false, false, true, Vector3.forward);
+            Assert.That(_control.fire, Is.True, "離してから押したボタン");
+        }
+
         [TestCase(0.05f, 0.1f, 0f)]
         [TestCase(0.1f, 0.1f, 0f)]
         [TestCase(0.55f, 0.1f, 0.5f)]
@@ -261,6 +278,22 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_control.turretYawInput, Is.EqualTo(0f));
             Assert.That(_control.gunPitchInput, Is.EqualTo(0f));
             Assert.That(_control.fire, Is.False);
+        }
+
+        [Test]
+        public void VRは有効にしたときに引いていた右のトリガーを離すまで射撃にせず離してから引くと射撃にする()
+        {
+            YakimaTankVRInput input = VRInput();
+            input._SetActive(true);
+
+            input._ApplyRightHand(false, 0f, 0f, 1f);
+            Assert.That(_control.fire, Is.False, "有効にしたときに引いていたトリガー");
+            input._ApplyRightHand(false, 0f, 0f, 1f);
+            Assert.That(_control.fire, Is.False, "有効にしたときから引き続けているトリガー");
+
+            input._ApplyRightHand(false, 0f, 0f, 0f);
+            input._ApplyRightHand(false, 0f, 0f, 1f);
+            Assert.That(_control.fire, Is.True, "離してから引いたトリガー");
         }
 
         [TestCase(0.5f, 1, 0.5f)]
