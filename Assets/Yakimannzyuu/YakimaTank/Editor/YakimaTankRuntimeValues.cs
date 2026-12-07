@@ -10,7 +10,7 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// Play 中に再適用できる値。設定アセットと、値を受ける Udon（車両・座席・VR の入力・同期）で同じ名前のフィールドにし、
+    /// Play 中に再適用できる値。設定アセットと、値を受ける Udon（車両・座席・VR の入力・同期・武器・生存の状態・走行の演出）で同じ名前のフィールドにし、
     /// 生成でも Play 中の再適用でも、この一覧だけを写す。名前がずれると片方にだけ値が入るので、テストで両方にあることを確かめている。
     /// </summary>
     public static class YakimaTankRuntimeValues
@@ -81,6 +81,27 @@ namespace Yakimannzyuu.YakimaTank.Editor
             nameof(YakimaTankLife.respawnDelay)
         };
 
+        /// <summary>
+        /// 走行の演出（輪・履帯・エンジン音の数値の 13 項目。基本演出 SPEC の FX-TUN-01）。演出の Udon が受ける。
+        /// 音・クリップ・Prefab・輪・対象は生成のときだけ反映するので、ここに入れない。
+        /// </summary>
+        public static readonly IReadOnlyList<string> EffectsNames = new[]
+        {
+            nameof(YakimaTankVehicleEffects.animateRoadWheels),
+            nameof(YakimaTankVehicleEffects.leftWheelAxis),
+            nameof(YakimaTankVehicleEffects.rightWheelAxis),
+            nameof(YakimaTankVehicleEffects.invertLeftWheels),
+            nameof(YakimaTankVehicleEffects.invertRightWheels),
+            nameof(YakimaTankVehicleEffects.engineFullLoadSpeed),
+            nameof(YakimaTankVehicleEffects.engineIdlePitch),
+            nameof(YakimaTankVehicleEffects.engineFullPitch),
+            nameof(YakimaTankVehicleEffects.engineIdleVolume),
+            nameof(YakimaTankVehicleEffects.engineFullVolume),
+            nameof(YakimaTankVehicleEffects.engineResponseSeconds),
+            nameof(YakimaTankVehicleEffects.leftTrackCycleMeters),
+            nameof(YakimaTankVehicleEffects.rightTrackCycleMeters)
+        };
+
         /// <summary>値を受ける Udon の型と、その型が受ける名前の組。1 つの型が複数の組を受けることがある（同期の Udon は同期と接触）。</summary>
         public static readonly IReadOnlyList<KeyValuePair<Type, IReadOnlyList<string>>> Groups = new[]
         {
@@ -90,7 +111,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             new KeyValuePair<Type, IReadOnlyList<string>>(typeof(YakimaTankVehicleSync), SyncNames),
             new KeyValuePair<Type, IReadOnlyList<string>>(typeof(YakimaTankVehicleSync), ContactNames),
             new KeyValuePair<Type, IReadOnlyList<string>>(typeof(YakimaTankWeaponSync), WeaponNames),
-            new KeyValuePair<Type, IReadOnlyList<string>>(typeof(YakimaTankLife), LifeNames)
+            new KeyValuePair<Type, IReadOnlyList<string>>(typeof(YakimaTankLife), LifeNames),
+            new KeyValuePair<Type, IReadOnlyList<string>>(typeof(YakimaTankVehicleEffects), EffectsNames)
         };
 
         /// <summary>値を受ける Udon の型（重ならない）。</summary>

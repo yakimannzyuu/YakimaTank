@@ -59,6 +59,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public const string HealthFillBarName = "Bar";
         public const string HealthBackMaterialName = "YakimaTankHealthBack.mat";
         public const string HealthFillMaterialName = "YakimaTankHealthFill.mat";
+        public const string EffectsName = "Effects";
 
         /// <summary>HP のバーを置く高さ（モデルの上端からの m、仕様書 0.6.0 の 1.7）と、バーの幅・高さ・厚さ（m）。</summary>
         public const float HealthBarClearance = 0.6f;
@@ -298,8 +299,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 throw new InvalidOperationException("対応を、生成する Prefab の中で見つけられません: " + YakimaTankModelPaths.GetPath(mapped, model.transform));
             }
 
-            List<WheelSpec> left = settings.leftWheels.Select(w => Wheel(Resolve(w), root.transform, settings)).ToList();
-            List<WheelSpec> right = settings.rightWheels.Select(w => Wheel(Resolve(w), root.transform, settings)).ToList();
+            Transform ResolveOptional(Transform mapped)
+            {
+                return mapped == null ? null : Resolve(mapped);
+            }
+
+            Transform[] leftShown = settings.leftWheels.Select(Resolve).ToArray();
+            Transform[] rightShown = settings.rightWheels.Select(Resolve).ToArray();
+            List<WheelSpec> left = leftShown.Select(w => Wheel(w, root.transform, settings)).ToList();
+            List<WheelSpec> right = rightShown.Select(w => Wheel(w, root.transform, settings)).ToList();
             float wheelCenterHeight = left.Concat(right).Average(w => w.Center.y);
 
             // 検証で砲塔は 1 組だけと決まっている。今の版の生成は要素 0 だけを使う。
@@ -486,13 +494,63 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             Record(nameof(YakimaTankLife), lifeCreated);
 
-            foreach (UdonSharpBehaviour proxy in new UdonSharpBehaviour[] { vehicle, sync, life, control, desktop, vr, boarding, seat, weapon }.Concat(shells).Concat(hitboxes))
+            Transform[] leftExtra = (settings.leftExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
+            Transform[] rightExtra = (settings.rightExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
+            YakimaTankVehicleEffects effects = BuildEffects(settings, root.transform, sync, life, leftShown, left, rightShown, right, leftExtra, rightExtra, Record);
+
+            foreach (UdonSharpBehaviour proxy in new UdonSharpBehaviour[] { vehicle, sync, life, control, desktop, vr, boarding, seat, weapon, effects }.Concat(shells).Concat(hitboxes))
             {
                 UdonSharpEditorUtility.CopyProxyToUdon(proxy);
                 ApplySyncMethod(proxy);
             }
 
             UdonSharpEditorUtility.GetBackingUdonBehaviour(boarding).interactText = BoardingText;
+        }
+
+        /// <summary>
+        /// 走行の演出（ルートの子の Effects、同期しない。基本演出 SPEC の FX-DRV-01・FX-WHL-01）。
+        /// ルートに置かない。ルートの Manual の Udon と同じ GameObject に置くと、同期の方式が混ざるため。
+        /// 輪は生成したモデルの中の表示の Transform で、WheelCollider は回さない。輪の初期の向きは渡さない（演出の Udon が最初に回す前に読む）。
+        /// </summary>
+        private static YakimaTankVehicleEffects BuildEffects(YakimaTankSetupSettings settings, Transform root, YakimaTankVehicleSync sync, YakimaTankLife life,
+            Transform[] leftWheels, List<WheelSpec> left, Transform[] rightWheels, List<WheelSpec> right, Transform[] leftExtra, Transform[] rightExtra,
+            Action<string, bool> record)
+        {
+            Transform effectsTransform = EnsureChild(root, EffectsName, out bool effectsObjectCreated);
+            effectsTransform.localPosition = Vector3.zero;
+            effectsTransform.localRotation = Quaternion.identity;
+            effectsTransform.localScale = Vector3.one;
+            YakimaTankVehicleEffects effects = FindOrAdd<YakimaTankVehicleEffects>(effectsTransform.gameObject, out bool effectsCreated);
+            YakimaTankRuntimeValues.WriteToProxy(settings, effects);
+            effects.root = root;
+            effects.vehicleSync = sync;
+            effects.life = life;
+            effects.halfTrackWidth = HalfTrackWidth(left, right);
+            effects.leftRoadWheels = leftWheels;
+            effects.leftRoadWheelRadii = left.Select(w => w.Radius).ToArray();
+            effects.rightRoadWheels = rightWheels;
+            effects.rightRoadWheelRadii = right.Select(w => w.Radius).ToArray();
+            effects.leftExtraWheels = leftExtra;
+            effects.leftExtraWheelRadii = leftExtra.Select(w => ExtraWheelRadius(w, root)).ToArray();
+            effects.rightExtraWheels = rightExtra;
+            effects.rightExtraWheelRadii = rightExtra.Select(w => ExtraWheelRadius(w, root)).ToArray();
+            record(EffectsName, effectsObjectCreated || effectsCreated);
+            return effects;
+        }
+
+        /// <summary>左右の履帯の中心の間隔の半分 b。転輪の中心（車両のルートの座標）だけから求め、回すだけの輪は入れない。</summary>
+        private static float HalfTrackWidth(IEnumerable<WheelSpec> left, IEnumerable<WheelSpec> right)
+        {
+            return YakimaTankVehicleEffects.HalfTrackWidth(left.Select(w => w.Center.x).ToArray(), right.Select(w => w.Center.x).ToArray());
+        }
+
+        /// <summary>
+        /// 回すだけの輪の半径。その輪のメッシュの範囲から求め、設定の手動の半径（wheelRadius）は使わない。起動輪・誘導輪は転輪と大きさが違うため。
+        /// メッシュがなければ 0 にして、演出の Udon がその輪だけを回さない（生成は止めない。診断は #16）。
+        /// </summary>
+        private static float ExtraWheelRadius(Transform wheel, Transform root)
+        {
+            return wheel != null && YakimaTankBounds.TryGetLocalBounds(wheel, root, out Bounds bounds) ? YakimaTankSetupMath.WheelRadiusFromBounds(bounds) : 0f;
         }
 
         /// <summary>
@@ -1015,7 +1073,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 new KeyValuePair<Type, int>(typeof(YakimaTankWeaponSync), 1),
                 new KeyValuePair<Type, int>(typeof(YakimaTankShell), YakimaTankSetupMath.ShellCount(settings.shellLifetime, settings.reloadTime)),
                 new KeyValuePair<Type, int>(typeof(YakimaTankHitbox), 2),
-                new KeyValuePair<Type, int>(typeof(YakimaTankLife), 1)
+                new KeyValuePair<Type, int>(typeof(YakimaTankLife), 1),
+                new KeyValuePair<Type, int>(typeof(YakimaTankVehicleEffects), 1)
             };
         }
 
@@ -1090,6 +1149,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 $"車体のコライダーと WheelCollider が {YakimaTankSetupValidator.WalkthroughLayer} にありません。");
             Transform model = root.transform.Find(ModelName);
             Require(model.GetComponentsInChildren<Collider>(true).All(c => c.isTrigger || !c.enabled), "元のモデルのトリガーでないコライダーが有効のままです。");
+
+            YakimaTankVehicleEffects effects = FindProxy<YakimaTankVehicleEffects>(root, true);
+            Require(effects.transform.parent == root.transform && effects.name == EffectsName && effects.GetComponents<UdonBehaviour>().Length == 1,
+                "走行の演出の Udon が、ルートの子の Effects に 1 つだけではありません。");
+            Require(effects.root == root.transform && effects.vehicleSync == sync && effects.life == life, "走行の演出の Udon の、ルート・車体の同期・生存の状態の参照が欠けています。");
+
+            // 表示の輪は、設定の輪と同じ順に、生成したモデルの中の同じ輪を指す。WheelCollider の Transform は回さない。
+            bool SameWheels(Transform[] shown, float[] radii, Transform[] mapped, bool required) =>
+                shown != null && radii != null && mapped != null && shown.Length == mapped.Length && radii.Length == shown.Length &&
+                shown.Select((wheel, index) => mapped[index] == null && !required
+                    ? wheel == null
+                    : wheel != null && wheel.IsChildOf(model) && SourceOf(wheel) == mapped[index] && wheel.GetComponent<WheelCollider>() == null).All(same => same);
+            Require(SameWheels(effects.leftRoadWheels, effects.leftRoadWheelRadii, settings.leftWheels, true) &&
+                    SameWheels(effects.rightRoadWheels, effects.rightRoadWheelRadii, settings.rightWheels, true) &&
+                    effects.leftRoadWheelRadii.Concat(effects.rightRoadWheelRadii).All(radius => radius > 0f),
+                "走行の演出の転輪が、設定の転輪と同じ順の生成したモデルの中の輪と半径ではありません。");
+            Require(SameWheels(effects.leftExtraWheels, effects.leftExtraWheelRadii, settings.leftExtraWheels ?? new Transform[0], false) &&
+                    SameWheels(effects.rightExtraWheels, effects.rightExtraWheelRadii, settings.rightExtraWheels ?? new Transform[0], false),
+                "走行の演出の回すだけの輪が、設定の回すだけの輪と同じ順の生成したモデルの中の輪ではありません。");
         }
 
         // UdonSharp の値は裏の UdonBehaviour に写して初めて Prefab に残るので、保存した Prefab を読み直して確かめる。
@@ -1188,6 +1266,46 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(udon.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicle.rightWheels), out WheelCollider[] right) &&
                     right != null && right.Length == settings.rightWheels.Length && right.All(w => w != null),
                 "保存した Prefab の Udon に右の転輪の参照が入っていません。");
+
+            InspectSavedEffects(settings, prefab);
+        }
+
+        /// <summary>保存した Prefab の走行の演出の Udon が、保存した Prefab の中のルート・同期・生存の状態・輪を指し、b と半径を持つ。</summary>
+        private static void InspectSavedEffects(YakimaTankSetupSettings settings, GameObject prefab)
+        {
+            UdonBehaviour effects = SavedUdon(prefab, typeof(YakimaTankVehicleEffects));
+            bool Inside(object value) => value is Component component && component != null && component.transform.IsChildOf(prefab.transform);
+            foreach (string name in new[]
+                     {
+                         nameof(YakimaTankVehicleEffects.root), nameof(YakimaTankVehicleEffects.vehicleSync), nameof(YakimaTankVehicleEffects.life)
+                     })
+            {
+                Require(effects.publicVariables.TryGetVariableValue(name, out object value) && Inside(value),
+                    $"保存した Prefab の走行の演出の Udon に、保存した Prefab の中の {name} の参照が入っていません。");
+            }
+
+            // UdonSharp は、プログラムの既定値（空の配列）と同じ値を裏の Udon に書かない。書かれていなければ空の配列とみなす。
+            T[] Saved<T>(string name) => effects.publicVariables.TryGetVariableValue(name, out T[] saved) && saved != null ? saved : new T[0];
+
+            Transform[] Wheels(string wheelsName, string radiiName, Transform[] mapped, bool required)
+            {
+                Transform[] wheels = Saved<Transform>(wheelsName);
+                Require(wheels.Length == mapped.Length && Saved<float>(radiiName).Length == wheels.Length &&
+                        wheels.Select((wheel, index) => mapped[index] == null && !required ? wheel == null : Inside(wheel)).All(inside => inside),
+                    $"保存した Prefab の走行の演出の Udon に、保存した Prefab の中の {wheelsName} と {radiiName} が入っていません。");
+                return wheels;
+            }
+
+            Transform[] leftWheels = Wheels(nameof(YakimaTankVehicleEffects.leftRoadWheels), nameof(YakimaTankVehicleEffects.leftRoadWheelRadii), settings.leftWheels, true);
+            Transform[] rightWheels = Wheels(nameof(YakimaTankVehicleEffects.rightRoadWheels), nameof(YakimaTankVehicleEffects.rightRoadWheelRadii), settings.rightWheels, true);
+            Wheels(nameof(YakimaTankVehicleEffects.leftExtraWheels), nameof(YakimaTankVehicleEffects.leftExtraWheelRadii), settings.leftExtraWheels ?? new Transform[0], false);
+            Wheels(nameof(YakimaTankVehicleEffects.rightExtraWheels), nameof(YakimaTankVehicleEffects.rightExtraWheelRadii), settings.rightExtraWheels ?? new Transform[0], false);
+
+            // b は保存した Prefab の転輪から求め直して比べる。保存の前の値が裏の Udon に写っていなければ、ここで分かる。
+            float expected = HalfTrackWidth(leftWheels.Select(w => Wheel(w, prefab.transform, settings)), rightWheels.Select(w => Wheel(w, prefab.transform, settings)));
+            Require(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.halfTrackWidth), out float halfTrackWidth) &&
+                    Mathf.Abs(halfTrackWidth - expected) <= 1e-4f,
+                "保存した Prefab の走行の演出の Udon に、左右の履帯の中心の間隔の半分が入っていません。");
         }
 
         private static UdonBehaviour SavedUdon(GameObject prefab, Type type)
