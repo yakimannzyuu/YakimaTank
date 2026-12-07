@@ -21,6 +21,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public string[] LeftWheelPaths;
         public string[] RightWheelPaths;
 
+        /// <summary>
+        /// 左右の転輪を、モデルの階層（<see cref="YakimaTankWheelPicker"/> の形）から拾って書く。
+        /// 形に合わないモデルでは転輪を変えず、<see cref="SettingsWriteResult.Notes"/> に理由を返す。
+        /// <see cref="LeftWheelPaths"/>・<see cref="RightWheelPaths"/> と一緒には指定できない。
+        /// </summary>
+        public bool PickWheels;
+
         /// <summary>砲塔のリストの要素 0 の砲塔。空文字なら解除。<see cref="ModelReferences"/> の「turrets[0].turret」と同じ所に書く。</summary>
         public string TurretPath;
 
@@ -65,11 +72,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public bool Succeeded;
         public readonly List<string> Errors = new List<string>();
         public readonly List<string> Written = new List<string>();
+
+        /// <summary>書いたときの知らせ（転輪を階層から拾ったか、拾わなかった理由）。書かなかったときは空。</summary>
+        public readonly List<string> Notes = new List<string>();
     }
 
     /// <summary>
     /// 階層パスとアセットの指定で設定アセットを書く。解決できない指定・書けない項目が 1 つでもあれば、何も書かない。
     /// 書ける値は、対応・出力先と、数値・ベクトル・許した bool・演出の素材と対象（配置 ID などは配置の処理だけが書く）。
+    /// 左右の転輪は、パスの代わりに、モデルの決まった形の階層から拾って書くこともできる（<see cref="SettingsRequest.PickWheels"/>）。
     /// </summary>
     public static class YakimaTankSettingsWriter
     {
@@ -234,12 +245,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Errors.Add("書けない項目です: " + key);
             }
 
+            // 拾った転輪とパスの転輪のどちらを採るかを決めずに断る（砲塔の 2 通りの書き方と同じ）。
+            if (request.PickWheels && (request.LeftWheelPaths != null || request.RightWheelPaths != null))
+            {
+                result.Errors.Add($"転輪を階層から拾う指定（{nameof(request.PickWheels)}）と、転輪のパスを一緒に指定しています。");
+            }
+
             if (model != null && request.ModelPath != null)
             {
                 pending.Add(() => target.modelPrefab = model);
             }
 
-            bool writes = request.BodyPath != null || request.LeftWheelPaths != null || request.RightWheelPaths != null ||
+            bool writes = request.BodyPath != null || request.LeftWheelPaths != null || request.RightWheelPaths != null || request.PickWheels ||
                           hasTurret || hasBarrel || renderers.Count > 0 || request.ModelReferenceArrays.Keys.Any(TransformArrayFields.Contains);
             if (!writes)
             {
@@ -285,6 +302,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 Transform[] wheels = request.RightWheelPaths.Select(Resolve).ToArray();
                 pending.Add(() => target.rightWheels = wheels);
+            }
+
+            // 知らせは書いたときだけ返す。ほかの指定の誤りで書かなかったのに「拾った」と言わないため。
+            if (request.PickWheels)
+            {
+                if (YakimaTankWheelPicker.TryPick(root, out Transform[] left, out Transform[] right, out string reason))
+                {
+                    pending.Add(() =>
+                    {
+                        target.leftWheels = left;
+                        target.rightWheels = right;
+                        result.Notes.Add($"転輪を {YakimaTankWheelPicker.RootName} の階層から拾いました（左 {left.Length}・右 {right.Length}）。");
+                    });
+                }
+                else
+                {
+                    pending.Add(() => result.Notes.Add("転輪は変えていません。" + reason));
+                }
             }
 
             if (hasTurret || hasBarrel)
