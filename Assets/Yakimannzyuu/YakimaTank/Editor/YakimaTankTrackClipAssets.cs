@@ -83,6 +83,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>設定のクリップの参照を空にする側。周期と対象は残し、.anim とレシピには触れない（正規の出力も利用者のコピーも消さない）。</summary>
         public YakimaTankTrackSides Clear;
 
+        // カーブを組む間だけ新しい対象で検証する。設定を退避して Writer に渡す前に、元の対象に戻せるようにする。
+        internal readonly Dictionary<YakimaTankTrackSides, SkinnedMeshRenderer> TargetsBeforeApply =
+            new Dictionary<YakimaTankTrackSides, SkinnedMeshRenderer>();
+
         /// <summary>左を作るときの、確かめた周期（m）。作らない側では使わない。</summary>
         public float LeftCycleMeters;
 
@@ -560,22 +564,43 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Rollback undo)
         {
             var expected = YakimaTankTrackClipGenerator.Each(YakimaTankTrackSides.Both)
-                .ToDictionary(side => side, side => (clip: YakimaTankTrackClipGenerator.Clip(settings, side), cycle: Cycle(settings, side)));
+                .ToDictionary(side => side, side => (clip: YakimaTankTrackClipGenerator.Clip(settings, side),
+                    cycle: Cycle(settings, side), target: YakimaTankTrackClipGenerator.Target(settings, side)));
 
             // 参照と周期は Writer だけが書く。モデルの対応や型の確かめ方を、ここで別に持たない（TASKS E5）。
-            var write = new SettingsRequest();
+            // Undo で設定だけを戻すと、上書き済みのクリップと対象が食い違う。素材と組で確定する経路では設定だけの Undo を登録しない。
+            var write = new SettingsRequest { RecordUndo = request.TargetsBeforeApply.Count == 0 };
             foreach (YakimaTankTrackClipOutput output in outputs)
             {
                 float cycle = request.CycleMeters(output.Side);
                 write.Assets[ClipField(output.Side)] = new SettingsAssetReference { Path = output.Path, LocalFileId = YakimaTankAssetIdentity.Of(output.Clip).localId };
                 write.Values[CycleField(output.Side)] = cycle;
-                expected[output.Side] = (output.Clip, cycle);
+                var target = expected[output.Side].target;
+                if (request.TargetsBeforeApply.ContainsKey(output.Side))
+                {
+                    string field = output.Side == YakimaTankTrackSides.Left
+                        ? nameof(YakimaTankSetupSettings.leftTrackTarget) : nameof(YakimaTankSetupSettings.rightTrackTarget);
+                    write.ModelReferences[field] = YakimaTankModelPaths.GetPath(target.transform, settings.modelPrefab.transform);
+                }
+                expected[output.Side] = (output.Clip, cycle, target);
             }
 
             foreach (YakimaTankTrackSides side in YakimaTankTrackClipGenerator.Each(clear))
             {
                 write.Assets[ClipField(side)] = null;
-                expected[side] = (null, expected[side].cycle);
+                expected[side] = (null, expected[side].cycle, expected[side].target);
+            }
+
+            foreach (var entry in request.TargetsBeforeApply)
+            {
+                if (entry.Key == YakimaTankTrackSides.Left)
+                {
+                    settings.leftTrackTarget = entry.Value;
+                }
+                else
+                {
+                    settings.rightTrackTarget = entry.Value;
+                }
             }
 
             undo.KeepSettings(settings, settingsPath);
@@ -596,14 +621,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static void CheckSettings(
             YakimaTankSetupSettings settings,
             string settingsPath,
-            Dictionary<YakimaTankTrackSides, (AnimationClip clip, float cycle)> expected)
+            Dictionary<YakimaTankTrackSides, (AnimationClip clip, float cycle, SkinnedMeshRenderer target)> expected)
         {
             Object[] loaded = InternalEditorUtility.LoadSerializedFileAndForget(settingsPath);
             try
             {
                 YakimaTankSetupSettings stored = loaded.OfType<YakimaTankSetupSettings>().FirstOrDefault();
                 Require(stored != null, $"保存した設定を {settingsPath} から読み直せません。");
-                foreach (KeyValuePair<YakimaTankTrackSides, (AnimationClip clip, float cycle)> want in expected)
+                foreach (KeyValuePair<YakimaTankTrackSides, (AnimationClip clip, float cycle, SkinnedMeshRenderer target)> want in expected)
                 {
                     CheckSide($"保存して読み直した設定（{settingsPath}）", stored, want.Key, want.Value);
                     CheckSide("メモリの設定", settings, want.Key, want.Value);
@@ -618,13 +643,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void CheckSide(string what, YakimaTankSetupSettings actual, YakimaTankTrackSides side, (AnimationClip clip, float cycle) want)
+        private static void CheckSide(string what, YakimaTankSetupSettings actual, YakimaTankTrackSides side, (AnimationClip clip, float cycle, SkinnedMeshRenderer target) want)
         {
             string label = YakimaTankTrackClipGenerator.Label(side);
             AnimationClip clip = YakimaTankTrackClipGenerator.Clip(actual, side);
             Require(SameAsset(clip, want.clip), $"{label}：{what}の {ClipField(side)} が {ClipName(clip)} で、頼んだ {ClipName(want.clip)} と違います。");
 
             // 書かない側の周期が NaN でも同じとみなす（== では NaN が自分と等しくない）。
+            var target = YakimaTankTrackClipGenerator.Target(actual, side);
+            Require(SameAsset(target, want.target), $"{label}：{what}の履帯の対象が頼んだ対象と違います。");
             float cycle = Cycle(actual, side);
             Require(cycle.Equals(want.cycle), $"{label}：{what}の {CycleField(side)} が {cycle} で、頼んだ {want.cycle} と違います。");
         }
