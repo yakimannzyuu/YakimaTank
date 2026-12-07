@@ -79,7 +79,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         OutputOccupied,
 
         /// <summary>レシピがない・レシピか記録した出力が移されたなどで、正規の出力をこの設定が作ったと確かめられない。</summary>
-        OwnershipUnknown
+        OwnershipUnknown,
+
+        /// <summary>作る側の周期（m）が、有限の正の数でない（設定への適用の前の検証）。</summary>
+        InvalidCycle
     }
 
     public sealed class YakimaTankTrackClipDiagnostic
