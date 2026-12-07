@@ -479,6 +479,28 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator オーナーは被弾と破壊では表示の初期化を求めず待ち時間の後の復活で新しい世代の1件だけ求める()
+        {
+            yield return PlaceWithShooter();
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(w => w.respawnDelay = 0.5f));
+            yield return PhysicsSeconds(0.2f);
+            UdonBehaviour life = LifeUdon;
+            AssertPresentation(life, 1, 0, "Start の後の最初の世代");
+
+            DestroyByHits(1);
+            AssertPresentation(life, 1, 0, "同じ世代の被弾と破壊");
+
+            float start = Time.realtimeSinceStartup;
+            while (RespawnGeneration == 0 && Time.realtimeSinceStartup - start < 3f)
+            {
+                yield return null;
+            }
+
+            Assert.That(RespawnGeneration, Is.EqualTo(1), "復活しない（判定にならない）");
+            AssertPresentation(life, 2, 1, "復活した新しい世代");
+        }
+
+        [UnityTest]
         public IEnumerator 受ける前にStartした非オーナーは仮の最大HPで表示の初期化を求めず最初の有効な状態で求める()
         {
             yield return Place(withPlayer: true);
