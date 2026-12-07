@@ -21,6 +21,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// 履帯のクリップを作る入力（#17。Editor 専用）。1 つの設定に 1 個で、その設定の GUID のフォルダに置く。
     /// レシピから設定を指し、設定・生成車両からレシピは指さない（一方向）。周期は設定が正本なので、ここには持たない。
     /// 再生する対象は設定の leftTrackTarget・rightTrackTarget で、ここの識別は、確かめたときの対象と今の対象を照らすためだけに使う。
+    /// 左右ごとに、正規の出力として保存したクリップの識別（所有の記録）も持つ。
     /// </summary>
     public sealed class YakimaTankTrackClipRecipe : ScriptableObject
     {
@@ -105,6 +106,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public bool useEndPose;
 
         public YakimaTankTrackClipPose endPose = new YakimaTankTrackClipPose();
+
+        [Tooltip("このレシピが正規の出力として保存したクリップ。上書きしてよいかを確かめるのに使う")]
+        public YakimaTankAssetIdentity output = new YakimaTankAssetIdentity();
 
         public bool IsConfirmed => model != null && !string.IsNullOrEmpty(model.guid);
 
