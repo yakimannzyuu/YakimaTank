@@ -816,9 +816,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         /// <summary>
         /// TestWorkspace の演出の部位のある戦車（名前は TrackedTank）の左右の履帯に、4 つのシェイプを持つ別々のメッシュを付け（E2・E3 と同じ）、
-        /// 左右の履帯を対象にした設定（名前は Settings）を保存する。
+        /// 左右の履帯を対象にした設定（名前は Settings）を保存する。E5 の適用の試験も同じものを使う。
         /// </summary>
-        private static YakimaTankSetupSettings CreateTrackedSettings(TestWorkspace workspace)
+        internal static YakimaTankSetupSettings CreateTrackedSettings(TestWorkspace workspace)
         {
             const string name = "TrackedTank";
             GameObject model = workspace.CreateModel(name, withEffectParts: true);
