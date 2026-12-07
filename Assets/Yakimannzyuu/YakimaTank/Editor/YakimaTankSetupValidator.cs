@@ -391,7 +391,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             NotNegative(nameof(settings.respawnDelay), settings.respawnDelay);
         }
 
-        private static bool IsFinite(float value)
+        internal static bool IsFinite(float value)
         {
             return !float.IsNaN(value) && !float.IsInfinity(value);
         }
