@@ -372,5 +372,132 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Read<int>(targetLife, nameof(Life.acceptedHits)), Is.EqualTo(1));
             Assert.That(Health, Is.EqualTo(100), "撃った自分の HP が減った");
         }
+
+        // ---- 表示の初期化の入口（#15 SPEC 1.2、FX-RST-01） ----
+
+        /// <summary>
+        /// 演出の Udon を外した 2 台目を、Start の前の状態（非アクティブの入れ物の中）で作り、車体と武器を owner のものにする。<see cref="StartClone"/> で有効にする。
+        /// 外すのは登録の前。登録してから消すと、有効になったことのない物は OnDestroy が呼ばれず（Unity の仕様）、消えた Udon が登録に残りうるため。
+        /// </summary>
+        private UdonBehaviour CloneLifeWithoutEffects(VRCPlayerApi owner)
+        {
+            var holder = new GameObject("BeforeStart");
+            holder.SetActive(false);
+            _other = Object.Instantiate(_prefab, new Vector3(30f, SpawnHeight, 0f), Quaternion.identity, holder.transform);
+            UdonBehaviour effects = YakimaTankRuntimeValues.FindBehaviour(_other, typeof(YakimaTankVehicleEffects));
+            Assert.That(effects, Is.Not.Null, "外す前の演出の Udon がない（判定にならない）");
+            Object.DestroyImmediate(effects.gameObject);
+            Assert.That(YakimaTankRuntimeValues.FindBehaviour(_other, typeof(YakimaTankVehicleEffects)), Is.Null, "演出の Udon が残っている");
+            foreach (UdonBehaviour behaviour in _other.GetComponentsInChildren<UdonBehaviour>(true))
+            {
+                UdonManager.Instance.RegisterUdonBehaviour(behaviour);
+            }
+
+            Session.SetOwner(owner, _other);
+            Session.SetOwner(owner, YakimaTankRuntimeValues.FindBehaviour(_other, typeof(Weapon)).gameObject);
+            return YakimaTankRuntimeValues.FindBehaviour(_other, typeof(Life));
+        }
+
+        /// <summary>表示の入口が書いてはいけない値（HP・世代・武器・送る要求と申告の数）を 1 つの文字列にまとめる。</summary>
+        private static string GameState(GameObject root)
+        {
+            UdonBehaviour life = YakimaTankRuntimeValues.FindBehaviour(root, typeof(Life));
+            UdonBehaviour weapon = YakimaTankRuntimeValues.FindBehaviour(root, typeof(Weapon));
+            UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(root, typeof(YakimaTankVehicleSync));
+            return string.Join(", ",
+                Value(life, nameof(Life.health)), Value(life, nameof(Life.respawnGeneration)), Value(life, nameof(Life.requestedCount)),
+                Value(weapon, nameof(Weapon.yaw)), Value(weapon, nameof(Weapon.pitch)), Value(weapon, nameof(Weapon.loaded)),
+                Value(weapon, nameof(Weapon.fireNumber)), Value(weapon, nameof(Weapon.requestedCount)), Value(weapon, nameof(Weapon.sentHits)),
+                Value(sync, nameof(YakimaTankVehicleSync.requestedCount)));
+
+            string Value(UdonBehaviour behaviour, string name) => name + "=" + behaviour.GetProgramVariable(name);
+        }
+
+        private static void AssertPresentation(UdonBehaviour life, int requests, int generation, string message)
+        {
+            Assert.That(Read<int>(life, nameof(Life.presentationRequests)), Is.EqualTo(requests), message + "（初期化を求めた数）");
+            Assert.That(Read<int>(life, nameof(Life.presentationGeneration)), Is.EqualTo(generation), message + "（初期化を求めた世代）");
+        }
+
+        private static void CallResetPresentation(UdonBehaviour life, GameObject root)
+        {
+            string before = GameState(root);
+            life.SendCustomEvent(nameof(Life._ResetPresentation));
+            Assert.That(GameState(root), Is.EqualTo(before), "表示の入口が HP・世代・武器・送る要求を変えた");
+        }
+
+        [UnityTest]
+        public IEnumerator 演出のない車両のオーナーはStartで表示の初期化を1件求め同じ世代の呼出しでは求めず健在の次の世代で1件だけ求める()
+        {
+            yield return Place(withPlayer: true);
+            UdonBehaviour life = CloneLifeWithoutEffects(Networking.LocalPlayer);
+            yield return StartClone();
+            Assert.That(Flag(life, nameof(Life.isOwnerMode)), Is.True, "オーナーで始まっていない（判定にならない）");
+            AssertPresentation(life, 1, 0, "Start の後の最初の世代");
+
+            CallResetPresentation(life, _other);
+            CallResetPresentation(life, _other);
+            AssertPresentation(life, 1, 0, "同じ世代を 2 回");
+
+            // #7 の健在から健在への確定リセットを模す。#7 は HP と世代を確定した後に入口を呼ぶ。
+            life.SetProgramVariable(nameof(Life.respawnGeneration), 1);
+            Assert.That(Read<int>(life, nameof(Life.health)), Is.EqualTo(100), "健在でない（判定にならない）");
+            CallResetPresentation(life, _other);
+            CallResetPresentation(life, _other);
+            AssertPresentation(life, 2, 1, "健在の次の世代を 2 回");
+            Assert.That(Flag(life, nameof(Life.presentationPending)), Is.True, "表示先がないのに、初期化を渡し済みにした");
+        }
+
+        [UnityTest]
+        public IEnumerator 演出のない車両でStartの前に届いた状態はStartで最新の世代の1件だけ初期化を求め同じ世代の受信では求めず健在の次の世代で1件求める()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            UdonBehaviour life = CloneLifeWithoutEffects(other);
+            float now = Time.realtimeSinceStartup;
+            InjectLife(life, now, 40, 2, new int[0], new int[0]);
+            InjectLife(life, now + 0.1f, 60, 3, new int[0], new int[0]);
+            Assert.That(Read<int>(life, nameof(Life.respawnGeneration)), Is.EqualTo(3), "Start の前に届いた状態を使わない（判定にならない）");
+            AssertPresentation(life, 0, 0, "Start の前（準備前）");
+            Assert.That(Flag(life, nameof(Life.presentationPending)), Is.False, "Start の前に初期化を求めた");
+
+            yield return StartClone();
+            AssertPresentation(life, 1, 3, "Start の後は最新の世代だけ");
+
+            InjectLife(life, now + 0.2f, 60, 3, new int[0], new int[0]);
+            InjectLife(life, now + 0.3f, 35, 3, new int[0], new int[0]);
+            Assert.That(Read<int>(life, nameof(Life.health)), Is.EqualTo(35), "同じ世代の状態を使わない（判定にならない）");
+            AssertPresentation(life, 1, 3, "同じ世代を 2 回受けた");
+
+            InjectLife(life, now + 0.4f, 100, 4, new int[0], new int[0]);
+            CallResetPresentation(life, _other);
+            InjectLife(life, now + 0.5f, 100, 4, new int[0], new int[0]);
+            CallResetPresentation(life, _other);
+            Assert.That(Read<int>(life, nameof(Life.health)), Is.EqualTo(100), "健在の次の世代を使わない（判定にならない）");
+            AssertPresentation(life, 2, 4, "健在の次の世代を 2 回受け、そのたびに入口も呼んだ");
+            Assert.That(Flag(life, nameof(Life.presentationPending)), Is.True, "表示先がないのに、初期化を渡し済みにした");
+        }
+
+        [UnityTest]
+        public IEnumerator 受ける前にStartした非オーナーは仮の最大HPで表示の初期化を求めず最初の有効な状態で求める()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            UdonBehaviour life = CloneLifeWithoutEffects(other);
+            yield return StartClone();
+            Assert.That(Read<int>(life, nameof(Life.health)), Is.EqualTo(100), "Start の仮の最大 HP でない（判定にならない）");
+            AssertPresentation(life, 0, 0, "受ける前の Start");
+
+            CallResetPresentation(life, _other);
+            AssertPresentation(life, 0, 0, "受ける前に入口を呼んだ");
+
+            float now = Time.realtimeSinceStartup;
+            InjectLife(life, now, 101, 0, new int[0], new int[0]);
+            Assert.That(Read<int>(life, nameof(Life.rejectedCount)), Is.EqualTo(1), "最大より大きい HP の状態を使った（判定にならない）");
+            AssertPresentation(life, 0, 0, "確かめで外れた状態");
+
+            InjectLife(life, now + 0.1f, 100, 0, new int[0], new int[0]);
+            AssertPresentation(life, 1, 0, "最初の有効な状態（世代は仮の値と同じ 0）");
+        }
     }
 }
