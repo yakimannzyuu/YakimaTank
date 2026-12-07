@@ -24,6 +24,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private const string ShapeB = "Track.B";
         private const string ShapeC = "C";
         private const string ShapeD = "D";
+        private const string LeftBindingPath = YakimaTankSetupService.ModelName + "/" + TestWorkspace.LeftTrackPath;
         private const string RightBindingPath = YakimaTankSetupService.ModelName + "/" + TestWorkspace.RightTrackPath;
 
         private TestWorkspace _workspace;
@@ -206,6 +207,38 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_settings.rightTrackCycleMeters, Is.EqualTo(3f));
         }
 
+        [Test]
+        public void 反対側を外しながら作るときは外す側に割り当て済みのクリップと書き込み先が重なっても止めずに作り外す側の参照を空にする()
+        {
+            string handmadePath = _workspace.Folder + "/Handmade_R.anim";
+            var handmade = new AnimationClip { name = "Handmade_R" };
+            AnimationUtility.SetEditorCurve(handmade,
+                EditorCurveBinding.FloatCurve(LeftBindingPath, typeof(SkinnedMeshRenderer), "blendShape." + ShapeA), AnimationCurve.Linear(0f, 0f, 1f, 100f));
+            AssetDatabase.CreateAsset(handmade, handmadePath);
+            _settings.rightTrackClip = handmade;
+            TestWorkspace.Save(_settings);
+            string handmadeHash = TestWorkspace.Hash(handmadePath);
+            Use(Sides.Left, ShapeA, ShapeB);
+            string[] before = Snapshot();
+
+            // 右を残すなら、右の手作りのクリップが左のシェイプも書くので止まる。
+            YakimaTankTrackClipSaveResult kept = Apply(Request(Sides.Left, 1.5f, 9f));
+
+            AssertNotWritten(kept);
+            Assert.That(kept.Diagnostics.Select(diagnostic => diagnostic.Problem), Is.EqualTo(new[] { Problem.DuplicateBinding }), string.Join("\n", kept.Diagnostics));
+            Assert.That(Snapshot(), Is.EqualTo(before), "止めたのにファイルかフォルダが変わった");
+
+            YakimaTankTrackClipSaveResult result = Apply(Request(Sides.Left, 1.5f, 9f, clear: Sides.Right));
+
+            AssertSucceeded(result);
+            Assert.That(result.Outputs.Select(output => output.Side), Is.EqualTo(new[] { Sides.Left }));
+            _settings = TestWorkspace.Reload(_settings);
+            Assert.That(_settings.leftTrackClip, Is.SameAs(AssetDatabase.LoadAssetAtPath<AnimationClip>(LeftPath)));
+            Assert.That(_settings.rightTrackClip == null, Is.True, "右の参照が残った");
+            Assert.That(TestWorkspace.Hash(handmadePath), Is.EqualTo(handmadeHash), "外した右の手作りのクリップのファイルが変わった");
+            Assert.That(File.Exists(RightPath), Is.False, "右の正規の出力を作った");
+        }
+
         [TestCase(float.NaN)]
         [TestCase(float.PositiveInfinity)]
         [TestCase(float.NegativeInfinity)]
@@ -289,6 +322,28 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 片側を作り反対側を外す適用が設定に書いた後に失敗すると外した側の参照も元に戻す()
+        {
+            PrepareFailure("再生成");
+            AnimationClip right = AssetDatabase.LoadAssetAtPath<AnimationClip>(RightPath);
+            bool rightCleared = false;
+            YakimaTankTrackClipAssets.BeforeWriteForTests = path =>
+            {
+                if (path == RecipePath)
+                {
+                    rightCleared = _settings.rightTrackClip == null;
+                    throw new InvalidOperationException("試験でレシピの保存を失敗させた");
+                }
+            };
+
+            AssertRolledBack("再生成", "試験でレシピの保存を失敗させた", Request(Sides.Left, 1.25f, 9f, clear: Sides.Right));
+
+            Assert.That(rightCleared, Is.True, "レシピの保存の前に右の参照を外していない（判定にならない）");
+            _settings = TestWorkspace.Reload(_settings);
+            Assert.That(_settings.rightTrackClip, Is.SameAs(right), "外した右の参照が戻らない");
+        }
+
+        [Test]
         public void 設定を書いて読み直した周期が頼んだものと違えば止めて元に戻す()
         {
             PrepareFailure("再生成");
@@ -363,16 +418,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         /// <summary>
-        /// 左右を適用して失敗し、ファイル（設定・クリップ・レシピと .meta、フォルダ）とメモリの設定とレシピが適用の前と同じに戻ったことを確かめる。
+        /// 適用して（既定は左右を作る）失敗し、ファイル（設定・クリップ・レシピと .meta、フォルダ）とメモリの設定とレシピが適用の前と同じに戻ったことを確かめる。
         /// 初回なら、今回作ったフォルダも残らず、渡した新しいレシピは保存されない。
         /// </summary>
-        private void AssertRolledBack(string when, string error)
+        private void AssertRolledBack(string when, string error, YakimaTankTrackClipApplyRequest request = null)
         {
             string[] before = Snapshot();
             string settingsBefore = EditorJsonUtility.ToJson(_settings);
             string recipeBefore = EditorJsonUtility.ToJson(_recipe);
 
-            YakimaTankTrackClipSaveResult result = Apply(Request(Sides.Both, 1.25f, 2.25f));
+            YakimaTankTrackClipSaveResult result = Apply(request ?? Request(Sides.Both, 1.25f, 2.25f));
 
             Assert.That(result.Succeeded, Is.False);
             Assert.That(result.Diagnostics, Is.Empty, string.Join("\n", result.Diagnostics));

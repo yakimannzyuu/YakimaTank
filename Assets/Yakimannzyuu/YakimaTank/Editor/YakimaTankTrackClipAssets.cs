@@ -341,7 +341,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             // 周期の誤りがあっても組み立てまで確かめる。画面が、直す所を一度に示せるようにするため。
-            using (YakimaTankTrackClipBuild build = YakimaTankTrackClipGenerator.Build(settings, recipe, generate))
+            using (YakimaTankTrackClipBuild build = YakimaTankTrackClipGenerator.Build(settings, recipe, generate, clear))
             {
                 result.Diagnostics.AddRange(build.Diagnostics);
                 if (result.Diagnostics.Count == 0)
@@ -590,6 +590,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// 設定のファイルを、メモリの設定とは別に読み直して、両側のクリップの参照と周期が頼んだとおりかを確かめる。メモリの設定も同じに確かめる。
         /// メモリの設定を捨てて読み直さない。画面と呼び出し元が同じ設定を持っていて、捨てると、その参照が使えなくなるため。
+        /// AssetDatabase.LoadAssetAtPath は読み込み済みのメモリの設定を返し、ファイルを読まないので、内部の API の
+        /// InternalEditorUtility.LoadSerializedFileAndForget で別に読む。Unity の版を上げるときは、この API が残っているかを確かめる。
         /// </summary>
         private static void CheckSettings(
             YakimaTankSetupSettings settings,

@@ -162,6 +162,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public readonly List<AnimationClip> Clips = new List<AnimationClip>();
         public readonly List<YakimaTankTrackClipDiagnostic> Diagnostics = new List<YakimaTankTrackClipDiagnostic>();
 
+        /// <summary>同じ操作で、設定のクリップの参照を外す側（作る側は含まない）。保存の直前の突き合わせでも、この側の割り当て済みのクリップを照合しない。</summary>
+        public YakimaTankTrackSides Clearing;
+
         public bool Succeeded => Diagnostics.Count == 0;
 
         public AnimationClip Clip(YakimaTankTrackSides side)
@@ -327,8 +330,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// 今の設定とモデルで、レシピの選んだ側を解く。シェイプは名前で探し、メッシュの中の番号は使わない。
         /// 書き込み先は、左右で重ならないことと、片側だけ作るときは反対側に割り当て済みのクリップと重ならないことを確かめる。
+        /// 反対側が clearing（同じ操作で参照を外す側）に入っていれば、そのクリップは照合しない。
         /// </summary>
-        public static YakimaTankTrackClipResolution Resolve(YakimaTankSetupSettings settings, YakimaTankTrackClipRecipe recipe, YakimaTankTrackSides sides)
+        public static YakimaTankTrackClipResolution Resolve(
+            YakimaTankSetupSettings settings,
+            YakimaTankTrackClipRecipe recipe,
+            YakimaTankTrackSides sides,
+            YakimaTankTrackSides clearing = YakimaTankTrackSides.None)
         {
             if (settings == null)
             {
@@ -374,7 +382,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (resolution.Succeeded)
             {
-                CheckOverlap(settings, resolution.Plans.Select(plan => (plan.Side, plan.Bindings)).ToList(), Add);
+                CheckOverlap(settings, resolution.Plans.Select(plan => (plan.Side, plan.Bindings)).ToList(), clearing, Add);
             }
 
             if (!resolution.Succeeded)
@@ -391,12 +399,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// レシピの選んだ側を解き、側ごとに 1 周期のクリップをメモリの中に組み立てる（保存しない）。両側を選べば 2 本とも組み立ててから、
         /// 保存の前の突き合わせ（<see cref="CheckClips"/>）を通す。解けないか突き合わせで誤りがあれば、組み立てたクリップを捨てて診断だけを返す。
-        /// 途中で例外が出れば、組み立てたクリップを捨ててから例外をそのまま投げる。
+        /// 途中で例外が出れば、組み立てたクリップを捨ててから例外をそのまま投げる。clearing は <see cref="Resolve"/> と同じで、結果にも残す。
         /// </summary>
-        public static YakimaTankTrackClipBuild Build(YakimaTankSetupSettings settings, YakimaTankTrackClipRecipe recipe, YakimaTankTrackSides sides)
+        public static YakimaTankTrackClipBuild Build(
+            YakimaTankSetupSettings settings,
+            YakimaTankTrackClipRecipe recipe,
+            YakimaTankTrackSides sides,
+            YakimaTankTrackSides clearing = YakimaTankTrackSides.None)
         {
-            YakimaTankTrackClipResolution resolution = Resolve(settings, recipe, sides);
-            var build = new YakimaTankTrackClipBuild();
+            YakimaTankTrackClipResolution resolution = Resolve(settings, recipe, sides, clearing);
+            var build = new YakimaTankTrackClipBuild { Clearing = clearing & ~sides & YakimaTankTrackSides.Both };
             if (!resolution.Succeeded)
             {
                 build.Diagnostics.AddRange(resolution.Diagnostics);
@@ -467,7 +479,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 保存の前に、組み立てたクリップの書き込み先を突き合わせる。保存（E4）と設定への適用（E5）は、保存の直前にもう一度呼ぶ。
         /// 各クリップは解いた結果の書き込み先だけを持ち（反対側・Transform・参照のカーブとイベントはない）、
         /// 今の元のモデルを生成車両の形（ルートの子 Model）に置くと、どの書き込み先もその側の今の対象のシェイプに結び付き、
-        /// 左右、または作る側と反対側に割り当て済みのクリップで重ならない。
+        /// 左右、または作る側と反対側に割り当て済みのクリップで重ならない（反対側が組み立ての結果の Clearing に入っていれば照合しない）。
         /// </summary>
         public static List<YakimaTankTrackClipDiagnostic> CheckClips(YakimaTankSetupSettings settings, YakimaTankTrackClipBuild build)
         {
@@ -496,7 +508,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             CheckTargets(settings, build.Plans, Add);
-            CheckOverlap(settings, build.Plans.Select((plan, i) => (plan.Side, Written(build.Clips[i]))).ToList(), Add);
+            CheckOverlap(settings, build.Plans.Select((plan, i) => (plan.Side, Written(build.Clips[i]))).ToList(), build.Clearing, Add);
             return diagnostics;
         }
 
@@ -767,6 +779,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static void CheckOverlap(
             YakimaTankSetupSettings settings,
             IReadOnlyList<(YakimaTankTrackSides side, EditorCurveBinding[] bindings)> made,
+            YakimaTankTrackSides clearing,
             Action<YakimaTankTrackSides, YakimaTankTrackClipProblem, string> add)
         {
             if (made.Count == 0)
@@ -788,6 +801,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             (YakimaTankTrackSides side, EditorCurveBinding[] bindings) = made[0];
             YakimaTankTrackSides other = side == YakimaTankTrackSides.Left ? YakimaTankTrackSides.Right : YakimaTankTrackSides.Left;
+
+            // 同じ操作で参照を外す側のクリップは、車両に残らないので照合しない（SPEC §1.4 が照合するのは残す側だけ）。
+            if ((clearing & other) != YakimaTankTrackSides.None)
+            {
+                return;
+            }
+
             AnimationClip otherClip = Clip(settings, other);
             if (otherClip == null)
             {
