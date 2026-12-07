@@ -89,6 +89,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return left != right && left == (side == Sides.Left) && words.Any(TrackWords.Contains);
         }
 
+        internal static SetupResult GenerateVehicle(YakimaTankSetupSettings settings, YakimaTankTrackClipChoice left,
+            YakimaTankTrackClipChoice right, out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
+        {
+            AssetDatabase.SaveAssetIfDirty(settings);
+            var diagnostics = YakimaTankSetupValidator.Validate(settings);
+            trackMessages = YakimaTankSetupValidator.HasErrors(diagnostics)
+                ? new List<string>() : Apply(settings, left, right, root: root);
+            return YakimaTankSetupService.Generate(settings);
+        }
+
         internal static List<string> Apply(
             YakimaTankSetupSettings settings, YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
             Func<string, bool> confirmOverwrite = null, string root = YakimaTankTrackClipRecipe.OutputRoot)
@@ -113,7 +123,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             try
             {
                 var descriptions = new List<string>();
-                var before = new List<(YakimaTankTrackClipOutput output, AnimationClip clip, float cycle)>();
+                var before = new List<(YakimaTankTrackClipOutput output, AnimationClip clip, float cycle, string path, Mesh mesh)>();
                 var request = YakimaTankTrackClipApplyRequest.For(settings);
                 foreach (Sides side in YakimaTankTrackClipGenerator.Each(Sides.Both))
                 {
@@ -146,11 +156,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                         continue;
                     }
 
-                    selected.Add(side, choice);
+                    selected.Add(side, new YakimaTankTrackClipChoice { target = choice.target, shape = choice.shape });
                     if (confirmOverwrite != null)
                     {
                         float cycle = request.CycleMeters(side);
-                        before.Add((output, clip, cycle));
+                        before.Add((output, clip, cycle, candidate.BindingPath, candidate.Renderer.sharedMesh));
                         string previous = clip == null ? "未設定" : AssetDatabase.GetAssetPath(clip);
                         string action = output.Write == YakimaTankTrackClipWrite.Overwrite ? "上書き（手編集したキーは置き換わります）" : "新規作成";
                         descriptions.Add($"{label} {candidate.BindingPath} / {choice.shape} / {cycle} m\n" +
@@ -167,9 +177,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 if (confirmOverwrite != null)
                 {
                     var current = YakimaTankTrackClipApplyRequest.For(settings);
+                    var targets = Candidates(settings.modelPrefab);
                     if (settings.modelPrefab != model || EditorApplication.isPlayingOrWillChangePlaymode ||
                         before.Any(item => !StillMatches(settings, recipe, root, item.output, item.clip,
-                            item.cycle, current.CycleMeters(item.output.Side))))
+                            item.cycle, current.CycleMeters(item.output.Side)) ||
+                            !TargetStillMatches(targets, selected[item.output.Side], item.path, item.mesh)))
                     {
                         messages.Add("確認後に履帯の設定または出力先が変わりました。最新の内容を確認してから実行してください。");
                         return messages;
@@ -214,6 +226,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 assigned == YakimaTankTrackClipGenerator.Clip(settings, expected.Side) && cycle.Equals(currentCycle);
         }
 
+        private static bool TargetStillMatches(IReadOnlyList<YakimaTankTrackTargetCandidate> candidates,
+            YakimaTankTrackClipChoice choice, string path, Mesh mesh)
+        {
+            return candidates.Any(candidate => candidate.Renderer == choice.target && candidate.BindingPath == path &&
+                candidate.Renderer.sharedMesh == mesh && candidate.Shapes.Count(shape => shape == choice.shape) == 1);
+        }
+
         private static YakimaTankTrackClipSaveResult ApplyChoices(YakimaTankSetupSettings settings,
             YakimaTankTrackClipRecipe recipe, Dictionary<Sides, YakimaTankTrackClipChoice> choices, string root)
         {
@@ -242,6 +261,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                             weights = new List<float> { YakimaTankTrackClipGenerator.MaxWeight }
                         }
                     };
+                    request.TargetsBeforeApply.Add(entry.Key, YakimaTankTrackClipGenerator.Target(settings, entry.Key));
                     if (entry.Key == Sides.Left)
                     {
                         settings.leftTrackTarget = entry.Value.target;

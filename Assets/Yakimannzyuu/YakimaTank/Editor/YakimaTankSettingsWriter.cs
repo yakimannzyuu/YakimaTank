@@ -36,6 +36,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         public string OutputPrefabPath;
 
+        internal bool RecordUndo = true;
+
         /// <summary>数値などの値。キーは設定アセットのフィールド名。値は数か、Vector3 なら [x, y, z]、許した項目だけ bool。</summary>
         public readonly Dictionary<string, object> Values = new Dictionary<string, object>();
 
@@ -173,7 +175,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
-            if (!creating)
+            if (!creating && request.RecordUndo)
             {
                 Undo.RecordObject(target, "YakimaTank の設定");
             }

@@ -261,17 +261,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (GUILayout.Button("生成"))
             {
-                AssetDatabase.SaveAssetIfDirty(settings);
-                var diagnostics = YakimaTankSetupValidator.Validate(settings);
-                List<string> trackMessages = !YakimaTankSetupValidator.HasErrors(diagnostics)
-                    ? YakimaTankTrackClipSetup.Apply(settings, _leftTrackSelection, _rightTrackSelection)
-                    : null;
-                SetupResult result = YakimaTankSetupService.Generate(settings);
+                SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, _leftTrackSelection,
+                    _rightTrackSelection, out List<string> trackMessages);
                 Show(result.Diagnostics, result);
-                if (trackMessages != null)
-                {
-                    _messages.AddRange(trackMessages);
-                }
+                _messages.AddRange(trackMessages);
             }
 
             if (GUILayout.Button("今のシーンに配置・更新"))

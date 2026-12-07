@@ -2,6 +2,7 @@ using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEngine;
 using Sides = Yakimannzyuu.YakimaTank.Editor.YakimaTankTrackSides;
 
@@ -146,6 +147,62 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(File.ReadAllBytes(clipPath), Is.EqualTo(before));
                 Assert.That(settings.leftTrackClip, Is.SameAs(clip));
                 Assert.That(YakimaTankTrackClipRecipe.Find(settings, root).left.shapes, Is.EqualTo(new[] { "Deformer.toward" }));
+            }
+        }
+
+        [Test]
+        public void セットアップ生成で新規クリップを左右のAnimatorへ結線する()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                string root = workspace.Folder + "/TrackClips";
+                GameObject model = CreateModel(workspace);
+                var settings = workspace.CreateSettings(model);
+                var candidates = YakimaTankTrackClipSetup.Candidates(model);
+                var left = YakimaTankTrackClipSetup.Suggest(candidates, Sides.Left, null, null);
+                var right = YakimaTankTrackClipSetup.Suggest(candidates, Sides.Right, null, null);
+
+                var result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right, out var messages, root);
+
+                Assert.That(result.Succeeded, Is.True, result.Error);
+                Assert.That(messages.Single(), Does.StartWith("履帯クリップを設定に適用しました。"));
+                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath);
+                var controller = (AnimatorController)prefab.GetComponent<Animator>().runtimeAnimatorController;
+                var leftLayer = controller.layers.Single(layer => layer.name == YakimaTankTrackDisplay.LeftLayerName);
+                var rightLayer = controller.layers.Single(layer => layer.name == YakimaTankTrackDisplay.RightLayerName);
+                Assert.That(leftLayer.stateMachine.states.Single().state.motion, Is.SameAs(settings.leftTrackClip));
+                Assert.That(rightLayer.stateMachine.states.Single().state.motion, Is.SameAs(settings.rightTrackClip));
+            }
+        }
+
+        [Test]
+        public void 確認中にシェイプを持つメッシュが差し替わると作成を中止する()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                string root = workspace.Folder + "/TrackClips";
+                GameObject model = CreateModel(workspace);
+                var settings = workspace.CreateSettings(model);
+                var left = YakimaTankTrackClipSetup.Suggest(YakimaTankTrackClipSetup.Candidates(model), Sides.Left, null, null);
+                Mesh original = left.target.sharedMesh;
+                Mesh replacement = workspace.CreateShapeMesh("Replacement", left.shape);
+                try
+                {
+                    var messages = YakimaTankTrackClipSetup.Apply(settings, left, null, _ =>
+                    {
+                        left.target.sharedMesh = replacement;
+                        return true;
+                    }, root: root);
+
+                    Assert.That(messages.Single(), Does.StartWith("確認後に"));
+                    Assert.That(settings.leftTrackClip, Is.Null);
+                    Assert.That(settings.leftTrackTarget, Is.Null);
+                    Assert.That(File.Exists(YakimaTankTrackClipAssets.ClipPathFor(settings, Sides.Left, root)), Is.False);
+                }
+                finally
+                {
+                    left.target.sharedMesh = original;
+                }
             }
         }
 

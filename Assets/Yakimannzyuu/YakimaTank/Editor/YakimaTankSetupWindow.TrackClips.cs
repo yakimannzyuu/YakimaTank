@@ -42,7 +42,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 if (GUILayout.Button("選択した履帯クリップを作成・再生成"))
                 {
-                    AssetDatabase.SaveAssetIfDirty(settings);
                     _messages.Clear();
                     _messages.AddRange(YakimaTankTrackClipSetup.Apply(settings, _leftTrackSelection, _rightTrackSelection,
                         description => EditorUtility.DisplayDialog("履帯クリップの作成・再生成", description, "実行", "キャンセル")));
@@ -58,9 +57,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
             EditorGUILayout.LabelField(left ? "左の履帯" : "右の履帯");
             using (new EditorGUI.IndentLevelScope())
             {
-                EditorGUILayout.PropertyField(serialized.FindProperty(left ?
-                    nameof(YakimaTankSetupSettings.leftTrackClip) : nameof(YakimaTankSetupSettings.rightTrackClip)),
-                    new GUIContent("割当済みクリップ"));
+                var assigned = serialized.FindProperty(left ?
+                    nameof(YakimaTankSetupSettings.leftTrackClip) : nameof(YakimaTankSetupSettings.rightTrackClip));
+                EditorGUILayout.PropertyField(assigned, new GUIContent("割当済みクリップ"));
+                if (assigned.objectReferenceValue != null)
+                {
+                    var playbackTarget = serialized.FindProperty(left ?
+                        nameof(YakimaTankSetupSettings.leftTrackTarget) : nameof(YakimaTankSetupSettings.rightTrackTarget));
+                    string[] playbackOptions = new[] { "クリップから解決" }
+                        .Concat(candidates.Select(candidate => candidate.BindingPath)).ToArray();
+                    int playback = candidates.ToList().FindIndex(candidate => candidate.Renderer == playbackTarget.objectReferenceValue) + 1;
+                    if (playback == 0 && playbackTarget.objectReferenceValue != null)
+                    {
+                        playback = playbackOptions.Length;
+                        playbackOptions = playbackOptions.Concat(new[] { "現在の対象を解決できません" }).ToArray();
+                    }
+
+                    int chosen = EditorGUILayout.Popup("割当済みクリップの再生対象", playback, playbackOptions);
+                    if (chosen != playback)
+                    {
+                        playbackTarget.objectReferenceValue = chosen == 0 ? null : candidates[chosen - 1].Renderer;
+                    }
+                }
                 EditorGUILayout.PropertyField(serialized.FindProperty(left ?
                     nameof(YakimaTankSetupSettings.leftTrackCycleMeters) : nameof(YakimaTankSetupSettings.rightTrackCycleMeters)),
                     new GUIContent("周期距離 (m)"));
@@ -76,7 +94,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 var choices = candidates.ToArray();
                 string[] options = new[] { "未選択" }.Concat(choices.Select(item => item.BindingPath)).ToArray();
                 int index = Array.FindIndex(choices, item => item.Renderer == selection.target);
-                int rendererIndex = EditorGUILayout.Popup("対象 Renderer", index + 1, options) - 1;
+                int rendererIndex = EditorGUILayout.Popup("生成用 Renderer", index + 1, options) - 1;
                 if (rendererIndex != index)
                 {
                     var target = rendererIndex < 0 ? null : choices[rendererIndex];
