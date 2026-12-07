@@ -60,6 +60,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public const string HealthBackMaterialName = "YakimaTankHealthBack.mat";
         public const string HealthFillMaterialName = "YakimaTankHealthFill.mat";
         public const string EffectsName = "Effects";
+        public const string EngineSoundName = "EngineSound";
 
         /// <summary>HP のバーを置く高さ（モデルの上端からの m、仕様書 0.6.0 の 1.7）と、バーの幅・高さ・厚さ（m）。</summary>
         public const float HealthBarClearance = 0.6f;
@@ -496,7 +497,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             Transform[] leftExtra = (settings.leftExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
             Transform[] rightExtra = (settings.rightExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
-            YakimaTankVehicleEffects effects = BuildEffects(settings, root.transform, sync, life, leftShown, left, rightShown, right, leftExtra, rightExtra, Record);
+            YakimaTankVehicleEffects effects = BuildEffects(settings, root.transform, box.center, sync, life, leftShown, left, rightShown, right, leftExtra, rightExtra, Record);
 
             foreach (UdonSharpBehaviour proxy in new UdonSharpBehaviour[] { vehicle, sync, life, control, desktop, vr, boarding, seat, weapon, effects }.Concat(shells).Concat(hitboxes))
             {
@@ -508,11 +509,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 走行の演出（ルートの子の Effects、同期しない。基本演出 SPEC の FX-DRV-01・FX-WHL-01）。
+        /// 走行の演出（ルートの子の Effects、同期しない。基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-ENG-01）。
         /// ルートに置かない。ルートの Manual の Udon と同じ GameObject に置くと、同期の方式が混ざるため。
         /// 輪は生成したモデルの中の表示の Transform で、WheelCollider は回さない。輪の初期の向きは渡さない（演出の Udon が最初に回す前に読む）。
+        /// bodyCenter は車体のコライダーの中心（ルートの座標）で、エンジンの音源を置く。
         /// </summary>
-        private static YakimaTankVehicleEffects BuildEffects(YakimaTankSetupSettings settings, Transform root, YakimaTankVehicleSync sync, YakimaTankLife life,
+        private static YakimaTankVehicleEffects BuildEffects(YakimaTankSetupSettings settings, Transform root, Vector3 bodyCenter, YakimaTankVehicleSync sync, YakimaTankLife life,
             Transform[] leftWheels, List<WheelSpec> left, Transform[] rightWheels, List<WheelSpec> right, Transform[] leftExtra, Transform[] rightExtra,
             Action<string, bool> record)
         {
@@ -525,6 +527,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             effects.root = root;
             effects.vehicleSync = sync;
             effects.life = life;
+            effects.engineSource = BuildEngineSound(settings, effectsTransform, bodyCenter, record);
             effects.halfTrackWidth = HalfTrackWidth(left, right);
             effects.leftRoadWheels = leftWheels;
             effects.leftRoadWheelRadii = left.Select(w => w.Radius).ToArray();
@@ -536,6 +539,32 @@ namespace Yakimannzyuu.YakimaTank.Editor
             effects.rightExtraWheelRadii = rightExtra.Select(w => ExtraWheelRadius(w, root)).ToArray();
             record(EffectsName, effectsObjectCreated || effectsCreated);
             return effects;
+        }
+
+        /// <summary>
+        /// エンジン音の音源 1 本（Effects の子の EngineSound、車体の中心。基本演出 SPEC の FX-ENG-01）。ループ・自動で鳴らさない・3D。
+        /// クリップがなくても音源は置き、クリップを空にする（演出の Udon が休ませる。SPEC「クリップ未指定ならその音源は休止」）。
+        /// クリップの有無で音源を足したり消したりしないのは、素材を付け外しして生成し直しても、生成物の形と参照を変えないため。
+        /// </summary>
+        private static AudioSource BuildEngineSound(YakimaTankSetupSettings settings, Transform effects, Vector3 bodyCenter, Action<string, bool> record)
+        {
+            Transform soundTransform = EnsureChild(effects, EngineSoundName, out bool soundObjectCreated);
+            soundTransform.localPosition = bodyCenter;
+            soundTransform.localRotation = Quaternion.identity;
+            soundTransform.localScale = Vector3.one;
+            AudioSource source = soundTransform.GetComponent<AudioSource>();
+            bool sourceCreated = source == null;
+            if (sourceCreated)
+            {
+                source = soundTransform.gameObject.AddComponent<AudioSource>();
+            }
+
+            source.clip = settings.engineLoopClip;
+            source.loop = true;
+            source.playOnAwake = false;
+            source.spatialBlend = 1f;
+            record(EffectsName + "/" + EngineSoundName, soundObjectCreated || sourceCreated);
+            return source;
         }
 
         /// <summary>左右の履帯の中心の間隔の半分 b。転輪の中心（車両のルートの座標）だけから求め、回すだけの輪は入れない。</summary>
@@ -1154,6 +1183,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(effects.transform.parent == root.transform && effects.name == EffectsName && effects.GetComponents<UdonBehaviour>().Length == 1,
                 "走行の演出の Udon が、ルートの子の Effects に 1 つだけではありません。");
             Require(effects.root == root.transform && effects.vehicleSync == sync && effects.life == life, "走行の演出の Udon の、ルート・車体の同期・生存の状態の参照が欠けています。");
+            AudioSource engine = effects.engineSource;
+            Require(effects.GetComponentsInChildren<AudioSource>(true).Length == 1 && engine != null && engine.transform.parent == effects.transform && engine.name == EngineSoundName &&
+                    engine.clip == settings.engineLoopClip && engine.loop && !engine.playOnAwake && Mathf.Approximately(engine.spatialBlend, 1f),
+                "エンジン音の音源が、Effects の子の EngineSound に、設定のクリップでループ・自動で鳴らさない・3D の 1 本ではありません。");
 
             // 表示の輪は、設定の輪と同じ順に、生成したモデルの中の同じ輪を指す。WheelCollider の Transform は回さない。
             bool SameWheels(Transform[] shown, float[] radii, Transform[] mapped, bool required) =>
@@ -1277,7 +1310,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             bool Inside(object value) => value is Component component && component != null && component.transform.IsChildOf(prefab.transform);
             foreach (string name in new[]
                      {
-                         nameof(YakimaTankVehicleEffects.root), nameof(YakimaTankVehicleEffects.vehicleSync), nameof(YakimaTankVehicleEffects.life)
+                         nameof(YakimaTankVehicleEffects.root), nameof(YakimaTankVehicleEffects.vehicleSync), nameof(YakimaTankVehicleEffects.life),
+                         nameof(YakimaTankVehicleEffects.engineSource)
                      })
             {
                 Require(effects.publicVariables.TryGetVariableValue(name, out object value) && Inside(value),

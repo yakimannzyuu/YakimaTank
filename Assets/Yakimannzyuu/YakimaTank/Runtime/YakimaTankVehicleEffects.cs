@@ -5,8 +5,9 @@ using VRC.SDKBase;
 namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
-    /// 走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01）。車両ごとに 1 つ置き、同期しない。
-    /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進める。
+    /// 走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01・FX-ENG-01・FX-LIF-01）。車両ごとに 1 つ置き、同期しない。
+    /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進め、エンジン音の負荷を決める。
+    /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
@@ -14,6 +15,12 @@ namespace Yakimannzyuu.YakimaTank
     {
         /// <summary>速さの大きさがこれより小さい側は止まっているとみなす（m/s）。</summary>
         public const float StopSpeed = 0.01f;
+
+        /// <summary>運転手が降りて下げた音量がこれより小さくなったら、エンジン音を止める。</summary>
+        public const float EngineStopVolume = 0.01f;
+
+        /// <summary>エンジン音の高さの上限（SPEC の入力値の範囲）。</summary>
+        public const float MaxEnginePitch = 3f;
 
         /// <summary>
         /// 輪と履帯を 1 フレームで進める時間の上限（秒）。SPEC に値がないので、既定として 0.1 秒（10 FPS 相当）にした。
@@ -71,6 +78,9 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>生存の状態。破壊と復活の読み取り元（基本演出 SPEC の FX-LIF-01）。</summary>
         public YakimaTankLife life;
 
+        /// <summary>エンジン音の音源（車体の位置。ループ・自動で鳴らさない・3D）。クリップがなければ鳴らさない。</summary>
+        public AudioSource engineSource;
+
         /// <summary>
         /// 左右の履帯の中心の間隔の半分（m）。生成が転輪の中心から <see cref="HalfTrackWidth"/> で求める。回すだけの輪は入れない。
         /// 表示の Transform の位置からは求めない。転輪の Transform の原点がメッシュの中心とは限らないため。
@@ -98,9 +108,23 @@ namespace Yakimannzyuu.YakimaTank
         public float leftTrackPhase;
         public float rightTrackPhase;
 
+        /// <summary>エンジンの負荷（平滑化した後、0〜1）と、音源に入れた音の高さと大きさ。</summary>
+        public float engineLoad;
+        public float enginePitch;
+        public float engineVolume;
+
+        /// <summary>エンジン音を鳴らしている（運転手が降りて音量を下げている間も含む）。</summary>
+        public bool engineRunning;
+
+        /// <summary>最後に走行表示を初期化した生存の世代と、最後に読んだ破壊の有無。毎フレームの監視と、外からの通知（#15）で共用する。</summary>
+        public int lifeGeneration;
+        public bool lifeDestroyed;
+
         private bool _prepared;
         private bool _skipDistance = true;
         private bool _wheelsTurned;
+        private bool _lifeApplied;
+        private bool _engineFading;
 
         private Transform[] _leftWheels;
         private Quaternion[] _leftBases;
@@ -113,7 +137,7 @@ namespace Yakimannzyuu.YakimaTank
 
         private void Start()
         {
-            _ResetDriveDisplay();
+            _ApplyLife();
         }
 
         private void Update()
@@ -123,12 +147,29 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            _Advance(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), FrameSeconds(Time.deltaTime));
+            bool driven = Utilities.IsValid(engineSource) && vehicleSync._HasDriver();
+            _Step(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), driven, FrameSeconds(Time.deltaTime));
         }
 
         /// <summary>
-        /// 走行表示の初期化。輪を初期の向きに、履帯の位相を 0 に戻し、次のフレームは距離を加えない。
-        /// 復活と、Play 中の再適用の後に呼ぶ。
+        /// 1 フレーム分の走行の演出。生存の状態を反映し、破壊中は輪と履帯の位相を止めて音を止める。
+        /// driven は運転手がいるか。速度と角速度はワールドの向き（m/s・rad/s）。
+        /// </summary>
+        public void _Step(Vector3 velocity, Vector3 angularVelocity, bool driven, float deltaTime)
+        {
+            _ApplyLife();
+            if (lifeDestroyed)
+            {
+                return;
+            }
+
+            _Advance(velocity, angularVelocity, deltaTime);
+            _UpdateEngine(driven, deltaTime);
+        }
+
+        /// <summary>
+        /// 走行表示の初期化。輪を初期の向きに、履帯の位相を 0 に、エンジンの負荷をアイドルに戻し、次のフレームは距離を加えない。
+        /// 新しい生存の世代と、Play 中の再適用の後に呼ぶ。鳴っているエンジン音は止めない（頭出ししない）。
         /// </summary>
         public void _ResetDriveDisplay()
         {
@@ -138,7 +179,102 @@ namespace Yakimannzyuu.YakimaTank
             rightSpeed = 0f;
             leftTrackPhase = 0f;
             rightTrackPhase = 0f;
+            engineLoad = 0f;
             _skipDistance = true;
+        }
+
+        /// <summary>
+        /// 生存の状態を読む。初めてのときと、受けた世代が前と違うときだけ、走行表示を 1 回初期化する（同じ世代では初期化しない）。
+        /// 破壊されていればエンジン音をすぐに止める。破壊から戻った最初のフレームは距離を加えない。
+        /// 毎フレームの監視が呼び、#15 の通知からも呼べる。どちらも同じ「初期化した世代」を見るので、同じ世代を 2 回は初期化しない。
+        /// </summary>
+        public void _ApplyLife()
+        {
+            bool hasLife = Utilities.IsValid(life);
+            int generation = hasLife ? life.respawnGeneration : 0;
+            if (!_lifeApplied || generation != lifeGeneration)
+            {
+                _lifeApplied = true;
+                lifeGeneration = generation;
+                _ResetDriveDisplay();
+            }
+
+            bool destroyed = hasLife && life._IsDestroyed();
+            if (destroyed)
+            {
+                _StopEngine();
+            }
+            else if (lifeDestroyed)
+            {
+                _skipDistance = true;
+            }
+
+            lifeDestroyed = destroyed;
+        }
+
+        /// <summary>
+        /// 1 フレーム分のエンジン音。運転手がいる間は、負荷を平滑化して音の高さと大きさを決める（乗った最初のフレームはアイドル）。
+        /// 運転手がいなくなったら、音の高さを保ったまま音量を時定数で下げ、<see cref="EngineStopVolume"/> 未満で止める。
+        /// 音源・クリップ・数値のどれかが使えなければ止める。
+        /// </summary>
+        public void _UpdateEngine(bool driven, float deltaTime)
+        {
+            if (!Utilities.IsValid(engineSource) || !Utilities.IsValid(engineSource.clip) ||
+                !EngineValuesUsable(engineFullLoadSpeed, engineIdlePitch, engineFullPitch, engineIdleVolume, engineFullVolume, engineResponseSeconds))
+            {
+                _StopEngine();
+                return;
+            }
+
+            bool starting = false;
+            if (driven)
+            {
+                // 降りて音量を下げている途中で乗り直しても、アイドルから頭出しする（SPEC「次に乗ったらアイドルから」）。
+                starting = !engineRunning || _engineFading;
+                engineLoad = starting
+                    ? 0f
+                    : SmoothLoad(engineLoad, EngineLoadTarget(leftSpeed, rightSpeed, engineFullLoadSpeed), deltaTime, engineResponseSeconds);
+                enginePitch = Mathf.Lerp(engineIdlePitch, engineFullPitch, engineLoad);
+                engineVolume = Mathf.Lerp(engineIdleVolume, engineFullVolume, engineLoad);
+                engineRunning = true;
+                _engineFading = false;
+            }
+            else if (engineRunning)
+            {
+                _engineFading = true;
+                engineVolume = FadeVolume(engineVolume, deltaTime, engineResponseSeconds);
+                if (engineVolume < EngineStopVolume)
+                {
+                    _StopEngine();
+                    return;
+                }
+            }
+            else
+            {
+                return;
+            }
+
+            // 鳴らす前に高さと大きさを入れる。前の値のまま一瞬鳴らさないため。
+            engineSource.pitch = enginePitch;
+            engineSource.volume = engineVolume;
+            if (starting)
+            {
+                engineSource.Play();
+            }
+        }
+
+        /// <summary>エンジン音を止め、負荷を捨てる（次に鳴らすときはアイドルから）。</summary>
+        private void _StopEngine()
+        {
+            if (engineRunning && Utilities.IsValid(engineSource))
+            {
+                engineSource.Stop();
+            }
+
+            engineRunning = false;
+            _engineFading = false;
+            engineLoad = 0f;
+            engineVolume = 0f;
         }
 
         /// <summary>表示用の速度（m/s）と角速度（rad/s。どちらもワールドの向き）で、1 フレーム分進める。</summary>
@@ -246,6 +382,54 @@ namespace Yakimannzyuu.YakimaTank
             // 長いフレームをそのまま掛けると、そのフレームの瞬間の速さで長い距離を一度に進め、輪と履帯が飛ぶ。
             // 止めた分は後のフレームで取り戻さない。表示の速さは瞬間の値で、止めた間に実際に進んだ距離ではないため。
             return Mathf.Min(deltaTime, MaxFrameSeconds);
+        }
+
+        /// <summary>
+        /// エンジンの目標の負荷。左右の速さの大きさの平均を全負荷の速さで割り、0〜1 に収める。全負荷の速さが正の有限でなければ 0。
+        /// </summary>
+        public static float EngineLoadTarget(float leftSpeed, float rightSpeed, float fullLoadSpeed)
+        {
+            // 速い側だけ（max）にすると、片側だけ動く旋回が強く聞こえる。左右の和（|uL+uR|/2）にすると、超信地旋回がアイドルになる（SPEC）。
+            if (!(fullLoadSpeed > 0f) || !IsFinite(fullLoadSpeed))
+            {
+                return 0f;
+            }
+
+            return Mathf.Clamp01((Mathf.Abs(leftSpeed) + Mathf.Abs(rightSpeed)) * 0.5f / fullLoadSpeed);
+        }
+
+        /// <summary>負荷を、時定数 responseSeconds（秒）で目標へ近づける。係数は 1 − exp(−Δt/τ)。τ が 0 ならすぐに目標にする。</summary>
+        public static float SmoothLoad(float load, float target, float deltaTime, float responseSeconds)
+        {
+            if (!(responseSeconds > 0f))
+            {
+                return target;
+            }
+
+            return load + (target - load) * (1f - Mathf.Exp(-deltaTime / responseSeconds));
+        }
+
+        /// <summary>運転手が降りた後の音量。時定数 responseSeconds（秒）で 0 へ下げる。τ が 0 ならすぐに 0。</summary>
+        public static float FadeVolume(float volume, float deltaTime, float responseSeconds)
+        {
+            if (!(responseSeconds > 0f))
+            {
+                return 0f;
+            }
+
+            return volume * Mathf.Exp(-deltaTime / responseSeconds);
+        }
+
+        /// <summary>
+        /// エンジン音の数値が使えるか（SPEC の入力値の範囲）。全負荷の速さは正の有限、高さは 0 &lt; アイドル ≦ 最大 ≦ 3、
+        /// 大きさは 0 ≦ アイドル ≦ 最大 ≦ 1、時定数は 0 以上の有限。
+        /// </summary>
+        public static bool EngineValuesUsable(float fullLoadSpeed, float idlePitch, float fullPitch, float idleVolume, float fullVolume, float responseSeconds)
+        {
+            return fullLoadSpeed > 0f && IsFinite(fullLoadSpeed)
+                   && idlePitch > 0f && idlePitch <= fullPitch && fullPitch <= MaxEnginePitch
+                   && idleVolume >= 0f && idleVolume <= fullVolume && fullVolume <= 1f
+                   && responseSeconds >= 0f && IsFinite(responseSeconds);
         }
 
         /// <summary>
