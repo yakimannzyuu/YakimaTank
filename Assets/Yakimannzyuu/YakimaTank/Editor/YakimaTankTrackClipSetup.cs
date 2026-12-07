@@ -1,0 +1,276 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEngine;
+using Object = UnityEngine.Object;
+using Sides = Yakimannzyuu.YakimaTank.Editor.YakimaTankTrackSides;
+
+namespace Yakimannzyuu.YakimaTank.Editor
+{
+    [Serializable]
+    internal sealed class YakimaTankTrackClipChoice
+    {
+        public SkinnedMeshRenderer target;
+        public string shape;
+    }
+
+    internal static class YakimaTankTrackClipSetup
+    {
+        private static readonly Regex CamelCase = new Regex("([a-z])([A-Z])", RegexOptions.CultureInvariant);
+        private static readonly Regex WordBoundary = new Regex("[^a-z]+", RegexOptions.CultureInvariant);
+        private static readonly string[] TrackWords = { "track", "tracks", "tread", "treads", "caterpillar", "caterpillars" };
+
+        internal static YakimaTankTrackTargetCandidate[] Candidates(GameObject model)
+        {
+            return YakimaTankTrackClipGenerator.ListTargets(model)
+                .Where(candidate => candidate.PathProblem == null && candidate.Shapes.Length > 0)
+                .GroupBy(candidate => candidate.BindingPath)
+                .Where(group => group.Count() == 1)
+                .Select(group => group.Single())
+                .ToArray();
+        }
+
+        internal static YakimaTankTrackClipChoice Suggest(
+            IReadOnlyList<YakimaTankTrackTargetCandidate> candidates, Sides side,
+            SkinnedMeshRenderer configured, YakimaTankTrackClipSideRecipe stored)
+        {
+            if (configured != null)
+            {
+                var candidate = candidates.FirstOrDefault(item => item.Renderer == configured);
+                return new YakimaTankTrackClipChoice { target = configured, shape = ShapeFor(candidate, stored) };
+            }
+
+            var matches = candidates.Where(candidate => IsSideTrack(candidate.ModelPath, side)).Take(2).ToArray();
+            if (matches.Length != 1)
+            {
+                return new YakimaTankTrackClipChoice();
+            }
+
+            return new YakimaTankTrackClipChoice { target = matches[0].Renderer, shape = ShapeFor(matches[0], stored) };
+        }
+
+        private static string ShapeFor(YakimaTankTrackTargetCandidate candidate, YakimaTankTrackClipSideRecipe stored)
+        {
+            if (candidate == null)
+            {
+                return null;
+            }
+
+            if (stored != null && stored.IsConfirmed)
+            {
+                return stored.targetPath == candidate.ModelPath && stored.shapes?.Count == 1 &&
+                    YakimaTankAssetIdentity.Of(candidate.Renderer.sharedMesh).SameAs(stored.mesh) &&
+                    candidate.Shapes.Count(shape => shape == stored.shapes[0]) == 1
+                    ? stored.shapes[0] : null;
+            }
+
+            return SuggestShape(candidate.Shapes);
+        }
+
+        internal static string SuggestShape(IEnumerable<string> shapes)
+        {
+            // Unity may expose an FBX channel with its deformer name as a prefix.
+            var matches = shapes.Where(shape =>
+            {
+                string channel = shape.Substring(shape.LastIndexOf('.') + 1);
+                return string.Equals(channel, "toward", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(channel, "forward", StringComparison.OrdinalIgnoreCase);
+            }).Take(2).ToArray();
+            return matches.Length == 1 ? matches[0] : null;
+        }
+
+        private static bool IsSideTrack(string path, Sides side)
+        {
+            string[] words = WordBoundary.Split(CamelCase.Replace(path ?? string.Empty, "$1 $2").ToLowerInvariant());
+            bool left = words.Contains("left") || words.Contains("l");
+            bool right = words.Contains("right") || words.Contains("r");
+            return left != right && left == (side == Sides.Left) && words.Any(TrackWords.Contains);
+        }
+
+        internal static List<string> Apply(
+            YakimaTankSetupSettings settings, YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
+            Func<string, bool> confirmOverwrite = null, string root = YakimaTankTrackClipRecipe.OutputRoot)
+        {
+            var messages = new List<string>();
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                messages.Add("Edit Mode で履帯クリップを作成してください。");
+                return messages;
+            }
+
+            var model = settings.modelPrefab;
+            var candidates = Candidates(model);
+            var selected = new Dictionary<Sides, YakimaTankTrackClipChoice>();
+            var recipe = YakimaTankTrackClipRecipe.Find(settings, root);
+            bool temporary = recipe == null;
+            if (temporary)
+            {
+                recipe = YakimaTankTrackClipRecipe.CreateFor(settings);
+            }
+
+            try
+            {
+                var descriptions = new List<string>();
+                var before = new List<(YakimaTankTrackClipOutput output, AnimationClip clip, float cycle)>();
+                var request = YakimaTankTrackClipApplyRequest.For(settings);
+                foreach (Sides side in YakimaTankTrackClipGenerator.Each(Sides.Both))
+                {
+                    var clip = YakimaTankTrackClipGenerator.Clip(settings, side);
+                    var choice = side == Sides.Left ? left : right;
+                    if ((clip != null && confirmOverwrite == null) || string.IsNullOrEmpty(choice?.shape))
+                    {
+                        continue;
+                    }
+
+                    string label = YakimaTankTrackClipGenerator.Label(side);
+                    var candidate = candidates.FirstOrDefault(item => item.Renderer == choice.target);
+                    if (candidate == null || candidate.Shapes.Count(shape => shape == choice.shape) != 1)
+                    {
+                        messages.Add($"{label}の履帯の対象とシェイプを選び直してください。");
+                        continue;
+                    }
+
+                    var plan = YakimaTankTrackClipAssets.Plan(settings, recipe, side, root);
+                    if (!plan.Succeeded)
+                    {
+                        messages.AddRange(plan.Diagnostics.Select(item => item.Message));
+                        continue;
+                    }
+
+                    var output = plan.Output(side);
+                    if (output.Write == YakimaTankTrackClipWrite.Overwrite && confirmOverwrite == null)
+                    {
+                        messages.Add($"{label}の履帯の正規クリップがすでにあります。履帯欄から明示的に作成・再生成できます。");
+                        continue;
+                    }
+
+                    selected.Add(side, choice);
+                    if (confirmOverwrite != null)
+                    {
+                        float cycle = request.CycleMeters(side);
+                        before.Add((output, clip, cycle));
+                        string previous = clip == null ? "未設定" : AssetDatabase.GetAssetPath(clip);
+                        string action = output.Write == YakimaTankTrackClipWrite.Overwrite ? "上書き（手編集したキーは置き換わります）" : "新規作成";
+                        descriptions.Add($"{label} {candidate.BindingPath} / {choice.shape} / {cycle} m\n" +
+                            $"{action} {output.Path}\n現在の割当 {previous} → {output.Path}");
+                    }
+                }
+
+                if (selected.Count == 0 || (confirmOverwrite != null &&
+                    (messages.Count > 0 || !confirmOverwrite(string.Join("\n\n", descriptions)))))
+                {
+                    return messages;
+                }
+
+                if (confirmOverwrite != null)
+                {
+                    var current = YakimaTankTrackClipApplyRequest.For(settings);
+                    if (settings.modelPrefab != model || EditorApplication.isPlayingOrWillChangePlaymode ||
+                        before.Any(item => !StillMatches(settings, recipe, root, item.output, item.clip,
+                            item.cycle, current.CycleMeters(item.output.Side))))
+                    {
+                        messages.Add("確認後に履帯の設定または出力先が変わりました。最新の内容を確認してから実行してください。");
+                        return messages;
+                    }
+                }
+
+                var result = ApplyChoices(settings, recipe, selected, root);
+                messages.AddRange(result.Diagnostics.Select(item => item.Message));
+                if (!string.IsNullOrEmpty(result.Error))
+                {
+                    messages.Add("Error 履帯クリップ：" + result.Error);
+                }
+                if (result.Succeeded)
+                {
+                    messages.Add("履帯クリップを設定に適用しました。 " +
+                        string.Join(" / ", result.Outputs.Select(output => output.Path)));
+                }
+
+                return messages;
+            }
+            catch (Exception exception)
+            {
+                messages.Add("Error 履帯クリップ：" + exception.Message);
+                return messages;
+            }
+            finally
+            {
+                if (temporary)
+                {
+                    Object.DestroyImmediate(recipe);
+                }
+            }
+        }
+
+        private static bool StillMatches(YakimaTankSetupSettings settings, YakimaTankTrackClipRecipe recipe, string root,
+            YakimaTankTrackClipOutput expected, AnimationClip assigned, float cycle, float currentCycle)
+        {
+            var plan = YakimaTankTrackClipAssets.Plan(settings, recipe, expected.Side, root);
+            var current = plan.Output(expected.Side);
+            return plan.Succeeded && current != null && expected.Path == current.Path &&
+                expected.Write == current.Write && expected.Clip == current.Clip &&
+                assigned == YakimaTankTrackClipGenerator.Clip(settings, expected.Side) && cycle.Equals(currentCycle);
+        }
+
+        private static YakimaTankTrackClipSaveResult ApplyChoices(YakimaTankSetupSettings settings,
+            YakimaTankTrackClipRecipe recipe, Dictionary<Sides, YakimaTankTrackClipChoice> choices, string root)
+        {
+            var oldLeftTarget = settings.leftTrackTarget;
+            var oldRightTarget = settings.rightTrackTarget;
+            var oldLeftInput = recipe.left;
+            var oldRightInput = recipe.right;
+            var request = YakimaTankTrackClipApplyRequest.For(settings);
+            bool applied = false;
+            // Apply snapshots the existing files. Restore the staged in-memory fields here if it fails.
+            try
+            {
+                foreach (var entry in choices)
+                {
+                    var input = new YakimaTankTrackClipSideRecipe
+                    {
+                        output = recipe.Side(entry.Key).output,
+                        shapes = new List<string> { entry.Value.shape },
+                        poses = new List<YakimaTankTrackClipPose>
+                        {
+                            new YakimaTankTrackClipPose { weights = new List<float> { 0f } }
+                        },
+                        useEndPose = true,
+                        endPose = new YakimaTankTrackClipPose
+                        {
+                            weights = new List<float> { YakimaTankTrackClipGenerator.MaxWeight }
+                        }
+                    };
+                    if (entry.Key == Sides.Left)
+                    {
+                        settings.leftTrackTarget = entry.Value.target;
+                        recipe.left = input;
+                    }
+                    else
+                    {
+                        settings.rightTrackTarget = entry.Value.target;
+                        recipe.right = input;
+                    }
+
+                    request.Generate |= entry.Key;
+                }
+
+                YakimaTankTrackClipGenerator.Confirm(settings, recipe, request.Generate);
+                var result = YakimaTankTrackClipAssets.Apply(settings, recipe, request, root);
+                applied = result.Succeeded;
+                return result;
+            }
+            finally
+            {
+                if (!applied)
+                {
+                    settings.leftTrackTarget = oldLeftTarget;
+                    settings.rightTrackTarget = oldRightTarget;
+                    recipe.left = oldLeftInput;
+                    recipe.right = oldRightInput;
+                }
+            }
+        }
+    }
+}

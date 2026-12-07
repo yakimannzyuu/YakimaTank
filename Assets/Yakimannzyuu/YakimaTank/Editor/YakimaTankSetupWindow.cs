@@ -12,7 +12,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// <summary>
     /// セットアップウィンドウ。検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
-    public sealed class YakimaTankSetupWindow : EditorWindow
+    public sealed partial class YakimaTankSetupWindow : EditorWindow
     {
         private static readonly string[] RuntimeFieldNames = YakimaTankRuntimeValues.Names.ToArray();
         private static readonly string[] SeatFieldNames = YakimaTankRuntimeValues.SeatNames.ToArray();
@@ -84,6 +84,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
             {
                 DrawSettings();
+                DrawTrackClips();
                 DrawActions();
             }
 
@@ -261,8 +262,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (GUILayout.Button("生成"))
             {
                 AssetDatabase.SaveAssetIfDirty(settings);
+                var diagnostics = YakimaTankSetupValidator.Validate(settings);
+                List<string> trackMessages = !YakimaTankSetupValidator.HasErrors(diagnostics)
+                    ? YakimaTankTrackClipSetup.Apply(settings, _leftTrackSelection, _rightTrackSelection)
+                    : null;
                 SetupResult result = YakimaTankSetupService.Generate(settings);
                 Show(result.Diagnostics, result);
+                if (trackMessages != null)
+                {
+                    _messages.AddRange(trackMessages);
+                }
             }
 
             if (GUILayout.Button("今のシーンに配置・更新"))
