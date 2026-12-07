@@ -195,15 +195,18 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         /// <summary>
         /// 座ったまま ClientSim を終えると、ClientSim の後片付けが消えたプレイヤーの移動を戻そうとして例外を出す。
-        /// ClientSim を終える（基底の TearDown）前に降りておく。
+        /// ClientSim を終える（基底の TearDown）前に降りておく。2 台目の車両（<see cref="_other"/>）に乗るテストもある。
         /// </summary>
         [TearDown]
         public void LeaveSeat()
         {
-            UdonBehaviour seat = _vehicleRoot == null ? null : YakimaTankRuntimeValues.FindBehaviour(_vehicleRoot, typeof(YakimaTankSeat));
-            if (seat != null && Flag(seat, nameof(YakimaTankSeat.localSeated)))
+            foreach (GameObject root in new[] { _vehicleRoot, _other })
             {
-                seat.GetComponent<VRC.SDK3.Components.VRCStation>().ExitStation(VRC.SDKBase.Networking.LocalPlayer);
+                UdonBehaviour seat = root == null ? null : YakimaTankRuntimeValues.FindBehaviour(root, typeof(YakimaTankSeat));
+                if (seat != null && Flag(seat, nameof(YakimaTankSeat.localSeated)))
+                {
+                    seat.GetComponent<VRC.SDK3.Components.VRCStation>().ExitStation(VRC.SDKBase.Networking.LocalPlayer);
+                }
             }
         }
 
