@@ -49,11 +49,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 Object.DestroyImmediate(root);
                 EditorSceneManager.ClosePreviewScene(preview);
             });
+
+            GenerateTrackVehicles();
         }
 
         public virtual void Cleanup()
         {
             new TestWorkspace(RegistryWorkspaceName).Dispose();
+            DisposeTrackVehicles();
             TestWorkspace.DeleteRootIfEmpty();
         }
 
@@ -138,6 +141,170 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         {
             Session.SetOwner(player, _vehicleRoot);
             yield return null;
+        }
+
+        /// <summary>
+        /// 途中参加で、車両の Start より先に状態が届いた場合を作る（仕様書 0.6.2）。非アクティブの入れ物の中で複製して登録し、
+        /// 車体と武器を owner のものにする。武器は別の所有権の領域なので、車体とは別に渡す。状態を入れてから <see cref="StartClone"/> で有効にする。
+        /// </summary>
+        private GameObject CloneBeforeStart(VRCPlayerApi owner)
+        {
+            var holder = new GameObject("BeforeStart");
+            holder.SetActive(false);
+            _other = Object.Instantiate(_prefab, new Vector3(30f, SpawnHeight, 0f), Quaternion.identity, holder.transform);
+            foreach (UdonBehaviour behaviour in _other.GetComponentsInChildren<UdonBehaviour>(true))
+            {
+                UdonManager.Instance.RegisterUdonBehaviour(behaviour);
+            }
+
+            Session.SetOwner(owner, _other);
+            Session.SetOwner(owner, YakimaTankRuntimeValues.FindBehaviour(_other, typeof(YakimaTankWeaponSync)).gameObject);
+            return _other;
+        }
+
+        /// <summary>入れ物から外して有効にし、複製の Start と最初の Update を待つ。</summary>
+        private IEnumerator StartClone()
+        {
+            GameObject holder = _other.transform.parent.gameObject;
+            _other.transform.SetParent(null, true);
+            Object.Destroy(holder);
+            yield return null;
+            yield return null;
+        }
+
+        /// <summary>複製の最初の位置から離れた、止まった車両を置く位置。高さは床に置いて落ち着いた車両と同じ（乗った後の物理で落ちない）。</summary>
+        private Vector3 StoppedPosition => new Vector3(45f, _vehicleRoot.transform.position.y, 12f);
+
+        private static readonly Quaternion StoppedRotation = Quaternion.Euler(0f, 30f, 0f);
+
+        private const int StoppedEpoch = 3;
+
+        [UnityTest]
+        public IEnumerator Startの前に届いた車体の停止の状態をStartの後に使い送り直しがなくても受けた位置と向きと世代に置き続ける()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Sync));
+            Vector3 spawn = clone.transform.position;
+            Vector3 stopped = StoppedPosition;
+
+            InjectInto(sync, other.playerId, StoppedEpoch, Time.realtimeSinceStartup, stopped, StoppedRotation, Vector3.zero, true);
+            Assert.That(Vector3.Distance(clone.transform.position, spawn), Is.LessThan(1e-3f), "Start の前に車体を動かした");
+
+            yield return StartClone();
+            float age = CallReturning<float>(sync, nameof(Sync._GetAge));
+            int epoch = Read<int>(sync, nameof(Sync.epoch));
+            string observed = $"（受けた位置から {Vector3.Distance(clone.transform.position, stopped):F3} m・世代 {epoch}・履歴の古さ {age:F2}）";
+            Assert.That(age, Is.GreaterThanOrEqualTo(0f), "受けた状態が履歴にない" + observed);
+            Assert.That(epoch, Is.EqualTo(StoppedEpoch), "受けた世代でない" + observed);
+            for (int frame = 0; frame < 5; frame++)
+            {
+                Assert.That(Vector3.Distance(clone.transform.position, stopped), Is.LessThan(1e-3f), $"受けた停止の位置にない（{frame} フレーム目）");
+                Assert.That(Quaternion.Angle(clone.transform.rotation, StoppedRotation), Is.LessThan(0.1f), $"受けた向きでない（{frame} フレーム目）");
+                yield return null;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に新しい停止の状態の後で古い状態と不正な状態が届いても新しい状態を使う()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Sync));
+            Vector3 stopped = StoppedPosition;
+            float now = Time.realtimeSinceStartup;
+
+            InjectInto(sync, other.playerId, StoppedEpoch, now, stopped, StoppedRotation, Vector3.zero, true);
+            InjectInto(sync, other.playerId, StoppedEpoch + 1, now - 0.5f, stopped + new Vector3(-20f, 0f, 0f), Quaternion.identity, Vector3.zero, true);
+            InjectInto(sync, other.playerId, StoppedEpoch + 2, now + 0.5f, new Vector3(Sync.MaxPosition * 2f, 0f, 0f), Quaternion.identity, Vector3.zero, true);
+
+            yield return StartClone();
+            Assert.That(Vector3.Distance(clone.transform.position, stopped), Is.LessThan(1e-3f), "新しい停止の位置にない");
+            Assert.That(Read<int>(sync, nameof(Sync.epoch)), Is.EqualTo(StoppedEpoch), "古い状態か不正な状態の世代を使った");
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に届いた停止の状態の車両に乗ると受けた位置と向きから物理が始まり最初の位置へ飛ばない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Sync));
+            Vector3 spawn = clone.transform.position;
+            Vector3 stopped = StoppedPosition;
+            InjectInto(sync, other.playerId, StoppedEpoch, Time.realtimeSinceStartup, stopped, StoppedRotation, Vector3.zero, true);
+
+            yield return StartClone();
+            // 表示の位置だけを合わせる直し方では通らないように、乗る前に履歴があることも確かめる。乗った後の値と一緒に判定する。
+            float age = CallReturning<float>(sync, nameof(Sync._GetAge));
+
+            YakimaTankRuntimeValues.FindBehaviour(clone, typeof(YakimaTankBoarding)).SendCustomEvent("_interact");
+            UdonBehaviour seat = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(YakimaTankSeat));
+            float deadline = Time.realtimeSinceStartup + 5f;
+            while (!(Flag(seat, nameof(YakimaTankSeat.localSeated)) && Flag(sync, nameof(Sync.isOwnerMode))) && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+            }
+
+            Assert.That(Flag(seat, nameof(YakimaTankSeat.localSeated)), Is.True, "座れない（判定にならない）");
+            Assert.That(Flag(sync, nameof(Sync.isOwnerMode)), Is.True, "乗っても車体の所有権を取らない（判定にならない）");
+            var body = clone.GetComponent<Rigidbody>();
+            int epoch = Read<int>(sync, nameof(Sync.epoch));
+            string observed = $"（乗る前の履歴の古さ {age:F2}・世代 {epoch}・最初の位置から {Vector3.Distance(body.position, spawn):F3} m・" +
+                              $"受けた位置から {Vector3.Distance(body.position, stopped):F3} m）";
+            Assert.That(body.isKinematic, Is.False, "物理が始まらない" + observed);
+            Assert.That(age, Is.GreaterThanOrEqualTo(0f), "乗る前に Start の前に届いた状態が履歴にない" + observed);
+            Assert.That(Vector3.Distance(body.position, spawn), Is.GreaterThan(1f), "最初の位置へ飛んだ" + observed);
+            Assert.That(epoch, Is.EqualTo(StoppedEpoch + 1), "受けた世代から進めていない" + observed);
+            Assert.That(Vector3.Distance(body.position, stopped), Is.LessThan(0.05f), "受けた停止の位置から物理が始まらない" + observed);
+            Assert.That(Quaternion.Angle(body.rotation, StoppedRotation), Is.LessThan(1f), "受けた向きから物理が始まらない" + observed);
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に届いたオーナーでない人の状態はStartで使わずその人へ所有権が移ると使う()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi owner = Session.SpawnRemotePlayer("B");
+            VRCPlayerApi next = Session.SpawnRemotePlayer("C");
+            GameObject clone = CloneBeforeStart(owner);
+            UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Sync));
+            Vector3 stopped = StoppedPosition;
+            InjectInto(sync, next.playerId, StoppedEpoch, Time.realtimeSinceStartup, stopped, StoppedRotation, Vector3.zero, true);
+
+            yield return StartClone();
+            Assert.That(Vector3.Distance(clone.transform.position, stopped), Is.GreaterThan(1f), "まだオーナーでない人の状態で置いた");
+
+            Session.SetOwner(next, clone);
+            yield return null;
+            yield return null;
+            Assert.That(Vector3.Distance(clone.transform.position, stopped), Is.LessThan(1e-3f), "所有権が来ても Start の前に届いた保留の状態に置かない");
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前にほかの人の状態が届いてもStartで自分がオーナーなら置いた位置から物理を始め後で所有権を渡しても古い状態を使わない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Sync));
+            Vector3 spawn = clone.transform.position;
+            InjectInto(sync, other.playerId, StoppedEpoch, Time.realtimeSinceStartup, StoppedPosition, StoppedRotation, Vector3.zero, true);
+            Session.SetOwner(Networking.LocalPlayer, clone);
+
+            yield return StartClone();
+            var body = clone.GetComponent<Rigidbody>();
+            Assert.That(Flag(sync, nameof(Sync.isOwnerMode)), Is.True, "自分がオーナー（判定にならない）");
+            Vector3 offset = body.position - spawn;
+            Assert.That(new Vector2(offset.x, offset.z).magnitude, Is.LessThan(0.1f), "自分がオーナーなのにほかの人の状態の位置に置いた");
+
+            Session.SetOwner(other, clone);
+            yield return null;
+            yield return null;
+            Assert.That(Flag(sync, nameof(Sync.isOwnerMode)), Is.False, "所有権が移っていない（判定にならない）");
+            Assert.That(CallReturning<float>(sync, nameof(Sync._GetAge)), Is.LessThan(0f), "捨てた Start の前の状態が履歴に入った");
+            Assert.That(Vector3.Distance(clone.transform.position, StoppedPosition), Is.GreaterThan(1f), "捨てた Start の前の状態の位置に置いた");
         }
 
         [UnityTest]

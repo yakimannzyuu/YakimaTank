@@ -177,6 +177,20 @@ namespace Yakimannzyuu.YakimaTank
         private bool[] _holdStops = new bool[HoldSize];
         private int[] _holdDrivers = new int[HoldSize];
 
+        // Start の前に届いた状態（仕様書 0.6.2 の 1.3）。印と、受けた時点のオーナーの最新の候補 1 つ。ほかの人の状態は保留に置く。
+        private bool _earlyReceived;
+        private bool _hasEarlyState;
+        private int _earlySender = NoPlayer;
+        private float _earlyReceivedTime;
+        private float _earlyTime;
+        private int _earlyEpoch;
+        private Vector3 _earlyPosition;
+        private Quaternion _earlyRotation = Quaternion.identity;
+        private Vector3 _earlyVelocity;
+        private Vector3 _earlyAngular;
+        private bool _earlyStopped;
+        private int _earlyDriver = NoPlayer;
+
         private void Start()
         {
             if (Utilities.IsValid(body))
@@ -189,11 +203,22 @@ namespace Yakimannzyuu.YakimaTank
             _RefreshOwner();
             if (_IsLocalOwner())
             {
+                if (_hasEarlyState)
+                {
+                    rejectedCount++;
+                }
+
+                _hasEarlyState = false;
+                _earlyReceived = false;
                 _BecomeOwner(false);
             }
             else
             {
                 _BecomeRemote();
+                if (_earlyReceived)
+                {
+                    _AcceptState();
+                }
             }
 
             SendCustomEventDelayedSeconds(nameof(_WarnIfNoRegistry), 2f);
@@ -573,10 +598,17 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 受けた状態（同期変数と incomingSendTime）を確かめて履歴に入れる。オーナーでは何もしない。
         /// OnDeserialization から呼ぶ。ClientSim は別のクライアントからの受信を再現できないので、PlayMode のテストはここへ直接入れる。
+        /// Start の前に届いた状態は、車体に触らずに覚えておき、Start の終わりにここを通して 1 回だけ使う（仕様書 0.6.2 の 1.3）。
         /// </summary>
         public void _AcceptState()
         {
-            if (!_started || _IsLocalOwner())
+            if (!_started)
+            {
+                _KeepEarlyState();
+                return;
+            }
+
+            if (_IsLocalOwner())
             {
                 return;
             }
@@ -584,6 +616,12 @@ namespace Yakimannzyuu.YakimaTank
             if (isOwnerMode)
             {
                 _BecomeRemote();
+            }
+
+            if (_earlyReceived)
+            {
+                _UseEarlyState();
+                return;
             }
 
             _RefreshOwner();
@@ -599,11 +637,95 @@ namespace Yakimannzyuu.YakimaTank
             Quaternion rotation = syncRotation.normalized;
             if (kind == StateHold)
             {
-                _Hold(syncSender, incomingSendTime, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver);
+                _Hold(syncSender, incomingSendTime, Time.realtimeSinceStartup, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver);
                 return;
             }
 
             _UseState(syncEpoch, incomingSendTime, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver);
+        }
+
+        /// <summary>
+        /// Start の前に届いた状態を、位置・物理・履歴に触らずに覚える。確かめ方は通常の受信と同じ（ClassifyState）。
+        /// 受けた時点のオーナーの状態は候補に、オーナーが分からない・ほかの人の状態は保留に置く。
+        /// </summary>
+        private void _KeepEarlyState()
+        {
+            // _IsLocalOwner はローカルのプレイヤーがいないと自分をオーナーとみなす。Start の前はまだ決められないので、ここでは捨てない。
+            VRCPlayerApi local = Networking.LocalPlayer;
+            if (Utilities.IsValid(local) && Networking.IsOwner(local, gameObject))
+            {
+                return;
+            }
+
+            _RefreshOwner();
+            if (_hasEarlyState && _earlySender != ownerId)
+            {
+                _hasEarlyState = false;
+                _HoldEarlyState();
+            }
+
+            _DropExpiredHolds();
+            float lastUsed = _hasEarlyState ? _earlyTime : _lastUsedTime;
+            int kind = ClassifyState(syncFormat, syncPosition, syncRotation, syncVelocity, syncAngularVelocity,
+                incomingSendTime, lastUsed, syncSender, ownerId);
+            if (kind == StateReject)
+            {
+                rejectedCount++;
+                return;
+            }
+
+            _earlyReceived = true;
+            Quaternion rotation = syncRotation.normalized;
+            float now = Time.realtimeSinceStartup;
+            if (kind == StateHold)
+            {
+                _Hold(syncSender, incomingSendTime, now, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver);
+                return;
+            }
+
+            _hasEarlyState = true;
+            _earlySender = syncSender;
+            _earlyReceivedTime = now;
+            _earlyTime = incomingSendTime;
+            _earlyEpoch = syncEpoch;
+            _earlyPosition = syncPosition;
+            _earlyRotation = rotation;
+            _earlyVelocity = syncVelocity;
+            _earlyAngular = syncAngularVelocity;
+            _earlyStopped = syncStopped;
+            _earlyDriver = syncDriver;
+        }
+
+        /// <summary>
+        /// Start の終わり（履歴を捨てた後）に、Start の前に届いた状態を使う。今のオーナーの候補を通常と同じ経路で履歴に入れ、
+        /// そのオーナーの保留のほうが新しく、まだ使えるなら、それに置き換える（どちらでも履歴は 1 件）。ほかの人の保留は、所有権が移ったときのために残す。
+        /// 停止の印の状態は 1 回しか届かないので、今のオーナーの候補には保留の期限を当てない。
+        /// </summary>
+        private void _UseEarlyState()
+        {
+            _earlyReceived = false;
+            _RefreshOwner();
+            if (_hasEarlyState)
+            {
+                _hasEarlyState = false;
+                if (_earlySender == ownerId)
+                {
+                    _UseState(_earlyEpoch, _earlyTime, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver);
+                }
+                else
+                {
+                    _HoldEarlyState();
+                }
+            }
+
+            _UseHoldFor(ownerId);
+            _DropExpiredHolds();
+        }
+
+        /// <summary>オーナーが代わって候補でなくなった状態を、保留へ移す。保留の期限は、移した時刻でなく受けた時刻から数える。</summary>
+        private void _HoldEarlyState()
+        {
+            _Hold(_earlySender, _earlyTime, _earlyReceivedTime, _earlyEpoch, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver);
         }
 
         private void _UseState(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver)
@@ -623,10 +745,10 @@ namespace Yakimannzyuu.YakimaTank
             _NotifyBoarding();
         }
 
-        private void _Hold(int sender, float sendTime, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver)
+        private void _Hold(int sender, float sendTime, float received, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped,
+            int driver)
         {
-            float now = Time.realtimeSinceStartup;
-            int index = StoreHold(_holdSenders, _holdReceived, _holdTimes, _holdCount, sender, sendTime, now);
+            int index = StoreHold(_holdSenders, _holdReceived, _holdTimes, _holdCount, sender, sendTime, received);
             if (index < 0)
             {
                 rejectedCount++;
@@ -640,7 +762,7 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             _holdSenders[index] = sender;
-            _holdReceived[index] = now;
+            _holdReceived[index] = received;
             _holdTimes[index] = sendTime;
             _holdEpochs[index] = stateEpoch;
             _holdPositions[index] = position;
