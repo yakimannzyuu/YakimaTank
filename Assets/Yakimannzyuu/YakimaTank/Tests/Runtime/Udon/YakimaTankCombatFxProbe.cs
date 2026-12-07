@@ -113,7 +113,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.Udon
             nextSlot = (nextSlot + 1) % slots.Length;
             GameObject slot = slots[index];
 
-            // 無効にしてから動かす。有効なまま動かすと、鳴っている音と残った粒が新しい地点へ飛ぶ。
+            // 無効にしてから動かす。有効なまま動かすと、鳴っている音（と Local Simulation Space の粒）が新しい地点へ飛ぶ。
             slot.SetActive(false);
             slot.transform.SetPositionAndRotation(impactPoint, Quaternion.FromToRotation(Vector3.up, impactNormal));
             GameObject fine = fineParts[index];
