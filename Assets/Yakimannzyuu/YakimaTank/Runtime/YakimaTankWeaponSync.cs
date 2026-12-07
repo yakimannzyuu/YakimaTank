@@ -131,6 +131,16 @@ namespace Yakimannzyuu.YakimaTank
         private float _sentPitch;
         private int _nextShell;
 
+        // Start の前に届いた状態（仕様書 0.6.2 の 1.4）。印と、送った時刻が最新の有効な 1 つ。
+        private bool _earlyReceived;
+        private float _earlyTime = float.NegativeInfinity;
+        private float _earlyYaw;
+        private float _earlyPitch;
+        private bool _earlyLoaded;
+        private int _earlyFireNumber;
+        private Vector3 _earlyFirePosition;
+        private Vector3 _earlyFireDirection;
+
         private void Start()
         {
             _started = true;
@@ -138,6 +148,16 @@ namespace Yakimannzyuu.YakimaTank
             {
                 isOwnerMode = true;
                 _pendingSend = true;
+                if (_earlyReceived)
+                {
+                    rejectedCount++;
+                }
+
+                _earlyReceived = false;
+            }
+            else if (_earlyReceived)
+            {
+                _AcceptState();
             }
 
             _ApplyAngles();
@@ -424,10 +444,17 @@ namespace Yakimannzyuu.YakimaTank
         /// 受けた状態（同期変数と incomingSendTime）を確かめて使う。オーナーでは何もしない。
         /// OnDeserialization から呼ぶ。ClientSim は別のクライアントからの受信を再現できないので、PlayMode のテストはここへ直接入れる。
         /// 送った人の保留は作らない。所有権が移る前後の表示のずれは許す（仕様書 0.5.0 の 1.2）。
+        /// Start の前に届いた状態は、角度にも発射にも使わずに覚えておき、Start で角度を描く前にここを通して 1 回だけ使う（仕様書 0.6.2 の 1.4）。
         /// </summary>
         public void _AcceptState()
         {
-            if (!_started || _IsLocalOwner())
+            if (!_started)
+            {
+                _KeepEarlyState();
+                return;
+            }
+
+            if (_IsLocalOwner())
             {
                 return;
             }
@@ -437,7 +464,48 @@ namespace Yakimannzyuu.YakimaTank
                 _BecomeRemote();
             }
 
-            if (!IsValidState(syncFormat, syncYaw, syncPitch, syncFireNumber, syncFirePosition, syncFireDirection, incomingSendTime, _lastUsedTime, gunPitchMin, gunPitchMax))
+            if (_earlyReceived)
+            {
+                _earlyReceived = false;
+                _UseState(SyncFormat, _earlyYaw, _earlyPitch, _earlyLoaded, _earlyFireNumber, _earlyFirePosition, _earlyFireDirection, _earlyTime);
+                return;
+            }
+
+            _UseState(syncFormat, syncYaw, syncPitch, syncLoaded, syncFireNumber, syncFirePosition, syncFireDirection, incomingSendTime);
+        }
+
+        /// <summary>
+        /// Start の前に届いた状態を、角度・装填・発射の番号・受けた時刻を進めずに覚える。確かめ方は通常の受信と同じ（IsValidState）で、
+        /// 覚えた状態より送った時刻が新しいものだけに置き換える。Start の前の途中の発射は出さない。
+        /// </summary>
+        private void _KeepEarlyState()
+        {
+            // _IsLocalOwner はローカルのプレイヤーがいないと自分をオーナーとみなす。Start の前はまだ決められないので、ここでは捨てない。
+            VRCPlayerApi local = Networking.LocalPlayer;
+            if (Utilities.IsValid(local) && Networking.IsOwner(local, gameObject))
+            {
+                return;
+            }
+
+            if (!IsValidState(syncFormat, syncYaw, syncPitch, syncFireNumber, syncFirePosition, syncFireDirection, incomingSendTime, _earlyTime, gunPitchMin, gunPitchMax))
+            {
+                rejectedCount++;
+                return;
+            }
+
+            _earlyReceived = true;
+            _earlyTime = incomingSendTime;
+            _earlyYaw = syncYaw;
+            _earlyPitch = syncPitch;
+            _earlyLoaded = syncLoaded;
+            _earlyFireNumber = syncFireNumber;
+            _earlyFirePosition = syncFirePosition;
+            _earlyFireDirection = syncFireDirection;
+        }
+
+        private void _UseState(byte format, float stateYaw, float statePitch, bool stateLoaded, int number, Vector3 position, Vector3 direction, float sendTime)
+        {
+            if (!IsValidState(format, stateYaw, statePitch, number, position, direction, sendTime, _lastUsedTime, gunPitchMin, gunPitchMax))
             {
                 rejectedCount++;
                 return;
@@ -445,17 +513,17 @@ namespace Yakimannzyuu.YakimaTank
 
             bool first = !_hasState;
             _hasState = true;
-            _lastUsedTime = incomingSendTime;
-            _targetYaw = syncYaw;
-            _targetPitch = syncPitch;
-            loaded = syncLoaded;
-            if (ShouldShowFire(first, syncFireNumber, fireNumber) && syncFireDirection.sqrMagnitude > 0.25f)
+            _lastUsedTime = sendTime;
+            _targetYaw = stateYaw;
+            _targetPitch = statePitch;
+            loaded = stateLoaded;
+            if (ShouldShowFire(first, number, fireNumber) && direction.sqrMagnitude > 0.25f)
             {
-                _LaunchShell(syncFirePosition, syncFireDirection.normalized, false, syncFireNumber);
+                _LaunchShell(position, direction.normalized, false, number);
                 shownFires++;
             }
 
-            fireNumber = syncFireNumber;
+            fireNumber = number;
             if (first)
             {
                 // 途中参加は、最初に受けた角度にすぐ置く。

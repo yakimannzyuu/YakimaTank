@@ -181,6 +181,108 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Read<int>(weapon, nameof(Weapon.rejectedCount)), Is.EqualTo(1));
         }
 
+        /// <summary>複製の砲塔が、車体の前から上の軸まわりに回っている角度。</summary>
+        private static float TurretYaw(GameObject root, UdonBehaviour weapon)
+        {
+            var turret = Read<Transform>(weapon, nameof(Weapon.turret));
+            return Vector3.SignedAngle(root.transform.forward, turret.forward, root.transform.up);
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に届いた砲塔の角度と装填と発射の番号をStartの後に使い過去の発射は出さず次の新しい発射だけを1回出す()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour weapon = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Weapon));
+            Vector3 position = clone.transform.position + new Vector3(0f, 2f, 0f);
+            Vector3 direction = Quaternion.Euler(-5f, 30f, 0f) * Vector3.forward;
+            float now = Time.realtimeSinceStartup;
+
+            InjectWeapon(weapon, now, 30f, 5f, false, 7, position, direction);
+            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(0f), "Start の前に角度を変えた");
+
+            yield return StartClone();
+            string observed = $"（左右 {Read<float>(weapon, nameof(Weapon.yaw)):F2}・上下 {Read<float>(weapon, nameof(Weapon.pitch)):F2}・" +
+                              $"砲塔 {TurretYaw(clone, weapon):F2}・装填 {Flag(weapon, nameof(Weapon.loaded))}・番号 {Read<int>(weapon, nameof(Weapon.fireNumber))}・" +
+                              $"出した発射 {Read<int>(weapon, nameof(Weapon.shownFires))}・見た目の砲弾 {ActiveShells(clone, false)}）";
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "途中参加で過去の発射を出した" + observed);
+            Assert.That(ActiveShells(clone, false), Is.EqualTo(0), "途中参加で過去の砲弾が飛んでいる" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(30f).Within(0.01f), "Start の前に届いた左右の角度" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.pitch)), Is.EqualTo(5f).Within(0.01f), "Start の前に届いた上下の角度" + observed);
+            Assert.That(TurretYaw(clone, weapon), Is.EqualTo(30f).Within(0.5f), "砲塔が届いた角度を向いていない" + observed);
+            Assert.That(Flag(weapon, nameof(Weapon.loaded)), Is.False, "Start の前に届いた装填中" + observed);
+            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(7), "Start の前に届いた発射の番号" + observed);
+
+            InjectWeapon(weapon, now + 0.1f, 30f, 5f, true, 7, position, direction);
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "同じ番号の送り直しで過去の発射を出した");
+            InjectWeapon(weapon, now + 0.1f, 30f, 5f, false, 8, position, direction);
+            InjectWeapon(weapon, now + 0.05f, 30f, 5f, false, 9, position, direction);
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "同じ時刻か古い時刻の状態で出した");
+
+            InjectWeapon(weapon, now + 0.2f, 30f, 5f, false, 8, position, direction);
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(1), "新しい発射を出さない");
+            Assert.That(ActiveShells(clone, false), Is.EqualTo(1), "新しい発射の見た目の砲弾（命中を数えない）");
+            InjectWeapon(weapon, now + 0.3f, 30f, 5f, false, 8, position, direction);
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(1), "同じ番号を 2 回受けて出した");
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に届いた状態が複数なら送った時刻が最新の有効な状態を使いその番号の送り直しで発射を出さない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour weapon = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Weapon));
+            Vector3 position = clone.transform.position + new Vector3(0f, 2f, 0f);
+            float now = Time.realtimeSinceStartup;
+
+            InjectWeapon(weapon, now, 30f, 5f, true, 8, position, Vector3.forward);
+            InjectWeapon(weapon, now - 0.1f, -40f, 0f, false, 7, position, Vector3.forward);
+            InjectWeapon(weapon, now + 0.1f, 60f, 90f, false, 9, position, Vector3.forward);
+
+            yield return StartClone();
+            string observed = $"（左右 {Read<float>(weapon, nameof(Weapon.yaw)):F2}・上下 {Read<float>(weapon, nameof(Weapon.pitch)):F2}・" +
+                              $"装填 {Flag(weapon, nameof(Weapon.loaded))}・番号 {Read<int>(weapon, nameof(Weapon.fireNumber))}）";
+            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(8), "最新の有効な状態の番号でない" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(30f).Within(0.01f), "最新の有効な状態の角度でない" + observed);
+            Assert.That(Read<float>(weapon, nameof(Weapon.pitch)), Is.EqualTo(5f).Within(0.01f), observed);
+            Assert.That(Flag(weapon, nameof(Weapon.loaded)), Is.True, observed);
+
+            InjectWeapon(weapon, now + 0.2f, 30f, 5f, true, 8, position, Vector3.forward);
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0), "Start の前に届いた番号の送り直しで過去の発射を出した");
+            Assert.That(ActiveShells(clone, false), Is.EqualTo(0));
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前にほかの人の状態が届いてもStartで自分が武器のオーナーなら角度も砲弾も変えず後で所有権を渡しても使わない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour weapon = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Weapon));
+            Vector3 position = clone.transform.position + new Vector3(0f, 2f, 0f);
+            InjectWeapon(weapon, Time.realtimeSinceStartup, 30f, 5f, false, 7, position, Vector3.forward);
+            Session.SetOwner(Networking.LocalPlayer, clone);
+            Session.SetOwner(Networking.LocalPlayer, weapon.gameObject);
+
+            yield return StartClone();
+            Assert.That(Flag(weapon, nameof(Weapon.isOwnerMode)), Is.True, "自分がオーナー（判定にならない）");
+            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(0f), "自分がオーナーなのにほかの人の角度にした");
+            Assert.That(Flag(weapon, nameof(Weapon.loaded)), Is.True);
+            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(0));
+            Assert.That(ActiveShells(clone, false) + ActiveShells(clone, true), Is.EqualTo(0));
+
+            Session.SetOwner(other, weapon.gameObject);
+            yield return null;
+            yield return null;
+            Assert.That(Flag(weapon, nameof(Weapon.isOwnerMode)), Is.False, "所有権が移っていない（判定にならない）");
+            Assert.That(Read<float>(weapon, nameof(Weapon.yaw)), Is.EqualTo(0f), "捨てた Start の前の角度を後から使った");
+            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(0), "捨てた Start の前の番号を後から使った");
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(0));
+            Assert.That(ActiveShells(clone, false), Is.EqualTo(0));
+        }
+
         [UnityTest]
         public IEnumerator オーナー以外は受けた角度へ回る速さで寄せる()
         {

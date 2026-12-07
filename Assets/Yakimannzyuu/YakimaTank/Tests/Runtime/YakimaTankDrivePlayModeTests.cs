@@ -19,6 +19,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             base.Setup();
             var workspace = new TestWorkspace(WorkspaceName);
             YakimaTankSetupSettings settings = workspace.CreateSettings(workspace.CreateModel());
+
+            // 生成の値だけで輪が回ることを確かめるため、輪を回すにして生成する（設定の既定は回さない）。
+            settings.animateRoadWheels = true;
+            EditorUtility.SetDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(settings);
             SetupResult result = YakimaTankSetupService.Generate(settings);
             if (!result.Succeeded)
             {

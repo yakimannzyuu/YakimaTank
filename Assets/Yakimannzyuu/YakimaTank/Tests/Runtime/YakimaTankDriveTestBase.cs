@@ -37,16 +37,16 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         /// <summary>
         /// 床と車両を置く。withPlayer なら先に ClientSim を始め、ローカルのプレイヤーと座席（VRCStation）の処理を使えるようにする。
-        /// 走行だけのテストでは始めない（Udon VM だけで足りる）。
+        /// 走行だけのテストでは始めない（Udon VM だけで足りる）。settings を渡せば、その設定で生成した車両を置く（既定は <see cref="LoadSettings"/>）。
         /// </summary>
-        private IEnumerator Place(bool withPlayer = false)
+        private IEnumerator Place(bool withPlayer = false, YakimaTankSetupSettings settings = null)
         {
             if (withPlayer)
             {
                 yield return Session.Start();
             }
 
-            _settings = LoadSettings();
+            _settings = settings != null ? settings : LoadSettings();
             Assert.That(_settings, Is.Not.Null, "設定が読めない");
             _prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
             Assert.That(_prefab, Is.Not.Null, "生成した車両がない: " + _settings.outputPrefabPath);
@@ -195,15 +195,18 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         /// <summary>
         /// 座ったまま ClientSim を終えると、ClientSim の後片付けが消えたプレイヤーの移動を戻そうとして例外を出す。
-        /// ClientSim を終える（基底の TearDown）前に降りておく。
+        /// ClientSim を終える（基底の TearDown）前に降りておく。2 台目の車両（<see cref="_other"/>）に乗るテストもある。
         /// </summary>
         [TearDown]
         public void LeaveSeat()
         {
-            UdonBehaviour seat = _vehicleRoot == null ? null : YakimaTankRuntimeValues.FindBehaviour(_vehicleRoot, typeof(YakimaTankSeat));
-            if (seat != null && Flag(seat, nameof(YakimaTankSeat.localSeated)))
+            foreach (GameObject root in new[] { _vehicleRoot, _other })
             {
-                seat.GetComponent<VRC.SDK3.Components.VRCStation>().ExitStation(VRC.SDKBase.Networking.LocalPlayer);
+                UdonBehaviour seat = root == null ? null : YakimaTankRuntimeValues.FindBehaviour(root, typeof(YakimaTankSeat));
+                if (seat != null && Flag(seat, nameof(YakimaTankSeat.localSeated)))
+                {
+                    seat.GetComponent<VRC.SDK3.Components.VRCStation>().ExitStation(VRC.SDKBase.Networking.LocalPlayer);
+                }
             }
         }
 

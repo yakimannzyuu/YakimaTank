@@ -1,9 +1,11 @@
 using System;
 using System.Collections;
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using UdonSharpEditor;
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Animations;
@@ -33,6 +35,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             YakimaTankSetupService.BeforeSaveForTests = null;
             YakimaTankSetupService.AfterSaveForTests = null;
+            YakimaTankSetupService.AfterTrackControllerSaveForTests = null;
             yield return TestWorkspace.WaitForDelayCalls();
             _workspace.Dispose();
         }
@@ -696,7 +699,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 {
                     typeof(YakimaTankVehicle), typeof(YakimaTankVehicleSync), typeof(YakimaTankControlState), typeof(YakimaTankDesktopInput),
                     typeof(YakimaTankVRInput), typeof(YakimaTankBoarding), typeof(YakimaTankSeat), typeof(YakimaTankWeaponSync),
-                    typeof(YakimaTankHitbox), typeof(YakimaTankHitbox), typeof(YakimaTankLife)
+                    typeof(YakimaTankHitbox), typeof(YakimaTankHitbox), typeof(YakimaTankLife), typeof(YakimaTankVehicleEffects)
                 }.Concat(Enumerable.Repeat(typeof(YakimaTankShell), YakimaTankSetupMath.ShellCount(_settings.shellLifetime, _settings.reloadTime)))));
             Assert.That(prefab.GetComponentsInChildren<VRC.SDK3.Components.VRCStation>(true), Has.Length.EqualTo(1));
             Assert.That(prefab.transform.Cast<Transform>().Count(t => PrefabUtility.IsAnyPrefabInstanceRoot(t.gameObject)), Is.EqualTo(1));
@@ -767,6 +770,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             GenerateOrFail();
             string before = TestWorkspace.Hash(_settings.outputPrefabPath);
+            string controllerBefore = TestWorkspace.Hash(TrackControllerPath);
             YakimaTankSetupService.BeforeSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
             _settings.mass = 1f;
 
@@ -774,6 +778,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             Assert.That(result.Succeeded, Is.False);
             Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before));
+            Assert.That(TestWorkspace.Hash(TrackControllerPath), Is.EqualTo(controllerBefore), "Prefab より先に保存する履帯の表示用の Controller も前の中身");
         }
 
         [Test]
@@ -898,6 +903,656 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Udon<YakimaTankSeat>(second).transform.parent, Is.SameAs(second.transform), "座席がルートの下でない");
             var anchor = (Transform)Reference(Udon<YakimaTankSeat>(second), nameof(YakimaTankSeat.seatAnchor));
             Assert.That(anchor.parent, Is.SameAs(model.Find(TestWorkspace.TurretPath)), "位置の参照が新しいモデルの砲塔の下でない");
+        }
+
+        // ---- 走行の演出の生成（基本演出 SPEC の FX-GEN-01・FX-WHL-01・FX-TUN-01、TASKS の T5） ----
+
+        [Test]
+        public void 走行の演出のUdonは新しく作っても作り直してもルートの子のEffectsに1つで同期せずルートと車体の同期と生存の状態を指す()
+        {
+            long first = 0;
+            foreach (string pass in new[] { "新しく作る", "作り直す" })
+            {
+                GameObject prefab = GenerateOrFail();
+                UdonBehaviour[] all = prefab.GetComponentsInChildren<UdonBehaviour>(true)
+                    .Where(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == typeof(YakimaTankVehicleEffects))
+                    .ToArray();
+
+                Assert.That(all, Has.Length.EqualTo(1), pass);
+                UdonBehaviour effects = all[0];
+                Assert.That(effects.transform.parent, Is.SameAs(prefab.transform), pass);
+                Assert.That(effects.name, Is.EqualTo(YakimaTankSetupService.EffectsName), pass);
+                Assert.That(effects.GetComponents<UdonBehaviour>(), Has.Length.EqualTo(1), pass + "：同じ GameObject にほかの Udon がない（同期の方式が混ざらない）");
+                Assert.That(effects.SyncMethod, Is.EqualTo(VRC.SDKBase.Networking.SyncType.None), pass);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.root)), Is.SameAs(prefab.transform), pass);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.vehicleSync)), Is.SameAs(Udon<YakimaTankVehicleSync>(prefab)), pass);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.life)), Is.SameAs(Udon<YakimaTankLife>(prefab)), pass);
+                if (first == 0)
+                {
+                    first = LocalId(effects.gameObject);
+                }
+                else
+                {
+                    Assert.That(LocalId(effects.gameObject), Is.EqualTo(first), "作り直すと Effects のオブジェクトが替わった");
+                }
+            }
+        }
+
+        [Test]
+        public void 走行の演出の転輪は左右で数と半径が違っても設定と同じ順に生成したモデルの中の輪を指しWheelColliderと同じ半径を持つ()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel("MixedWheels"),
+                root => TestWorkspace.ResizeWheel(root.Find("Right").GetChild(1), 0.5f));
+            _settings = _workspace.CreateSettings(model, "MixedSettings");
+            _settings.leftWheels = _settings.leftWheels.Reverse().ToArray();
+            _settings.rightWheels = _settings.rightWheels.Take(2).ToArray();
+            GameObject prefab = GenerateOrFail();
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Transform modelInstance = prefab.transform.Find(YakimaTankSetupService.ModelName);
+            string modelPath = AssetDatabase.GetAssetPath(model);
+
+            void AssertSide(string side, string wheelsName, string radiiName, Transform[] mapped, string collidersName)
+            {
+                Transform[] shown = Value<Transform[]>(effects, wheelsName);
+                float[] radii = Value<float[]>(effects, radiiName);
+                WheelCollider[] colliders = Value<WheelCollider[]>(Vehicle(prefab), collidersName);
+                Assert.That(shown, Has.Length.EqualTo(mapped.Length), side);
+                Assert.That(radii, Has.Length.EqualTo(mapped.Length), side);
+                for (int index = 0; index < mapped.Length; index++)
+                {
+                    Assert.That(shown[index].IsChildOf(modelInstance), Is.True, $"{side} {index}：生成したモデルの中");
+                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSourceAtPath(shown[index], modelPath), Is.SameAs(mapped[index]), $"{side} {index}：設定と同じ順");
+                    Assert.That(shown[index].GetComponent<WheelCollider>() == null, Is.True, $"{side} {index}：WheelCollider とは別の Transform");
+                    Assert.That(shown[index], Is.Not.SameAs(colliders[index].transform), $"{side} {index}");
+                    Assert.That(radii[index], Is.EqualTo(colliders[index].radius).Within(1e-5f), $"{side} {index}：同じ番号の WheelCollider と同じ半径");
+                }
+            }
+
+            AssertSide("左", nameof(YakimaTankVehicleEffects.leftRoadWheels), nameof(YakimaTankVehicleEffects.leftRoadWheelRadii), _settings.leftWheels, nameof(YakimaTankVehicle.leftWheels));
+            AssertSide("右", nameof(YakimaTankVehicleEffects.rightRoadWheels), nameof(YakimaTankVehicleEffects.rightRoadWheelRadii), _settings.rightWheels, nameof(YakimaTankVehicle.rightWheels));
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.rightRoadWheelRadii)), Is.EqualTo(new[] { TestWorkspace.WheelRadius, 0.5f }).Within(1e-4f),
+                "右は大きさの違う 2 つ（判定にならない）");
+        }
+
+        [Test]
+        public void 回すだけの輪を足しても左右の履帯の中心の間隔の半分は転輪だけから求めた値のままで回すだけの輪にWheelColliderを作らない()
+        {
+            // 回すだけの輪を転輪より内側へ寄せ、左右で数も変える。b に入れてしまうと値が変わる置き方にする（入れると 0.949 になる）。
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel("ExtraWheels", withEffectParts: true), root =>
+            {
+                foreach (Transform wheel in TestWorkspace.Children(root.Find("LeftExtra")))
+                {
+                    wheel.localPosition = new Vector3(-0.3f, wheel.localPosition.y, wheel.localPosition.z);
+                }
+
+                foreach (Transform wheel in TestWorkspace.Children(root.Find("RightExtra")))
+                {
+                    wheel.localPosition = new Vector3(0.9f, wheel.localPosition.y, wheel.localPosition.z);
+                }
+            });
+            _settings = _workspace.CreateSettings(model, "ExtraSettings");
+            float without = Value<float>(Udon<YakimaTankVehicleEffects>(GenerateOrFail()), nameof(YakimaTankVehicleEffects.halfTrackWidth));
+            Assert.That(without, Is.EqualTo(1.15f).Within(1e-4f), "転輪の中心の x は左右 ±1.15");
+
+            _settings.leftExtraWheels = TestWorkspace.Children(model.transform.Find("LeftExtra"));
+            _settings.rightExtraWheels = TestWorkspace.Children(model.transform.Find("RightExtra"));
+            GameObject prefab = GenerateOrFail();
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+
+            Transform[] leftExtra = Value<Transform[]>(effects, nameof(YakimaTankVehicleEffects.leftExtraWheels));
+            Transform[] rightExtra = Value<Transform[]>(effects, nameof(YakimaTankVehicleEffects.rightExtraWheels));
+            Assert.That(leftExtra, Has.Length.EqualTo(2), "回すだけの輪を渡していない（判定にならない）");
+            Assert.That(rightExtra, Has.Length.EqualTo(1), "回すだけの輪を渡していない（判定にならない）");
+            Assert.That(Value<float>(effects, nameof(YakimaTankVehicleEffects.halfTrackWidth)), Is.EqualTo(without).Within(1e-6f));
+            Assert.That(prefab.GetComponentsInChildren<WheelCollider>(true), Has.Length.EqualTo(6), "WheelCollider は転輪の数のまま");
+            Assert.That(Value<WheelCollider[]>(Vehicle(prefab), nameof(YakimaTankVehicle.leftWheels)), Has.Length.EqualTo(3));
+            Assert.That(Value<WheelCollider[]>(Vehicle(prefab), nameof(YakimaTankVehicle.rightWheels)), Has.Length.EqualTo(3));
+            Assert.That(leftExtra.Concat(rightExtra).All(w => w.GetComponentInChildren<WheelCollider>(true) == null), Is.True, "回すだけの輪に WheelCollider がない");
+        }
+
+        [Test]
+        public void 回すだけの輪は設定と同じ順に生成したモデルの中の輪を指し半径は手動の半径を使わずその輪のメッシュから求めメッシュがなければ0にする()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel("ExtraRadius", withEffectParts: true), root =>
+            {
+                TestWorkspace.ResizeWheel(root.Find("LeftExtra").GetChild(1), 0.3f);
+                new GameObject("Marker").transform.SetParent(root.Find("RightExtra"), false);
+            });
+            _settings = _workspace.CreateSettings(model, "ExtraRadiusSettings");
+            _settings.wheelRadius = 0.45f;
+            Transform[] leftMapped = TestWorkspace.Children(model.transform.Find("LeftExtra")).Reverse().ToArray();
+            Transform[] rightMapped = TestWorkspace.Children(model.transform.Find("RightExtra"));
+            Assert.That(rightMapped.Last().name, Is.EqualTo("Marker"), "前提：右の 2 つ目はメッシュのない輪");
+            _settings.leftExtraWheels = leftMapped;
+            _settings.rightExtraWheels = rightMapped;
+            GameObject prefab = GenerateOrFail();
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Transform modelInstance = prefab.transform.Find(YakimaTankSetupService.ModelName);
+            string modelPath = AssetDatabase.GetAssetPath(model);
+
+            Transform[] leftShown = Value<Transform[]>(effects, nameof(YakimaTankVehicleEffects.leftExtraWheels));
+            Assert.That(leftShown.Select(w => w.IsChildOf(modelInstance)), Is.All.True, "生成したモデルの中");
+            Assert.That(leftShown.Select(w => PrefabUtility.GetCorrespondingObjectFromSourceAtPath(w, modelPath)), Is.EqualTo(leftMapped), "設定と同じ順");
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.leftRoadWheelRadii)), Is.All.EqualTo(0.45f).Within(1e-5f), "転輪は手動の半径");
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.leftExtraWheelRadii)), Is.EqualTo(new[] { 0.3f, TestWorkspace.WheelRadius }).Within(1e-4f));
+            Assert.That(Value<float[]>(effects, nameof(YakimaTankVehicleEffects.rightExtraWheelRadii)), Is.EqualTo(new[] { TestWorkspace.WheelRadius, 0f }).Within(1e-4f),
+                "メッシュのない輪は 0（演出の Udon がその輪だけを回さない）");
+        }
+
+        // ---- エンジン音の生成（基本演出 SPEC の FX-ENG-01・FX-OPT-01、TASKS の T6） ----
+
+        [Test]
+        public void エンジンの音源は素材がなくてもEffectsの子に1本だけ車体の中心に置きループして自動で鳴らさず3Dで設定のクリップを持つ()
+        {
+            AudioClip clip = _workspace.CreateAudioClip("Engine");
+            long first = 0;
+            foreach ((string pass, AudioClip expected) in new[] { ("素材なし", (AudioClip)null), ("素材あり", clip), ("素材を外して作り直す", (AudioClip)null) })
+            {
+                _settings.engineLoopClip = expected;
+                GameObject prefab = GenerateOrFail();
+                AudioSource[] sources = prefab.GetComponentsInChildren<AudioSource>(true);
+                Assert.That(sources, Has.Length.EqualTo(1), pass + "：音源は車両に 1 本");
+                AudioSource source = sources[0];
+                UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+                Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.engineSource)), Is.SameAs(source), pass + "：演出の Udon が音源を指す");
+                Assert.That(source.transform.parent, Is.SameAs(effects.transform), pass);
+                Assert.That(source.name, Is.EqualTo(YakimaTankSetupService.EngineSoundName), pass);
+                var body = prefab.transform.Find(YakimaTankSetupService.CollidersName + "/" + YakimaTankSetupService.BodyColliderName).GetComponent<BoxCollider>();
+                Assert.That(Vector3.Distance(source.transform.position, body.transform.TransformPoint(body.center)), Is.LessThan(1e-4f), pass + "：車体のコライダーの中心");
+                Assert.That(source.clip, Is.SameAs(expected), pass);
+                Assert.That(source.loop, Is.True, pass);
+                Assert.That(source.playOnAwake, Is.False, pass);
+                Assert.That(source.spatialBlend, Is.EqualTo(1f), pass);
+                if (first == 0)
+                {
+                    first = LocalId(source);
+                }
+                else
+                {
+                    Assert.That(LocalId(source), Is.EqualTo(first), pass + "：作り直すと音源が替わった");
+                }
+            }
+        }
+
+        [Test]
+        public void 走行の演出のUdonに再適用できる13項目の設定の値が入る()
+        {
+            _settings.animateRoadWheels = true;
+            _settings.leftWheelAxis = new Vector3(0f, 1f, 0f);
+            _settings.rightWheelAxis = new Vector3(0f, 0f, 1f);
+            _settings.invertLeftWheels = true;
+            _settings.invertRightWheels = true;
+            _settings.engineFullLoadSpeed = 5f;
+            _settings.engineIdlePitch = 0.7f;
+            _settings.engineFullPitch = 1.6f;
+            _settings.engineIdleVolume = 0.3f;
+            _settings.engineFullVolume = 0.9f;
+            _settings.engineResponseSeconds = 0.4f;
+            _settings.leftTrackCycleMeters = 1.5f;
+            _settings.rightTrackCycleMeters = 2.5f;
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(GenerateOrFail());
+            var defaults = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            try
+            {
+                Assert.That(YakimaTankRuntimeValues.EffectsNames.Count, Is.EqualTo(13));
+                foreach (string name in YakimaTankRuntimeValues.EffectsNames)
+                {
+                    object expected = YakimaTankRuntimeValues.SettingsField(name).GetValue(_settings);
+                    Assert.That(expected, Is.Not.EqualTo(YakimaTankRuntimeValues.SettingsField(name).GetValue(defaults)), name + " を既定値と違う値にしていない（判定にならない）");
+                    Assert.That(effects.publicVariables.TryGetVariableValue(name, out object value), Is.True, name + " が Udon に入っていない");
+                    Assert.That(value, Is.EqualTo(expected), name);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(defaults);
+            }
+        }
+
+        // ---- 履帯の表示の結線（基本演出 SPEC の FX-TRK-01・FX-OPT-01、TASKS の T7） ----
+
+        private AnimationClip _leftClip;
+        private AnimationClip _rightClip;
+
+        private string TrackControllerPath => YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath);
+
+        private AnimatorController TrackController()
+        {
+            return AssetDatabase.LoadAssetAtPath<AnimatorController>(TrackControllerPath);
+        }
+
+        private static AnimatorState TrackState(AnimatorController controller, int layer)
+        {
+            return controller.layers[layer].stateMachine.states[0].state;
+        }
+
+        /// <summary>UdonSharp はプログラムの既定値と同じ値を裏の Udon に書かないので、書かれていなければ既定値を読む（Udon が実際に使う値）。</summary>
+        private static int TrackLayer(UdonBehaviour effects, string name)
+        {
+            return effects.publicVariables.TryGetVariableValue(name, out int layer) ? layer : YakimaTankTrackDisplay.UnusedLayer;
+        }
+
+        private static int LeftTrackLayer(UdonBehaviour effects) => TrackLayer(effects, nameof(YakimaTankVehicleEffects.leftTrackLayer));
+
+        private static int RightTrackLayer(UdonBehaviour effects) => TrackLayer(effects, nameof(YakimaTankVehicleEffects.rightTrackLayer));
+
+        private static SetupDiagnostic[] TrackWarnings(SetupResult result)
+        {
+            return result.Diagnostics
+                .Where(d => d.Severity == SetupSeverity.Warning &&
+                            (d.Field == nameof(YakimaTankSetupSettings.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettings.rightTrackClip)))
+                .ToArray();
+        }
+
+        /// <summary>
+        /// 左右の履帯にシェイプキーのあるモデルの設定と、左の履帯の LeftTrack・右の履帯の RightTrack を動かすクリップ（クリップは設定に入れない）。
+        /// sharedTrack なら、右のクリップも左の履帯の Renderer（同じ Renderer の別のシェイプキー）を動かす。
+        /// </summary>
+        private void UseTrackModel(bool sharedTrack = false, Action<Transform> editModel = null)
+        {
+            GameObject model = _workspace.CreateTrackModel(sharedTrack: sharedTrack);
+            if (editModel != null)
+            {
+                model = TestWorkspace.EditModel(model, editModel);
+            }
+
+            _model = model;
+            _settings = _workspace.CreateSettings(model, "TrackSettings");
+            _leftClip = _workspace.CreateTrackClip("LeftClip", 1f, TestWorkspace.TrackShape(TestWorkspace.GeneratedLeftTrackPath, TestWorkspace.LeftTrackShape));
+            _rightClip = _workspace.CreateTrackClip("RightClip", 2f,
+                TestWorkspace.TrackShape(sharedTrack ? TestWorkspace.GeneratedLeftTrackPath : TestWorkspace.GeneratedRightTrackPath, TestWorkspace.RightTrackShape));
+        }
+
+        private static void AssertTrackLayers(AnimatorController controller)
+        {
+            Assert.That(controller.layers.Select(layer => layer.name), Is.EqualTo(new[] { "Left", "Right" }), "左右 2 レイヤー");
+            Assert.That(controller.parameters, Is.Empty);
+            foreach (AnimatorControllerLayer layer in controller.layers)
+            {
+                Assert.That(layer.stateMachine.name, Is.EqualTo(layer.name), layer.name + "：状態機械の名前もレイヤーと同じ（完全な状態名が「レイヤーの名前.Track」になる）");
+                Assert.That(layer.defaultWeight, Is.EqualTo(1f), layer.name + "：レイヤーウェイト 1");
+                Assert.That(layer.blendingMode, Is.EqualTo(AnimatorLayerBlendingMode.Override), layer.name);
+                Assert.That(layer.stateMachine.states, Has.Length.EqualTo(1), layer.name + "：状態は 1 つ");
+                AnimatorState state = layer.stateMachine.states[0].state;
+                Assert.That(state.name, Is.EqualTo("Track"), layer.name);
+                Assert.That(layer.stateMachine.defaultState, Is.SameAs(state), layer.name);
+                Assert.That(state.speed, Is.EqualTo(0f), layer.name + "：状態速度 0");
+                Assert.That(state.writeDefaultValues, Is.False, layer.name + "：Write Defaults オフ");
+                Assert.That(state.transitions, Is.Empty, layer.name + "：遷移なし");
+                Assert.That(layer.stateMachine.anyStateTransitions, Is.Empty, layer.name);
+                Assert.That(layer.stateMachine.entryTransitions, Is.Empty, layer.name);
+            }
+        }
+
+        [Test]
+        public void 履帯のクリップがなくてもルートに無効の表示用Animatorと出力Prefabごとの左右2レイヤーのControllerを置き演出のUdonは左右とも使わない()
+        {
+            GameObject prefab = GenerateOrFail();
+
+            Animator display = prefab.GetComponent<Animator>();
+            Assert.That(display, Is.Not.Null, "ルートの表示用 Animator");
+            Assert.That(prefab.GetComponentsInChildren<Animator>(true), Is.EqualTo(new[] { display }), "Animator はルートの 1 個だけ（テスト用のモデルは Animator を持たない）");
+            Assert.That(display.enabled, Is.False, "使える側がなければ無効");
+            Assert.That(display.applyRootMotion, Is.False, "Root Motion オフ");
+            Assert.That(TrackControllerPath, Is.EqualTo(_workspace.Folder + "/Generated/Vehicle_YakimaTankTracks.controller"), "出力 Prefab と同じフォルダの、出力 Prefab の名前のついた Controller");
+            AnimatorController controller = TrackController();
+            Assert.That(display.runtimeAnimatorController, Is.SameAs(controller));
+            AssertTrackLayers(controller);
+            Assert.That(TrackState(controller, 0).motion, Is.Null, "左の状態はクリップを持たない");
+            Assert.That(TrackState(controller, 1).motion, Is.Null, "右の状態はクリップを持たない");
+
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.trackAnimator)), Is.SameAs(display));
+            Assert.That(LeftTrackLayer(effects), Is.EqualTo(-1), "左は使わない");
+            Assert.That(RightTrackLayer(effects), Is.EqualTo(-1), "右は使わない");
+        }
+
+        [Test]
+        public void 左右のクリップを専用のControllerの左右の状態に結線し演出のUdonに生成したAnimatorと左右のレイヤーと状態のハッシュを渡す()
+        {
+            UseTrackModel();
+            _settings.leftTrackClip = _leftClip;
+            _settings.rightTrackClip = _rightClip;
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            Assert.That(TrackWarnings(result), Is.Empty);
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            Animator display = prefab.GetComponent<Animator>();
+            Assert.That(display.enabled, Is.True, "使える側があれば有効");
+            Assert.That(display.applyRootMotion, Is.False);
+            AnimatorController controller = TrackController();
+            Assert.That(display.runtimeAnimatorController, Is.SameAs(controller));
+            AssertTrackLayers(controller);
+            Assert.That(TrackState(controller, 0).motion, Is.SameAs(_leftClip), "左の状態に左のクリップ");
+            Assert.That(TrackState(controller, 1).motion, Is.SameAs(_rightClip), "右の状態に右のクリップ");
+
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Assert.That(Reference(effects, nameof(YakimaTankVehicleEffects.trackAnimator)), Is.SameAs(display));
+            Assert.That(Value<int>(effects, nameof(YakimaTankVehicleEffects.leftTrackLayer)), Is.EqualTo(0));
+            Assert.That(Value<int>(effects, nameof(YakimaTankVehicleEffects.leftTrackState)), Is.EqualTo(Animator.StringToHash("Left.Track")));
+            Assert.That(Value<int>(effects, nameof(YakimaTankVehicleEffects.rightTrackLayer)), Is.EqualTo(1));
+            Assert.That(Value<int>(effects, nameof(YakimaTankVehicleEffects.rightTrackState)), Is.EqualTo(Animator.StringToHash("Right.Track")));
+        }
+
+        [Test]
+        public void 設定の対象が空ならクリップのバインドが生成した車両の中の1つのRendererに解ければ使い対象があればそのRendererと同じときだけ使う()
+        {
+            UseTrackModel();
+            _settings.leftTrackClip = _leftClip;
+            _settings.rightTrackClip = _rightClip;
+            var leftTarget = _model.transform.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>();
+            var rightTarget = _model.transform.Find(TestWorkspace.RightTrackPath).GetComponent<SkinnedMeshRenderer>();
+            foreach ((string pass, SkinnedMeshRenderer left, SkinnedMeshRenderer right, bool leftUsed) in new[]
+                     {
+                         ("対象が空", (SkinnedMeshRenderer)null, (SkinnedMeshRenderer)null, true),
+                         ("対象がクリップの先と同じ", leftTarget, rightTarget, true),
+                         ("左の対象がクリップの先と違う", rightTarget, rightTarget, false)
+                     })
+            {
+                _settings.leftTrackTarget = left;
+                _settings.rightTrackTarget = right;
+                SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+                Assert.That(result.Succeeded, Is.True, pass + "：生成は止めない。" + result.Error);
+                UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath));
+                Assert.That(LeftTrackLayer(effects), Is.EqualTo(leftUsed ? 0 : -1), pass + "：左");
+                Assert.That(TrackState(TrackController(), 0).motion, Is.SameAs(leftUsed ? _leftClip : null), pass + "：使わない側の状態はクリップを持たない");
+                Assert.That(RightTrackLayer(effects), Is.EqualTo(1), pass + "：右");
+                Assert.That(TrackWarnings(result).Select(d => d.Field), Is.EqualTo(leftUsed ? new string[0] : new[] { nameof(YakimaTankSetupSettings.leftTrackClip) }), pass);
+            }
+        }
+
+        [TestCase("見つからないパス")]
+        [TestCase("同じ名前の兄弟があるパス")]
+        [TestCase("元のモデルの外")]
+        [TestCase("メッシュにないシェイプキー")]
+        [TestCase("シェイプキー以外の値")]
+        [TestCase("2つのRenderer")]
+        [TestCase("アニメーションのイベント")]
+        [TestCase("参照を入れ替えるカーブ")]
+        public void 左のクリップが生成した車両の中の1つのRendererのシェイプキーだけに解けなければ左だけ使わずWarningで知らせ右は使う(string kind)
+        {
+            UseTrackModel(editModel: kind != "同じ名前の兄弟があるパス" ? null : root =>
+            {
+                GameObject twin = Object.Instantiate(root.Find(TestWorkspace.LeftTrackPath).gameObject, root);
+                twin.name = TestWorkspace.LeftTrackPath;
+            });
+            EditorCurveBinding leftShape = TestWorkspace.TrackShape(TestWorkspace.GeneratedLeftTrackPath, TestWorkspace.LeftTrackShape);
+            EditorCurveBinding rightShape = TestWorkspace.TrackShape(TestWorkspace.GeneratedRightTrackPath, TestWorkspace.RightTrackShape);
+            AnimationClip bad;
+            switch (kind)
+            {
+                case "見つからないパス":
+                    bad = _workspace.CreateTrackClip("Bad", 1f, TestWorkspace.TrackShape("Model/NoSuchTrack", TestWorkspace.LeftTrackShape));
+                    break;
+                case "元のモデルの外":
+                    bad = _workspace.CreateTrackClip("Bad", 1f, TestWorkspace.TrackShape(YakimaTankSetupService.EffectsName, TestWorkspace.LeftTrackShape));
+                    break;
+                case "メッシュにないシェイプキー":
+                    bad = _workspace.CreateTrackClip("Bad", 1f, TestWorkspace.TrackShape(TestWorkspace.GeneratedLeftTrackPath, "NoSuchShape"));
+                    break;
+                case "シェイプキー以外の値":
+                    bad = _workspace.CreateTrackClip("Bad", 1f, leftShape, EditorCurveBinding.FloatCurve(TestWorkspace.GeneratedLeftTrackPath, typeof(Transform), "m_LocalPosition.x"));
+                    break;
+                case "2つのRenderer":
+                    bad = _workspace.CreateTrackClip("Bad", 1f, leftShape, rightShape);
+                    break;
+                case "アニメーションのイベント":
+                    bad = _workspace.CreateTrackClip("Bad", 1f, leftShape);
+                    AnimationUtility.SetAnimationEvents(bad, new[] { new AnimationEvent { time = 0.5f, functionName = "Noop" } });
+                    break;
+                case "参照を入れ替えるカーブ":
+                    bad = _workspace.CreateTrackClip("Bad", 1f, leftShape);
+                    AnimationUtility.SetObjectReferenceCurve(bad,
+                        EditorCurveBinding.PPtrCurve(TestWorkspace.GeneratedLeftTrackPath, typeof(SkinnedMeshRenderer), "m_Materials.Array.data[0]"),
+                        new[] { new ObjectReferenceKeyframe { time = 0f, value = AssetDatabase.GetBuiltinExtraResource<Material>("Default-Material.mat") } });
+                    break;
+                default:
+                    bad = _leftClip;
+                    break;
+            }
+
+            _settings.leftTrackClip = bad;
+            _settings.rightTrackClip = _workspace.CreateTrackClip("Right", 2f, rightShape);
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.True, "生成は止めない。" + result.Error);
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Assert.That(LeftTrackLayer(effects), Is.EqualTo(-1), "左は使わない");
+            Assert.That(TrackState(TrackController(), 0).motion, Is.Null, "左の状態はクリップを持たない（誤って動かさない）");
+            Assert.That(RightTrackLayer(effects), Is.EqualTo(1), "右は使う");
+            Assert.That(TrackState(TrackController(), 1).motion, Is.SameAs(_settings.rightTrackClip));
+            Assert.That(prefab.GetComponent<Animator>().enabled, Is.True, "右を使うので有効");
+            SetupDiagnostic[] warnings = TrackWarnings(result);
+            Assert.That(warnings.Select(d => d.Field), Is.EqualTo(new[] { nameof(YakimaTankSetupSettings.leftTrackClip) }), "左のクリップの Warning が 1 つ");
+            Assert.That(warnings[0].Message, Does.StartWith("左の履帯のクリップを使えないので"));
+        }
+
+        [Test]
+        public void 片側のクリップだけならその側だけを結線しほかの側の状態はクリップを持たず使わない([Values(true, false)] bool leftOnly)
+        {
+            UseTrackModel();
+            _settings.leftTrackClip = leftOnly ? _leftClip : null;
+            _settings.rightTrackClip = leftOnly ? null : _rightClip;
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            Assert.That(TrackWarnings(result), Is.Empty, "空のクリップは Warning にしない");
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            AnimatorController controller = TrackController();
+            AssertTrackLayers(controller);
+            Assert.That(LeftTrackLayer(effects), Is.EqualTo(leftOnly ? 0 : -1), "左");
+            Assert.That(RightTrackLayer(effects), Is.EqualTo(leftOnly ? -1 : 1), "右");
+            Assert.That(TrackState(controller, 0).motion, Is.SameAs(leftOnly ? _leftClip : null), "左の状態");
+            Assert.That(TrackState(controller, 1).motion, Is.SameAs(leftOnly ? null : _rightClip), "右の状態");
+            Assert.That(prefab.GetComponent<Animator>().enabled, Is.True);
+        }
+
+        [Test]
+        public void 左右のクリップが同じRendererの別のシェイプキーを動かすなら両側とも使う()
+        {
+            UseTrackModel(sharedTrack: true);
+            var shared = _model.transform.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>();
+            _settings.leftTrackClip = _leftClip;
+            _settings.rightTrackClip = _rightClip;
+            _settings.leftTrackTarget = shared;
+            _settings.rightTrackTarget = shared;
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            Assert.That(TrackWarnings(result), Is.Empty);
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath));
+            Assert.That(LeftTrackLayer(effects), Is.EqualTo(0));
+            Assert.That(RightTrackLayer(effects), Is.EqualTo(1));
+            Assert.That(TrackState(TrackController(), 0).motion, Is.SameAs(_leftClip));
+            Assert.That(TrackState(TrackController(), 1).motion, Is.SameAs(_rightClip));
+        }
+
+        [Test]
+        public void 左右のクリップが同じRendererの同じシェイプキーを動かすなら両側とも使わずWarningで知らせる()
+        {
+            UseTrackModel();
+            _settings.leftTrackClip = _leftClip;
+            _settings.rightTrackClip = _workspace.CreateTrackClip("SameAsLeft", 2f, TestWorkspace.TrackShape(TestWorkspace.GeneratedLeftTrackPath, TestWorkspace.LeftTrackShape));
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Assert.That(LeftTrackLayer(effects), Is.EqualTo(-1), "左");
+            Assert.That(RightTrackLayer(effects), Is.EqualTo(-1), "右");
+            Assert.That(TrackState(TrackController(), 0).motion, Is.Null);
+            Assert.That(TrackState(TrackController(), 1).motion, Is.Null);
+            Assert.That(prefab.GetComponent<Animator>().enabled, Is.False);
+            Assert.That(TrackWarnings(result).Select(d => d.Field),
+                Is.EquivalentTo(new[] { nameof(YakimaTankSetupSettings.leftTrackClip), nameof(YakimaTankSetupSettings.rightTrackClip) }));
+        }
+
+        [Test]
+        public void 生成し直してもControllerのGUIDと左右の状態を保ちクリップを外せば状態からも外してAnimatorを無効にする()
+        {
+            UseTrackModel();
+            string guid = null;
+            long leftState = 0;
+            long rightState = 0;
+            foreach ((string pass, bool withClips) in new[] { ("クリップあり", true), ("クリップを外す", false), ("クリップを戻す", true) })
+            {
+                _settings.leftTrackClip = withClips ? _leftClip : null;
+                _settings.rightTrackClip = withClips ? _rightClip : null;
+                GameObject prefab = GenerateOrFail();
+                AnimatorController controller = TrackController();
+                if (guid == null)
+                {
+                    guid = AssetDatabase.AssetPathToGUID(TrackControllerPath);
+                    leftState = LocalId(TrackState(controller, 0));
+                    rightState = LocalId(TrackState(controller, 1));
+                }
+
+                Assert.That(AssetDatabase.AssetPathToGUID(TrackControllerPath), Is.EqualTo(guid), pass + "：Controller の GUID");
+                Assert.That(LocalId(TrackState(controller, 0)), Is.EqualTo(leftState), pass + "：左の状態のオブジェクト");
+                Assert.That(LocalId(TrackState(controller, 1)), Is.EqualTo(rightState), pass + "：右の状態のオブジェクト");
+                Assert.That(prefab.GetComponent<Animator>().runtimeAnimatorController, Is.SameAs(controller), pass);
+                Assert.That(prefab.GetComponent<Animator>().enabled, Is.EqualTo(withClips), pass);
+                Assert.That(TrackState(controller, 0).motion, Is.SameAs(withClips ? _leftClip : null), pass + "：左");
+                Assert.That(TrackState(controller, 1).motion, Is.SameAs(withClips ? _rightClip : null), pass + "：右");
+                UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+                Assert.That(LeftTrackLayer(effects), Is.EqualTo(withClips ? 0 : -1), pass);
+                Assert.That(RightTrackLayer(effects), Is.EqualTo(withClips ? 1 : -1), pass);
+            }
+        }
+
+        [Test]
+        public void 元のモデルのAnimatorとControllerは変えず表示用のAnimatorは生成した車両のルートに別に置く()
+        {
+            AnimationClip originalClip = _workspace.CreateTrackClip("OriginalClip", 1f, TestWorkspace.TrackShape(TestWorkspace.LeftTrackPath, TestWorkspace.LeftTrackShape));
+            AnimatorController original = AnimatorController.CreateAnimatorControllerAtPathWithClip(_workspace.Folder + "/Original.controller", originalClip);
+            UseTrackModel(editModel: root => root.gameObject.AddComponent<Animator>().runtimeAnimatorController = original);
+            _settings.leftTrackClip = _leftClip;
+            _settings.rightTrackClip = _rightClip;
+            string modelBefore = TestWorkspace.Hash(AssetDatabase.GetAssetPath(_model));
+            string originalBefore = TestWorkspace.Hash(AssetDatabase.GetAssetPath(original));
+
+            GenerateOrFail();
+            GameObject prefab = GenerateOrFail();
+
+            Assert.That(TestWorkspace.Hash(AssetDatabase.GetAssetPath(_model)), Is.EqualTo(modelBefore), "元のモデル");
+            Assert.That(TestWorkspace.Hash(AssetDatabase.GetAssetPath(original)), Is.EqualTo(originalBefore), "元のモデルの Controller");
+            Animator own = prefab.transform.Find(YakimaTankSetupService.ModelName).GetComponent<Animator>();
+            Assert.That(own.runtimeAnimatorController, Is.SameAs(original), "生成した車両の中の元のモデルの Animator は元の Controller のまま");
+            Animator display = prefab.GetComponent<Animator>();
+            Assert.That(display, Is.Not.SameAs(own));
+            Assert.That(display.runtimeAnimatorController, Is.SameAs(TrackController()));
+            Assert.That(display.runtimeAnimatorController, Is.Not.SameAs(original));
+        }
+
+        [TestCase(false, TestName = "表示用のControllerの置き場所にこの出力Prefabが使っていないアセットがあれば生成せずそのファイルも変えない")]
+        [TestCase(true, TestName = "表示用のControllerの置き場所に元のモデルのControllerがあれば生成せずそのファイルも変えない")]
+        public void 表示用のControllerの置き場所にほかのアセットがあれば生成しない(bool modelController)
+        {
+            AssetDatabase.CreateFolder(_workspace.Folder, "Generated");
+            AnimatorController other = AnimatorController.CreateAnimatorControllerAtPath(TrackControllerPath);
+            if (modelController)
+            {
+                UseTrackModel(editModel: root => root.gameObject.AddComponent<Animator>().runtimeAnimatorController = other);
+            }
+
+            string before = TestWorkspace.Hash(TrackControllerPath);
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            SetupDiagnostic error = result.Diagnostics.Single(d => d.Severity == SetupSeverity.Error);
+            Assert.That(error.Field, Is.EqualTo(nameof(YakimaTankSetupSettings.outputPrefabPath)));
+            Assert.That(error.Message, modelController ? Does.Contain("元のモデルの Controller") : Does.Contain("この出力 Prefab が使っていない"));
+            Assert.That(TestWorkspace.Hash(TrackControllerPath), Is.EqualTo(before), "置き場所のファイルを変えない");
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null, "Prefab も作らない");
+        }
+
+        [Test]
+        public void 表示用のControllerを保存した後に失敗したらControllerとPrefabを前の中身に戻し前のPrefabは前のControllerと前のクリップを指したまま()
+        {
+            UseTrackModel();
+            _settings.leftTrackClip = _leftClip;
+            GenerateOrFail();
+            string prefabBefore = TestWorkspace.Hash(_settings.outputPrefabPath);
+            string controllerBefore = TestWorkspace.Hash(TrackControllerPath);
+            string guid = AssetDatabase.AssetPathToGUID(TrackControllerPath);
+            AnimationClip next = _workspace.CreateTrackClip("NextLeft", 1f, TestWorkspace.TrackShape(TestWorkspace.GeneratedLeftTrackPath, TestWorkspace.LeftTrackShape));
+            _settings.leftTrackClip = next;
+            _settings.rightTrackClip = _rightClip;
+            bool written = false;
+            YakimaTankSetupService.AfterTrackControllerSaveForTests = path =>
+            {
+                written = TestWorkspace.Hash(path) != controllerBefore;
+                throw new InvalidOperationException("テストの失敗");
+            };
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(written, Is.True, "新しい中身を保存した後に失敗させていない（判定にならない）");
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.RestoredPrevious, Is.True);
+            Assert.That(TestWorkspace.Hash(TrackControllerPath), Is.EqualTo(controllerBefore), "Controller は前の中身");
+            Assert.That(AssetDatabase.AssetPathToGUID(TrackControllerPath), Is.EqualTo(guid), "Controller の GUID は同じ");
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(prefabBefore), "Prefab は前の中身");
+            AnimatorController controller = TrackController();
+            Assert.That(TrackState(controller, 0).motion, Is.SameAs(_leftClip), "前のクリップ");
+            Assert.That(TrackState(controller, 1).motion, Is.Null);
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            Assert.That(prefab.GetComponent<Animator>().runtimeAnimatorController, Is.SameAs(controller), "前の Prefab は前の Controller を指す");
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            Assert.That(LeftTrackLayer(effects), Is.EqualTo(0));
+            Assert.That(RightTrackLayer(effects), Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void 初めての生成で表示用のControllerを保存した後に失敗したら作ったControllerを消しPrefabも作らない()
+        {
+            UseTrackModel();
+            _settings.leftTrackClip = _leftClip;
+            bool written = false;
+            YakimaTankSetupService.AfterTrackControllerSaveForTests = path =>
+            {
+                written = AssetDatabase.LoadAssetAtPath<AnimatorController>(path) != null;
+                throw new InvalidOperationException("テストの失敗");
+            };
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(written, Is.True, "Controller を作った後に失敗させていない（判定にならない）");
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(AssetDatabase.LoadMainAssetAtPath(TrackControllerPath), Is.Null, "作った Controller を消す");
+            Assert.That(File.Exists(Path.GetFullPath(TrackControllerPath)), Is.False);
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null);
+        }
+
+        [Test]
+        public void Prefabを保存した後の検査で失敗したら表示用のControllerも前の中身に戻す()
+        {
+            UseTrackModel();
+            _settings.leftTrackClip = _leftClip;
+            GenerateOrFail();
+            string controllerBefore = TestWorkspace.Hash(TrackControllerPath);
+            string prefabBefore = TestWorkspace.Hash(_settings.outputPrefabPath);
+            _settings.leftTrackClip = null;
+            _settings.rightTrackClip = _rightClip;
+            YakimaTankSetupService.AfterSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.RestoredPrevious, Is.True);
+            Assert.That(TestWorkspace.Hash(TrackControllerPath), Is.EqualTo(controllerBefore), "Controller は前の中身");
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(prefabBefore), "Prefab は前の中身");
+            Assert.That(TrackState(TrackController(), 0).motion, Is.SameAs(_leftClip));
+            Assert.That(TrackState(TrackController(), 1).motion, Is.Null);
         }
     }
 }

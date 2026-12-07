@@ -41,6 +41,19 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 走行の演出の再適用できる値はSPECの13項目で演出のUdonが受ける()
+        {
+            Assert.That(YakimaTankRuntimeValues.EffectsNames, Is.EquivalentTo(new[]
+            {
+                "animateRoadWheels", "leftWheelAxis", "rightWheelAxis", "invertLeftWheels", "invertRightWheels",
+                "engineFullLoadSpeed", "engineIdlePitch", "engineFullPitch", "engineIdleVolume", "engineFullVolume", "engineResponseSeconds",
+                "leftTrackCycleMeters", "rightTrackCycleMeters"
+            }));
+            Assert.That(YakimaTankRuntimeValues.NamesFor(typeof(YakimaTankVehicleEffects)), Is.EquivalentTo(YakimaTankRuntimeValues.EffectsNames));
+            Assert.That(YakimaTankRuntimeValues.Receivers, Does.Contain(typeof(YakimaTankVehicleEffects)), "Play 中の再適用が演出の Udon にも書く");
+        }
+
+        [Test]
         public void VRの調整値の初期値は仕様の仮の値()
         {
             YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);

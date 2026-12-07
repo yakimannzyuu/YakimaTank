@@ -111,6 +111,30 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 演出の素材が空の設定を読み直して生成した車両も配置でき置いた車両の走行の演出は置いた車両の中を指す()
+        {
+            _settings = TestWorkspace.Reload(_settings);
+            Assert.That(new Object[]
+            {
+                _settings.engineLoopClip, _settings.fireClip, _settings.muzzleFlashPrefab, _settings.impactEffectPrefab, _settings.destroyedEffectPrefab,
+                _settings.destroyedBurstPrefab, _settings.leftTrackTarget, _settings.rightTrackTarget, _settings.leftTrackClip, _settings.rightTrackClip
+            }.All(asset => asset == null), Is.True, "前提：演出の素材が空");
+            Assert.That(_settings.leftExtraWheels.Concat(_settings.rightExtraWheels), Is.Empty, "前提：回すだけの輪がない");
+            SetupResult generated = YakimaTankSetupService.Generate(_settings);
+            Assert.That(generated.Succeeded, Is.True, generated.Error);
+
+            PlacementResult result = YakimaTankScenePlacement.Place(_settings, _scene);
+
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            Transform vehicle = Root(YakimaTankScenePlacement.RootName).transform.Find(YakimaTankScenePlacement.ContainerName(_settings.placementId)).GetChild(0);
+            UdonBehaviour effects = vehicle.GetComponentsInChildren<UdonBehaviour>(true)
+                .Single(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == typeof(YakimaTankVehicleEffects));
+            Assert.That(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.root), out Transform root) && root == vehicle, Is.True, "ルート");
+            Assert.That(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.leftRoadWheels), out Transform[] wheels) &&
+                        wheels.Length == _settings.leftWheels.Length && wheels.All(w => w != null && w.IsChildOf(vehicle)), Is.True, "左の転輪");
+        }
+
+        [Test]
         public void 初回の高さは伸びきった転輪の下端を床のすぐ上にする()
         {
             YakimaTankScenePlacement.Place(_settings, _scene);

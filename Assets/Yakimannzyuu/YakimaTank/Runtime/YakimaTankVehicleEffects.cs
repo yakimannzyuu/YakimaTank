@@ -1,0 +1,638 @@
+using UdonSharp;
+using UnityEngine;
+using VRC.SDKBase;
+
+namespace Yakimannzyuu.YakimaTank
+{
+    /// <summary>
+    /// 走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01・FX-ENG-01・FX-LIF-01）。車両ごとに 1 つ置き、同期しない。
+    /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進めて表示用 Animator のその側の状態に入れ、エンジン音の負荷を決める。
+    /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
+    /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
+    /// </summary>
+    [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
+    public class YakimaTankVehicleEffects : UdonSharpBehaviour
+    {
+        /// <summary>速さの大きさがこれより小さい側は止まっているとみなす（m/s）。</summary>
+        public const float StopSpeed = 0.01f;
+
+        /// <summary>運転手が降りて下げた音量がこれより小さくなったら、エンジン音を止める。</summary>
+        public const float EngineStopVolume = 0.01f;
+
+        /// <summary>エンジン音の高さの上限（SPEC の入力値の範囲）。</summary>
+        public const float MaxEnginePitch = 3f;
+
+        /// <summary>
+        /// 輪と履帯を 1 フレームで進める時間の上限（秒）。SPEC に値がないので、既定として 0.1 秒（10 FPS 相当）にした。
+        /// 通常のフレームは止めず、読み込みや一時停止の後の長いフレームだけを止める。
+        /// </summary>
+        public const float MaxFrameSeconds = 0.1f;
+
+        private const float FullTurn = 2f * Mathf.PI;
+
+        /// <summary>軸の長さがこれより短ければ、向きが決まらないとみなす。</summary>
+        private const float MinAxisLength = 1e-6f;
+
+        [Header("輪（Play 中に再適用できる）")]
+        [Tooltip("転輪と回すだけの輪を、その側の進んだ距離で回す")]
+        public bool animateRoadWheels;
+
+        [Tooltip("左の輪を回すローカルの軸")]
+        public Vector3 leftWheelAxis = Vector3.right;
+
+        [Tooltip("右の輪を回すローカルの軸")]
+        public Vector3 rightWheelAxis = Vector3.right;
+
+        [Tooltip("左の輪だけ回す向きを逆にする")]
+        public bool invertLeftWheels;
+
+        [Tooltip("右の輪だけ回す向きを逆にする")]
+        public bool invertRightWheels;
+
+        [Header("履帯（Play 中に再適用できる）")]
+        [Tooltip("左の履帯のクリップが 1 周する距離（m）")]
+        public float leftTrackCycleMeters = 1f;
+
+        [Tooltip("右の履帯のクリップが 1 周する距離（m）")]
+        public float rightTrackCycleMeters = 1f;
+
+        /// <summary>エンジン音の数値（基本演出 SPEC の FX-ENG-01）。設定と同じ名前で受け、Play 中に再適用できる（FX-TUN-01）。</summary>
+        [Header("エンジン音（Play 中に再適用できる）")]
+        [Tooltip("負荷が最大になる左右の速さの平均（m/s）")]
+        public float engineFullLoadSpeed = 4f;
+
+        public float engineIdlePitch = 0.8f;
+        public float engineFullPitch = 1.4f;
+        public float engineIdleVolume = 0.2f;
+        public float engineFullVolume = 0.8f;
+
+        [Tooltip("負荷の変わり方の時定数（秒）。0 ならすぐに変わる")]
+        public float engineResponseSeconds = 0.15f;
+
+        /// <summary>車両のルート。速度をこの前（+Z）と上（+Y）の向きに写す。</summary>
+        [Header("生成で決まる値")]
+        public Transform root;
+
+        public YakimaTankVehicleSync vehicleSync;
+
+        /// <summary>生存の状態。破壊と復活の読み取り元（基本演出 SPEC の FX-LIF-01）。</summary>
+        public YakimaTankLife life;
+
+        /// <summary>エンジン音の音源（車体の位置。ループ・自動で鳴らさない・3D）。クリップがなければ鳴らさない。</summary>
+        public AudioSource engineSource;
+
+        /// <summary>
+        /// 左右の履帯の中心の間隔の半分（m）。生成が転輪の中心から <see cref="HalfTrackWidth"/> で求める。回すだけの輪は入れない。
+        /// 表示の Transform の位置からは求めない。転輪の Transform の原点がメッシュの中心とは限らないため。
+        /// </summary>
+        public float halfTrackWidth;
+
+        /// <summary>表示用の転輪（生成 Prefab の中。WheelCollider とは別）と、その半径（m）。同じ順に並べる。</summary>
+        public Transform[] leftRoadWheels = new Transform[0];
+        public float[] leftRoadWheelRadii = new float[0];
+        public Transform[] rightRoadWheels = new Transform[0];
+        public float[] rightRoadWheelRadii = new float[0];
+
+        /// <summary>回すだけの輪（起動輪・誘導輪・上部転輪）と、その半径（m）。同じ側の距離・軸・反転で回す。</summary>
+        public Transform[] leftExtraWheels = new Transform[0];
+        public float[] leftExtraWheelRadii = new float[0];
+        public Transform[] rightExtraWheels = new Transform[0];
+        public float[] rightExtraWheelRadii = new float[0];
+
+        /// <summary>
+        /// 履帯の表示用 Animator（生成車両のルート。基本演出 SPEC「履帯クリップのスクラブ方式」）。左右のレイヤーの状態に、その側の位相を入れる。
+        /// </summary>
+        public Animator trackAnimator;
+
+        /// <summary>左の履帯の状態があるレイヤーの番号。クリップを使えない側は -1 で、位相を入れない。</summary>
+        public int leftTrackLayer = -1;
+
+        /// <summary>左の履帯の状態の、完全な名前（状態機械の名前と状態の名前）のハッシュ。生成が、作った Controller から求める。</summary>
+        public int leftTrackState;
+
+        public int rightTrackLayer = -1;
+        public int rightTrackState;
+
+        /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
+        [Header("状態（実行中に変わる）")]
+        public float leftSpeed;
+        public float rightSpeed;
+
+        /// <summary>左右の履帯の位相（0 以上 1 未満）。</summary>
+        public float leftTrackPhase;
+        public float rightTrackPhase;
+
+        /// <summary>エンジンの負荷（平滑化した後、0〜1）と、音源に入れた音の高さと大きさ。</summary>
+        public float engineLoad;
+        public float enginePitch;
+        public float engineVolume;
+
+        /// <summary>エンジン音を鳴らしている（運転手が降りて音量を下げている間も含む）。</summary>
+        public bool engineRunning;
+
+        /// <summary>最後に走行表示を初期化した生存の世代と、最後に読んだ破壊の有無。毎フレームの監視と、外からの通知（#15）で共用する。</summary>
+        public int lifeGeneration;
+        public bool lifeDestroyed;
+
+        private bool _prepared;
+        private bool _skipDistance = true;
+        private bool _wheelsTurned;
+        private bool _lifeApplied;
+        private bool _engineFading;
+
+        private Transform[] _leftWheels;
+        private Quaternion[] _leftBases;
+        private float[] _leftRadii;
+        private float[] _leftAngles;
+        private Transform[] _rightWheels;
+        private Quaternion[] _rightBases;
+        private float[] _rightRadii;
+        private float[] _rightAngles;
+
+        private void Start()
+        {
+            _ApplyLife();
+        }
+
+        private void Update()
+        {
+            if (!Utilities.IsValid(vehicleSync))
+            {
+                return;
+            }
+
+            bool driven = Utilities.IsValid(engineSource) && vehicleSync._HasDriver();
+            _Step(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), driven, FrameSeconds(Time.deltaTime));
+        }
+
+        /// <summary>
+        /// 1 フレーム分の走行の演出。生存の状態を反映し、破壊中は輪と履帯の位相を止めて音を止める。
+        /// driven は運転手がいるか。速度と角速度はワールドの向き（m/s・rad/s）。
+        /// </summary>
+        public void _Step(Vector3 velocity, Vector3 angularVelocity, bool driven, float deltaTime)
+        {
+            _ApplyLife();
+            if (lifeDestroyed)
+            {
+                return;
+            }
+
+            _Advance(velocity, angularVelocity, deltaTime);
+            _UpdateEngine(driven, deltaTime);
+        }
+
+        /// <summary>
+        /// 走行表示の初期化。輪を初期の向きに、履帯の位相を 0 に、エンジンの負荷をアイドルに戻し、次のフレームは距離を加えない。
+        /// 新しい生存の世代と、Play 中の再適用の後に呼ぶ。鳴っているエンジン音は止めない（頭出ししない）。
+        /// </summary>
+        public void _ResetDriveDisplay()
+        {
+            _Prepare();
+            _RestoreWheels();
+            leftSpeed = 0f;
+            rightSpeed = 0f;
+            leftTrackPhase = 0f;
+            rightTrackPhase = 0f;
+            engineLoad = 0f;
+            _skipDistance = true;
+        }
+
+        /// <summary>
+        /// 生存の状態を読む。初めてのときと、受けた世代が前と違うときだけ、走行表示を 1 回初期化する（同じ世代では初期化しない）。
+        /// 破壊されていればエンジン音をすぐに止める。破壊から戻った最初のフレームは距離を加えない。
+        /// 毎フレームの監視が呼び、#15 の通知からも呼べる。どちらも同じ「初期化した世代」を見るので、同じ世代を 2 回は初期化しない。
+        /// </summary>
+        public void _ApplyLife()
+        {
+            bool hasLife = Utilities.IsValid(life);
+            int generation = hasLife ? life.respawnGeneration : 0;
+            if (!_lifeApplied || generation != lifeGeneration)
+            {
+                _lifeApplied = true;
+                lifeGeneration = generation;
+                _ResetDriveDisplay();
+            }
+
+            bool destroyed = hasLife && life._IsDestroyed();
+            if (destroyed)
+            {
+                _StopEngine();
+            }
+            else if (lifeDestroyed)
+            {
+                _skipDistance = true;
+            }
+
+            lifeDestroyed = destroyed;
+        }
+
+        /// <summary>
+        /// 1 フレーム分のエンジン音。運転手がいる間は、負荷を平滑化して音の高さと大きさを決める（乗った最初のフレームはアイドル）。
+        /// 運転手がいなくなったら、音の高さを保ったまま音量を時定数で下げ、<see cref="EngineStopVolume"/> 未満で止める。
+        /// 音源・クリップ・数値のどれかが使えなければ止める。
+        /// </summary>
+        public void _UpdateEngine(bool driven, float deltaTime)
+        {
+            if (!Utilities.IsValid(engineSource) || !Utilities.IsValid(engineSource.clip) ||
+                !EngineValuesUsable(engineFullLoadSpeed, engineIdlePitch, engineFullPitch, engineIdleVolume, engineFullVolume, engineResponseSeconds))
+            {
+                _StopEngine();
+                return;
+            }
+
+            bool starting = false;
+            if (driven)
+            {
+                // 降りて音量を下げている途中で乗り直しても、アイドルから頭出しする（SPEC「次に乗ったらアイドルから」）。
+                starting = !engineRunning || _engineFading;
+                engineLoad = starting
+                    ? 0f
+                    : SmoothLoad(engineLoad, EngineLoadTarget(leftSpeed, rightSpeed, engineFullLoadSpeed), deltaTime, engineResponseSeconds);
+                enginePitch = Mathf.Lerp(engineIdlePitch, engineFullPitch, engineLoad);
+                engineVolume = Mathf.Lerp(engineIdleVolume, engineFullVolume, engineLoad);
+                engineRunning = true;
+                _engineFading = false;
+            }
+            else if (engineRunning)
+            {
+                _engineFading = true;
+                engineVolume = FadeVolume(engineVolume, deltaTime, engineResponseSeconds);
+                if (engineVolume < EngineStopVolume)
+                {
+                    _StopEngine();
+                    return;
+                }
+            }
+            else
+            {
+                return;
+            }
+
+            // 鳴らす前に高さと大きさを入れる。前の値のまま一瞬鳴らさないため。
+            engineSource.pitch = enginePitch;
+            engineSource.volume = engineVolume;
+            if (starting)
+            {
+                engineSource.Play();
+            }
+        }
+
+        /// <summary>エンジン音を止め、負荷を捨てる（次に鳴らすときはアイドルから）。</summary>
+        private void _StopEngine()
+        {
+            if (engineRunning && Utilities.IsValid(engineSource))
+            {
+                engineSource.Stop();
+            }
+
+            engineRunning = false;
+            _engineFading = false;
+            engineLoad = 0f;
+            engineVolume = 0f;
+        }
+
+        /// <summary>表示用の速度（m/s）と角速度（rad/s。どちらもワールドの向き）で、1 フレーム分進める。</summary>
+        public void _Advance(Vector3 velocity, Vector3 angularVelocity, float deltaTime)
+        {
+            _Prepare();
+            if (!Utilities.IsValid(root))
+            {
+                return;
+            }
+
+            float forward = ForwardSpeed(velocity, root.forward);
+            float yaw = YawRate(angularVelocity, root.up);
+            leftSpeed = StopIfSlow(LeftTrackSpeed(forward, yaw, halfTrackWidth));
+            rightSpeed = StopIfSlow(RightTrackSpeed(forward, yaw, halfTrackWidth));
+            float elapsed = _skipDistance ? 0f : deltaTime;
+            _skipDistance = false;
+            float leftDistance = leftSpeed * elapsed;
+            float rightDistance = rightSpeed * elapsed;
+
+            // 反転は輪の取り付けの向きにだけ掛け、履帯には掛けない。履帯の正の向きはクリップが決める（SPEC 1.3）。
+            leftTrackPhase = AdvancePhase(leftTrackPhase, leftDistance, leftTrackCycleMeters);
+            rightTrackPhase = AdvancePhase(rightTrackPhase, rightDistance, rightTrackCycleMeters);
+            _ShowTracks();
+
+            if (!animateRoadWheels)
+            {
+                if (_wheelsTurned)
+                {
+                    _RestoreWheels();
+                }
+
+                return;
+            }
+
+            TurnWheels(_leftWheels, _leftBases, _leftRadii, _leftAngles, leftDistance, leftWheelAxis, invertLeftWheels);
+            TurnWheels(_rightWheels, _rightBases, _rightRadii, _rightAngles, rightDistance, rightWheelAxis, invertRightWheels);
+            _wheelsTurned = true;
+        }
+
+        /// <summary>
+        /// 輪を並べ、初期の向きを覚える（最初の 1 回だけ）。初期の向きは生成から渡さず、回す前の向きを読む。
+        /// 生成 Prefab の向きがそのまま初期の向きなので、配線を増やさずに済むため。
+        /// </summary>
+        private void _Prepare()
+        {
+            if (_prepared)
+            {
+                return;
+            }
+
+            _prepared = true;
+            _leftWheels = JoinWheels(leftRoadWheels, leftExtraWheels);
+            _leftRadii = JoinRadii(leftRoadWheels, leftRoadWheelRadii, leftExtraWheels, leftExtraWheelRadii);
+            _leftBases = CaptureRotations(_leftWheels);
+            _leftAngles = new float[_leftWheels.Length];
+            _rightWheels = JoinWheels(rightRoadWheels, rightExtraWheels);
+            _rightRadii = JoinRadii(rightRoadWheels, rightRoadWheelRadii, rightExtraWheels, rightExtraWheelRadii);
+            _rightBases = CaptureRotations(_rightWheels);
+            _rightAngles = new float[_rightWheels.Length];
+        }
+
+        private void _RestoreWheels()
+        {
+            RestoreWheels(_leftWheels, _leftBases, _leftAngles);
+            RestoreWheels(_rightWheels, _rightBases, _rightAngles);
+            _wheelsTurned = false;
+        }
+
+        /// <summary>
+        /// 左右の履帯の位相を、表示用 Animator のその側のレイヤーの状態に入れる。止まっていても毎フレーム入れる（T1 で、入れ続けても位相を保つと確かめた）。
+        /// 位相が変わったときだけ入れる案は採らない。Animator が無効から戻ると既定の状態に戻り、止まっている間は表示が位相とずれたままになるため。
+        /// </summary>
+        private void _ShowTracks()
+        {
+            if (!Utilities.IsValid(trackAnimator))
+            {
+                return;
+            }
+
+            if (ShouldShowTrack(leftTrackLayer, leftTrackPhase))
+            {
+                trackAnimator.Play(leftTrackState, leftTrackLayer, leftTrackPhase);
+            }
+
+            if (ShouldShowTrack(rightTrackLayer, rightTrackPhase))
+            {
+                trackAnimator.Play(rightTrackState, rightTrackLayer, rightTrackPhase);
+            }
+        }
+
+        // ---- 計算（EditMode で確かめる） ----
+
+        /// <summary>前進の速さ v（m/s）。速度を車両のルートの前の向きに写す。</summary>
+        public static float ForwardSpeed(Vector3 velocity, Vector3 forward)
+        {
+            return Vector3.Dot(velocity, forward);
+        }
+
+        /// <summary>旋回の速さ ω（rad/s、右旋回が正）。角速度を車両のルートの上の向きに写す。</summary>
+        public static float YawRate(Vector3 angularVelocity, Vector3 up)
+        {
+            return Vector3.Dot(angularVelocity, up);
+        }
+
+        /// <summary>左の履帯の速さ uL = v + ωb。</summary>
+        public static float LeftTrackSpeed(float forwardSpeed, float yawRate, float halfWidth)
+        {
+            return forwardSpeed + yawRate * halfWidth;
+        }
+
+        /// <summary>右の履帯の速さ uR = v − ωb。</summary>
+        public static float RightTrackSpeed(float forwardSpeed, float yawRate, float halfWidth)
+        {
+            return forwardSpeed - yawRate * halfWidth;
+        }
+
+        /// <summary>大きさが <see cref="StopSpeed"/> より小さい速さと、有限でない速さは 0 にする。</summary>
+        public static float StopIfSlow(float speed)
+        {
+            float size = Mathf.Abs(speed);
+            return size >= StopSpeed && size <= float.MaxValue ? speed : 0f;
+        }
+
+        /// <summary>1 フレームで進める秒数。<see cref="MaxFrameSeconds"/> より長いフレームは上限で止める。</summary>
+        public static float FrameSeconds(float deltaTime)
+        {
+            // 長いフレームをそのまま掛けると、そのフレームの瞬間の速さで長い距離を一度に進め、輪と履帯が飛ぶ。
+            // 止めた分は後のフレームで取り戻さない。表示の速さは瞬間の値で、止めた間に実際に進んだ距離ではないため。
+            return Mathf.Min(deltaTime, MaxFrameSeconds);
+        }
+
+        /// <summary>
+        /// エンジンの目標の負荷。左右の速さの大きさの平均を全負荷の速さで割り、0〜1 に収める。全負荷の速さが正の有限でなければ 0。
+        /// </summary>
+        public static float EngineLoadTarget(float leftSpeed, float rightSpeed, float fullLoadSpeed)
+        {
+            // 速い側だけ（max）にすると、片側だけ動く旋回が強く聞こえる。左右の和（|uL+uR|/2）にすると、超信地旋回がアイドルになる（SPEC）。
+            if (!(fullLoadSpeed > 0f) || !IsFinite(fullLoadSpeed))
+            {
+                return 0f;
+            }
+
+            return Mathf.Clamp01((Mathf.Abs(leftSpeed) + Mathf.Abs(rightSpeed)) * 0.5f / fullLoadSpeed);
+        }
+
+        /// <summary>負荷を、時定数 responseSeconds（秒）で目標へ近づける。係数は 1 − exp(−Δt/τ)。τ が 0 ならすぐに目標にする。</summary>
+        public static float SmoothLoad(float load, float target, float deltaTime, float responseSeconds)
+        {
+            if (!(responseSeconds > 0f))
+            {
+                return target;
+            }
+
+            return load + (target - load) * (1f - Mathf.Exp(-deltaTime / responseSeconds));
+        }
+
+        /// <summary>運転手が降りた後の音量。時定数 responseSeconds（秒）で 0 へ下げる。τ が 0 ならすぐに 0。</summary>
+        public static float FadeVolume(float volume, float deltaTime, float responseSeconds)
+        {
+            if (!(responseSeconds > 0f))
+            {
+                return 0f;
+            }
+
+            return volume * Mathf.Exp(-deltaTime / responseSeconds);
+        }
+
+        /// <summary>
+        /// エンジン音の数値が使えるか（SPEC の入力値の範囲）。全負荷の速さは正の有限、高さは 0 &lt; アイドル ≦ 最大 ≦ 3、
+        /// 大きさは 0 ≦ アイドル ≦ 最大 ≦ 1、時定数は 0 以上の有限。
+        /// </summary>
+        public static bool EngineValuesUsable(float fullLoadSpeed, float idlePitch, float fullPitch, float idleVolume, float fullVolume, float responseSeconds)
+        {
+            return fullLoadSpeed > 0f && IsFinite(fullLoadSpeed)
+                   && idlePitch > 0f && idlePitch <= fullPitch && fullPitch <= MaxEnginePitch
+                   && idleVolume >= 0f && idleVolume <= fullVolume && fullVolume <= 1f
+                   && responseSeconds >= 0f && IsFinite(responseSeconds);
+        }
+
+        /// <summary>
+        /// 左右の履帯の中心の間隔の半分 b。転輪の中心の x（車両のルートの座標）を側ごとに平均し、左右の差の半分にする。
+        /// 片側に転輪がなければ 0。
+        /// </summary>
+        public static float HalfTrackWidth(float[] leftX, float[] rightX)
+        {
+            if (leftX == null || rightX == null || leftX.Length == 0 || rightX.Length == 0)
+            {
+                return 0f;
+            }
+
+            return Mathf.Abs(Average(rightX) - Average(leftX)) * 0.5f;
+        }
+
+        /// <summary>輪の角度（rad）に、進んだ距離 ÷ 半径を足し、0 以上 2π 未満に折り返す。半径か距離が使えなければ角度を変えない。</summary>
+        public static float AdvanceAngle(float angle, float distance, float radius)
+        {
+            if (!(radius > 0f) || !IsFinite(radius) || !IsFinite(distance))
+            {
+                return angle;
+            }
+
+            float next = angle + distance / radius;
+            float wrapped = next - Mathf.Floor(next / FullTurn) * FullTurn;
+            return wrapped >= 0f && wrapped < FullTurn ? wrapped : 0f;
+        }
+
+        /// <summary>履帯の位相 φ' = frac(φ + 距離 ÷ 周期)。周期か距離が使えなければ位相を変えない。</summary>
+        public static float AdvancePhase(float phase, float distance, float cycle)
+        {
+            if (!(cycle > 0f) || !IsFinite(cycle) || !IsFinite(distance))
+            {
+                return phase;
+            }
+
+            float next = phase + distance / cycle;
+            float fraction = next - Mathf.Floor(next);
+
+            // 0 のわずかに手前は、丸めで 1 になる。位相 0 と 1 は同じ姿勢なので 0 にする。
+            return fraction >= 0f && fraction < 1f ? fraction : 0f;
+        }
+
+        /// <summary>その側の履帯に位相を入れるか。クリップを使えない側（レイヤーが負）と、0 以上 1 以下でない位相（NaN を含む）では入れない。</summary>
+        public static bool ShouldShowTrack(int layer, float phase)
+        {
+            return layer >= 0 && phase >= 0f && phase <= 1f;
+        }
+
+        /// <summary>初期の向きに、ローカルの軸まわりの回転を掛ける。反転なら逆に回す。軸が使えなければ初期の向きのまま。</summary>
+        public static Quaternion WheelRotation(Quaternion baseRotation, Vector3 axis, float angle, bool invert)
+        {
+            float length = axis.magnitude;
+            if (!(length > MinAxisLength) || !IsFinite(length))
+            {
+                return baseRotation;
+            }
+
+            float degrees = (invert ? -angle : angle) * Mathf.Rad2Deg;
+            return baseRotation * Quaternion.AngleAxis(degrees, axis / length);
+        }
+
+        /// <summary>その側の輪を、進んだ距離だけ回す。参照のない輪と、半径の使えない輪は飛ばす。</summary>
+        public static void TurnWheels(Transform[] wheels, Quaternion[] bases, float[] radii, float[] angles, float distance, Vector3 axis, bool invert)
+        {
+            if (distance == 0f)
+            {
+                return;
+            }
+
+            for (int index = 0; index < wheels.Length; index++)
+            {
+                Transform wheel = wheels[index];
+                if (!Utilities.IsValid(wheel))
+                {
+                    continue;
+                }
+
+                angles[index] = AdvanceAngle(angles[index], distance, radii[index]);
+                wheel.localRotation = WheelRotation(bases[index], axis, angles[index], invert);
+            }
+        }
+
+        /// <summary>輪を初期の向きに戻し、角度を 0 にする。</summary>
+        public static void RestoreWheels(Transform[] wheels, Quaternion[] bases, float[] angles)
+        {
+            for (int index = 0; index < wheels.Length; index++)
+            {
+                angles[index] = 0f;
+                Transform wheel = wheels[index];
+                if (Utilities.IsValid(wheel))
+                {
+                    wheel.localRotation = bases[index];
+                }
+            }
+        }
+
+        public static bool IsFinite(float value)
+        {
+            return Mathf.Abs(value) <= float.MaxValue;
+        }
+
+        private static float Average(float[] values)
+        {
+            float sum = 0f;
+            for (int index = 0; index < values.Length; index++)
+            {
+                sum += values[index];
+            }
+
+            return sum / values.Length;
+        }
+
+        private static int CountOf(Transform[] wheels)
+        {
+            return wheels == null ? 0 : wheels.Length;
+        }
+
+        private static Transform[] JoinWheels(Transform[] road, Transform[] extra)
+        {
+            int roadCount = CountOf(road);
+            int extraCount = CountOf(extra);
+            Transform[] joined = new Transform[roadCount + extraCount];
+            for (int index = 0; index < roadCount; index++)
+            {
+                joined[index] = road[index];
+            }
+
+            for (int index = 0; index < extraCount; index++)
+            {
+                joined[roadCount + index] = extra[index];
+            }
+
+            return joined;
+        }
+
+        /// <summary>輪と同じ順に半径を並べる。半径の配列が輪より短ければ、足りない輪の半径は 0（回さない）。</summary>
+        private static float[] JoinRadii(Transform[] road, float[] roadRadii, Transform[] extra, float[] extraRadii)
+        {
+            int roadCount = CountOf(road);
+            int extraCount = CountOf(extra);
+            float[] joined = new float[roadCount + extraCount];
+            for (int index = 0; index < roadCount; index++)
+            {
+                joined[index] = roadRadii != null && index < roadRadii.Length ? roadRadii[index] : 0f;
+            }
+
+            for (int index = 0; index < extraCount; index++)
+            {
+                joined[roadCount + index] = extraRadii != null && index < extraRadii.Length ? extraRadii[index] : 0f;
+            }
+
+            return joined;
+        }
+
+        private static Quaternion[] CaptureRotations(Transform[] wheels)
+        {
+            Quaternion[] rotations = new Quaternion[wheels.Length];
+            for (int index = 0; index < wheels.Length; index++)
+            {
+                Transform wheel = wheels[index];
+                rotations[index] = Utilities.IsValid(wheel) ? wheel.localRotation : Quaternion.identity;
+            }
+
+            return rotations;
+        }
+    }
+}

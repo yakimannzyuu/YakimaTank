@@ -11,7 +11,7 @@ flowchart TB
     root --> registry[YakimaTankVehicleRegistry<br/>シーンの車両の一覧]
   end
   subgraph prefab[生成 Prefab]
-    top[ルート<br/>Rigidbody・車両の Udon・同期の Udon・生存の状態の Udon] --> model[Model<br/>元のモデルの入れ子の Prefab]
+    top[ルート<br/>Rigidbody・車両の Udon・同期の Udon・生存の状態の Udon・履帯の表示用 Animator] --> model[Model<br/>元のモデルの入れ子の Prefab]
     model --> turret[砲塔<br/>YakimaTankSeatAnchor・YakimaTankTurretHitbox] --> barrel[砲身<br/>YakimaTankMuzzle]
     top --> seat[Seat<br/>VRCStation・座席の Udon]
     top --> weapon[Weapon<br/>武器の同期の Udon・Shells]
@@ -38,6 +38,7 @@ flowchart TB
 - ルートの車両の Udon・同期の Udon・生存の状態の Udon は、どれも Manual（同じ GameObject で同期の方式を混ぜない）。座席は別の GameObject。
 - 生存の状態の Udon（0.6.0）は、車両・同期の Udon・座席・武器と、HP のバーを参照し、車両・座席・武器・命中用のトリガーから参照される。同期の Udon は武器を参照する（命中の申告を受けた側が、撃った車両の武器のオーナーとダメージを、シーンの車両の一覧から引く）。
 - HP のバー（`HealthBar`）はルートの下で、モデルの上端より 0.6 m 上。背景の箱（`Back`）と、左端を軸に縮める中身（`Fill/Bar`）。コライダーはない。材質は出力先のフォルダに作る単色の材質（`YakimaTankHealthBack.mat`・`YakimaTankHealthFill.mat`）。
+- 履帯の表示用 Animator はルートに 1 つ。出力 Prefab と同じフォルダの `<出力 Prefab の名前>_YakimaTankTracks.controller`（生成が持つ。左右 2 レイヤー `Left`・`Right` に状態 `Track` を 1 つずつ、レイヤーウェイト 1・遷移なし・状態速度 0・Write Defaults オフ）を指す。Root Motion オフ・常に評価。使える側のクリップがなければ無効。走行の演出の Udon（ルートの子の `Effects`）が、この Animator と、左右のレイヤーの番号（使えない側は -1）と状態のハッシュを持つ。元のモデルの Animator と Controller はそのまま。
 - 元のモデルは入れ子の Prefab のまま置き、モデルのルートの回転（FBX の軸の変換など）を保って、向きの補正を上から掛ける。元のモデルのトリガーでないコライダーは、Prefab の中で無効にする（元のアセットは変えない）。
 - 座席はルートの下（0.5.0 から。0.4.0 までは砲塔の子）。砲塔の下の位置の参照（`YakimaTankSeatAnchor`。砲塔の範囲の上面の中央、砲塔が 0 度のとき向きは車体）に、設定のずらしを足した所へ、毎フレーム位置だけ合わせる。向きは車体のまま。
 - 武器（`Weapon`）はルートの子で、車体とは別の所有権の領域。武器の同期の Udon（Manual）と、使い回す砲弾（`Shells/Shell0〜`。見えない球、同期しない。数は生成のときの「寿命 ÷ 装填の時間」の切り上げ ＋ 1）。砲塔と砲身の角度を書く。砲口（`YakimaTankMuzzle`）は砲身の下で、元のモデルの砲口の印（名前に Muzzle）か、砲身のメッシュの前の端に置く。

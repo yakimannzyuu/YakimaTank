@@ -71,7 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Assets/YakimaTankDev/DevTool
 | `test-run` | `{"mode":"PlayMode","assemblies":["…"],"groups":["…"]}` | 件数（合格・失敗・スキップ）、失敗とスキップの理由、JSON と XML の場所 |
 | `result` | `-RequestId <ID>` | 要求の記録 |
 | `inspect-model` | `{"model":"Assets/…/x.fbx"}` | 階層（パス）・メッシュの範囲・軸・スケール |
-| `write-settings` | `{"settings":"Assets/…/x.asset","model":"…","mapping":{…},"values":{…},"assets":{…}}` | 書いた設定と、解決できなかった対応の候補 |
+| `write-settings` | `{"settings":"Assets/…/x.asset","model":"…","mapping":{…},"values":{…},"assets":{…},"pickWheels":true}` | 書いた設定と、解決できなかった対応の候補、知らせ（`notes`） |
 | `validate-settings` | `{"settings":"…"}` | Error・Warning の一覧 |
 | `generate` | `{"settings":"…"}` | 作った・変えたアセット、検証の結果 |
 | `play-enter` / `play-exit` | なし | AI が始めた Play かどうか |
@@ -82,6 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Assets/YakimaTankDev/DevTool
 | `apply-clientsim-audio` | なし | ClientSim が求める音の設定だけを合わせた結果と、変わった ProjectSettings。プラグインがなければ環境の問題として止める |
 
 - `write-settings` の `mapping` は元のモデルの中の階層パスで、キーは `body`・`leftWheels`・`rightWheels`・`turret`・`barrel` と、項目の名前（`leftTrackTarget`・`leftExtraWheels`・`turrets[0].barrel` など）。`assets` は `"項目": "パス"` か、FBX の中の複数のクリップから選ぶときの `{"path":"…","name":"…","localFileId":…}`。どれも、項目を省けば今の値を残し、`null` なら解除する。
+- `write-settings` の `pickWheels` を `true` にすると、左右の転輪をモデルの `WheelsRoot` の階層から拾って書く（`YakimaTankWheelPicker`。ウィンドウのボタンと同じ）。形に合わなければ転輪を変えず、理由を `notes` に返す。`mapping` の `leftWheels`・`rightWheels` と一緒には指定できない。
 - 任意の C# の実行・任意の Hierarchy の編集・アップロードは、操作にない。
 - 結果には、コード・設定・モデルの依存・シーン・生成物・ビルド対象の内容のハッシュが付く。報告では要求 ID とハッシュで、どの入力の結果かを示す。
 
