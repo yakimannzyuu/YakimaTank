@@ -6,7 +6,7 @@ namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
     /// 走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01・FX-ENG-01・FX-LIF-01）。車両ごとに 1 つ置き、同期しない。
-    /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進め、エンジン音の負荷を決める。
+    /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進めて表示用 Animator のその側の状態に入れ、エンジン音の負荷を決める。
     /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
@@ -98,6 +98,20 @@ namespace Yakimannzyuu.YakimaTank
         public float[] leftExtraWheelRadii = new float[0];
         public Transform[] rightExtraWheels = new Transform[0];
         public float[] rightExtraWheelRadii = new float[0];
+
+        /// <summary>
+        /// 履帯の表示用 Animator（生成車両のルート。基本演出 SPEC「履帯クリップのスクラブ方式」）。左右のレイヤーの状態に、その側の位相を入れる。
+        /// </summary>
+        public Animator trackAnimator;
+
+        /// <summary>左の履帯の状態があるレイヤーの番号。クリップを使えない側は -1 で、位相を入れない。</summary>
+        public int leftTrackLayer = -1;
+
+        /// <summary>左の履帯の状態の、完全な名前（状態機械の名前と状態の名前）のハッシュ。生成が、作った Controller から求める。</summary>
+        public int leftTrackState;
+
+        public int rightTrackLayer = -1;
+        public int rightTrackState;
 
         /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
         [Header("状態（実行中に変わる）")]
@@ -298,6 +312,7 @@ namespace Yakimannzyuu.YakimaTank
             // 反転は輪の取り付けの向きにだけ掛け、履帯には掛けない。履帯の正の向きはクリップが決める（SPEC 1.3）。
             leftTrackPhase = AdvancePhase(leftTrackPhase, leftDistance, leftTrackCycleMeters);
             rightTrackPhase = AdvancePhase(rightTrackPhase, rightDistance, rightTrackCycleMeters);
+            _ShowTracks();
 
             if (!animateRoadWheels)
             {
@@ -341,6 +356,28 @@ namespace Yakimannzyuu.YakimaTank
             RestoreWheels(_leftWheels, _leftBases, _leftAngles);
             RestoreWheels(_rightWheels, _rightBases, _rightAngles);
             _wheelsTurned = false;
+        }
+
+        /// <summary>
+        /// 左右の履帯の位相を、表示用 Animator のその側のレイヤーの状態に入れる。止まっていても毎フレーム入れる（T1 で、入れ続けても位相を保つと確かめた）。
+        /// 位相が変わったときだけ入れる案は採らない。Animator が無効から戻ると既定の状態に戻り、止まっている間は表示が位相とずれたままになるため。
+        /// </summary>
+        private void _ShowTracks()
+        {
+            if (!Utilities.IsValid(trackAnimator))
+            {
+                return;
+            }
+
+            if (ShouldShowTrack(leftTrackLayer, leftTrackPhase))
+            {
+                trackAnimator.Play(leftTrackState, leftTrackLayer, leftTrackPhase);
+            }
+
+            if (ShouldShowTrack(rightTrackLayer, rightTrackPhase))
+            {
+                trackAnimator.Play(rightTrackState, rightTrackLayer, rightTrackPhase);
+            }
         }
 
         // ---- 計算（EditMode で確かめる） ----
@@ -472,6 +509,12 @@ namespace Yakimannzyuu.YakimaTank
 
             // 0 のわずかに手前は、丸めで 1 になる。位相 0 と 1 は同じ姿勢なので 0 にする。
             return fraction >= 0f && fraction < 1f ? fraction : 0f;
+        }
+
+        /// <summary>その側の履帯に位相を入れるか。クリップを使えない側（レイヤーが負）と、0 以上 1 以下でない位相（NaN を含む）では入れない。</summary>
+        public static bool ShouldShowTrack(int layer, float phase)
+        {
+            return layer >= 0 && phase >= 0f && phase <= 1f;
         }
 
         /// <summary>初期の向きに、ローカルの軸まわりの回転を掛ける。反転なら逆に回す。軸が使えなければ初期の向きのまま。</summary>

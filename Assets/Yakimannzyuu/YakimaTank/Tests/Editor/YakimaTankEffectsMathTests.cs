@@ -8,7 +8,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 {
     /// <summary>
     /// 走行の演出の計算と、演出 Udon が輪と履帯の位相を進める所（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01、#14 T4）と、
-    /// エンジン音と生存の状態の反映（FX-ENG-01・FX-LIF-01、#14 T6）。
+    /// エンジン音と生存の状態の反映（FX-ENG-01・FX-LIF-01、#14 T6）。履帯の表示に位相を入れるか（FX-TRK-01、#14 T7）。
     /// </summary>
     public class YakimaTankEffectsMathTests
     {
@@ -414,6 +414,48 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_effects.leftTrackPhase, Is.EqualTo(0.3f), "止めた側");
             Assert.That(_effects.rightTrackPhase, Is.EqualTo(0.5f).Within(Tolerance), "ほかの側");
             Assert.That(_effects.leftSpeed, Is.EqualTo(0.5f).Within(Tolerance), "速さは求める");
+        }
+
+        // ---- 履帯の表示（FX-TRK-01・FX-OPT-01、#14 T7） ----
+
+        [TestCase(0, 0f)]
+        [TestCase(1, 0.5f)]
+        [TestCase(1, 1f)]
+        public void クリップを使える側には0以上1以下の位相を入れる(int layer, float phase)
+        {
+            Assert.That(Effects.ShouldShowTrack(layer, phase), Is.True);
+        }
+
+        [TestCase(-1, 0.5f)]
+        [TestCase(-2, 0f)]
+        public void クリップを使えない側にはどの位相も入れない(int layer, float phase)
+        {
+            Assert.That(Effects.ShouldShowTrack(layer, phase), Is.False);
+        }
+
+        [TestCase(float.NaN)]
+        [TestCase(float.PositiveInfinity)]
+        [TestCase(-0.01f)]
+        [TestCase(1.01f)]
+        public void 位相が0以上1以下でなければクリップを使える側にも入れない(float phase)
+        {
+            Assert.That(Effects.ShouldShowTrack(0, phase), Is.False);
+        }
+
+        [Test]
+        public void 表示用のAnimatorを生成が渡さなければ左右とも使わないことにする()
+        {
+            var fresh = new GameObject("Fresh").AddComponent<Effects>();
+            try
+            {
+                Assert.That(fresh.trackAnimator, Is.Null);
+                Assert.That(fresh.leftTrackLayer, Is.EqualTo(-1), "左");
+                Assert.That(fresh.rightTrackLayer, Is.EqualTo(-1), "右");
+            }
+            finally
+            {
+                Object.DestroyImmediate(fresh.gameObject);
+            }
         }
 
         [Test]

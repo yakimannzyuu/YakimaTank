@@ -1,18 +1,21 @@
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using VRC.Udon;
 using Yakimannzyuu.YakimaTank.Editor;
+using Yakimannzyuu.YakimaTank.Editor.Tests;
 using Effects = Yakimannzyuu.YakimaTank.YakimaTankVehicleEffects;
 using Life = Yakimannzyuu.YakimaTank.YakimaTankLife;
 
 namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 {
     /// <summary>
-    /// 生成した車両の走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TUN-01・FX-ENG-01・FX-LIF-01）。生成が配線した演出の Udon を、Udon VM の上で動かす。
-    /// 履帯のクリップの試験も、ここに足す。
+    /// 生成した車両の走行の演出（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01・FX-TUN-01・FX-ENG-01・FX-LIF-01・FX-OPT-01）。生成が配線した演出の Udon を、Udon VM の上で動かす。
+    /// 履帯は、生成が結線した表示用 Animator の出力を、Renderer のシェイプキーの実際の重みで読む（Udon の位相の値だけでは、Animator が評価した証拠にならない）。
     /// </summary>
     public abstract partial class YakimaTankDriveTestBase
     {
@@ -434,6 +437,384 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Quaternion.Angle(wheel.localRotation, initial), Is.LessThan(0.01f), "輪を初期の向きに戻す");
             Assert.That(Read<float>(effects, nameof(Effects.leftTrackPhase)), Is.EqualTo(0f), "左の位相を 0 に戻す");
             Assert.That(Read<float>(effects, nameof(Effects.rightTrackPhase)), Is.EqualTo(0f), "右の位相を 0 に戻す");
+        }
+
+        // ---- 履帯の表示（基本演出 SPEC の FX-TRK-01・FX-OPT-01、#14 T7） ----
+
+        private const string TrackWorkspaceName = "PlayModeTracks";
+
+        /// <summary>履帯の試験の車両の左右の周期（m）。左右で変え、各側の位相がその側の周期で進むことを見分ける。</summary>
+        private const float LeftTrackCycle = 1f;
+        private const float RightTrackCycle = 1.5f;
+
+        /// <summary>重みの許容（T1 と同じ）と、1 フレームの位相の進みの許容。</summary>
+        private const float TrackWeightTolerance = 0.5f;
+        private const float TrackPhaseTolerance = 1e-4f;
+
+        /// <summary>派生のクラスごとに Setup が呼ばれても、同じ実行の中では 1 回だけ生成する。</summary>
+        private static bool _trackVehiclesGenerated;
+
+        /// <summary>
+        /// 履帯の試験の車両を、Play に入る前に生成する（Play 中に U# の Prefab を作ると Udon に値が入らない）。
+        /// 左右の履帯にシェイプキーを持つテスト用のモデルから、左右のクリップを結線した車両と、右のクリップだけがない車両の 2 台を作る。
+        /// 製品の試験の車両（<see cref="LoadSettings"/>）は演出の素材を空のまま（FX-OPT-01）にしておくため、別に作る。
+        /// 開発側の参考モデルにはまだ履帯のクリップがない（T8 で入れる）ので、どの派生のクラスもこの 2 台で流す。
+        /// </summary>
+        private static void GenerateTrackVehicles()
+        {
+            if (_trackVehiclesGenerated)
+            {
+                return;
+            }
+
+            var workspace = new TestWorkspace(TrackWorkspaceName);
+            GameObject model = workspace.CreateTrackModel();
+            AnimationClip left = workspace.CreateTrackClip("LeftTrackClip", 1f,
+                TestWorkspace.TrackShape(TestWorkspace.GeneratedLeftTrackPath, TestWorkspace.LeftTrackShape));
+
+            // 右は左の 2 倍の長さにする。位相が秒ではなく正規化した時間として入ることも見る（T1 と同じ）。
+            AnimationClip right = workspace.CreateTrackClip("RightTrackClip", 2f,
+                TestWorkspace.TrackShape(TestWorkspace.GeneratedRightTrackPath, TestWorkspace.RightTrackShape));
+            foreach (bool leftOnly in new[] { false, true })
+            {
+                YakimaTankSetupSettings settings = workspace.CreateSettings(model, leftOnly ? "LeftOnlySettings" : "TracksSettings");
+                settings.outputPrefabPath = workspace.Folder + (leftOnly ? "/Generated/LeftOnly.prefab" : "/Generated/Tracks.prefab");
+                settings.leftTrackClip = left;
+                settings.rightTrackClip = leftOnly ? null : right;
+                settings.leftTrackCycleMeters = LeftTrackCycle;
+                settings.rightTrackCycleMeters = RightTrackCycle;
+                EditorUtility.SetDirty(settings);
+                AssetDatabase.SaveAssetIfDirty(settings);
+                SetupResult result = YakimaTankSetupService.Generate(settings);
+                if (!result.Succeeded)
+                {
+                    throw new System.InvalidOperationException("履帯の試験の車両を生成できません: " + result.Error);
+                }
+
+                SetupDiagnostic unusable = result.Diagnostics.FirstOrDefault(d =>
+                    d.Field == nameof(YakimaTankSetupSettings.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettings.rightTrackClip));
+                if (unusable != null)
+                {
+                    throw new System.InvalidOperationException("履帯の試験の車両のクリップを使えません: " + unusable.Message);
+                }
+            }
+
+            _trackVehiclesGenerated = true;
+        }
+
+        private static void DisposeTrackVehicles()
+        {
+            new TestWorkspace(TrackWorkspaceName).Dispose();
+            _trackVehiclesGenerated = false;
+        }
+
+        /// <summary>履帯の試験の車両の設定。leftOnly なら、右のクリップがない車両。</summary>
+        private static YakimaTankSetupSettings TrackSettings(bool leftOnly)
+        {
+            string path = new TestWorkspace(TrackWorkspaceName).Folder + (leftOnly ? "/LeftOnlySettings.asset" : "/TracksSettings.asset");
+            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+            Assert.That(settings, Is.Not.Null, "履帯の試験の車両の設定がない（Setup で生成していない）: " + path);
+            return settings;
+        }
+
+        /// <summary>1 フレームの終わりの、左右の履帯の速さ・位相と Renderer の重み、そのフレームで演出の Udon が進めた秒数。</summary>
+        private struct TrackFrame
+        {
+            public float LeftSpeed;
+            public float RightSpeed;
+            public float LeftPhase;
+            public float RightPhase;
+            public float LeftWeight;
+            public float RightWeight;
+            public float Seconds;
+
+            public override string ToString()
+            {
+                return $"左の位相 {LeftPhase:F4}・重み {LeftWeight:F2}・速さ {LeftSpeed:F3}、右の位相 {RightPhase:F4}・重み {RightWeight:F2}・速さ {RightSpeed:F3}";
+            }
+        }
+
+        /// <summary>位相 phase のときに、テストのクリップが入れる重み（位相 0 で 10、1 で 90）。</summary>
+        private static float TrackWeight(float phase)
+        {
+            return TestWorkspace.TrackBaseWeight + TestWorkspace.TrackSpanWeight * phase;
+        }
+
+        /// <summary>位相の差を −0.5〜0.5 に折り返す（位相 0 と 1 は同じ姿勢）。</summary>
+        private static float PhaseDifference(float from, float to)
+        {
+            float difference = to - from;
+            return difference - Mathf.Round(difference);
+        }
+
+        private SkinnedMeshRenderer TrackRenderer(string path)
+        {
+            Transform found = _vehicleRoot.transform.Find(path);
+            Assert.That(found, Is.Not.Null, "置いた車両に " + path + " がない");
+            return found.GetComponent<SkinnedMeshRenderer>();
+        }
+
+        private float ShapeWeight(string path, string shape)
+        {
+            SkinnedMeshRenderer renderer = TrackRenderer(path);
+            return renderer.GetBlendShapeWeight(renderer.sharedMesh.GetBlendShapeIndex(shape));
+        }
+
+        /// <summary>
+        /// 生成が演出の Udon に渡した表示用 Animator が置いた車両のルートにあり、渡したレイヤーの状態を引けるか。rightShown が偽なら、右は使わない（-1）。
+        /// 状態が見つからない Play は警告を出すだけで止まらないので、先に確かめる（T1 の「T7 への引き継ぎ」）。
+        /// </summary>
+        private void AssertTrackStates(bool rightShown)
+        {
+            UdonBehaviour effects = EffectsUdon;
+            var display = Read<Animator>(effects, nameof(Effects.trackAnimator));
+            Assert.That(display != null, Is.True, "生成が表示用の Animator を渡していない");
+            Assert.That(display.gameObject, Is.SameAs(_vehicleRoot), "表示用の Animator が置いた車両のルートにない");
+            Assert.That(display.enabled, Is.True, "使える側があるのに表示用の Animator が無効");
+            int leftLayer = Read<int>(effects, nameof(Effects.leftTrackLayer));
+            Assert.That(leftLayer, Is.EqualTo(0), "左のレイヤー");
+            Assert.That(display.HasState(leftLayer, Read<int>(effects, nameof(Effects.leftTrackState))), Is.True, "左のレイヤーに、渡した状態がない");
+            int rightLayer = Read<int>(effects, nameof(Effects.rightTrackLayer));
+            if (rightShown)
+            {
+                Assert.That(rightLayer, Is.EqualTo(1), "右のレイヤー");
+                Assert.That(display.HasState(rightLayer, Read<int>(effects, nameof(Effects.rightTrackState))), Is.True, "右のレイヤーに、渡した状態がない");
+            }
+            else
+            {
+                Assert.That(rightLayer, Is.EqualTo(-1), "クリップのない右は使わない");
+            }
+        }
+
+        /// <summary>
+        /// seconds 秒（かつ 10 フレーム以上）、フレームの終わりごとに、左右の速さ・位相と Renderer の重みを残す。eachFrame は、各フレームを待つ前に呼ぶ。
+        /// フレームの終わりは、演出の Udon が Update で位相を入れ、Animator が評価した後。コルーチンを null で再開した所では、Animator がまだそのフレームを評価していない。
+        /// </summary>
+        private IEnumerator RecordTracks(List<TrackFrame> frames, float seconds, System.Action eachFrame = null)
+        {
+            UdonBehaviour effects = EffectsUdon;
+            SkinnedMeshRenderer left = TrackRenderer(TestWorkspace.GeneratedLeftTrackPath);
+            SkinnedMeshRenderer right = TrackRenderer(TestWorkspace.GeneratedRightTrackPath);
+            int leftShape = left.sharedMesh.GetBlendShapeIndex(TestWorkspace.LeftTrackShape);
+            int rightShape = right.sharedMesh.GetBlendShapeIndex(TestWorkspace.RightTrackShape);
+            Assert.That(leftShape >= 0 && rightShape >= 0, Is.True, "履帯のメッシュにシェイプキーがない（判定にならない）");
+            float start = Time.time;
+            int first = frames.Count;
+            while (Time.time - start < seconds || frames.Count - first < 10)
+            {
+                eachFrame?.Invoke();
+                yield return new WaitForEndOfFrame();
+                frames.Add(new TrackFrame
+                {
+                    LeftSpeed = Read<float>(effects, nameof(Effects.leftSpeed)),
+                    RightSpeed = Read<float>(effects, nameof(Effects.rightSpeed)),
+                    LeftPhase = Read<float>(effects, nameof(Effects.leftTrackPhase)),
+                    RightPhase = Read<float>(effects, nameof(Effects.rightTrackPhase)),
+                    LeftWeight = left.GetBlendShapeWeight(leftShape),
+                    RightWeight = right.GetBlendShapeWeight(rightShape),
+                    Seconds = Effects.FrameSeconds(Time.deltaTime)
+                });
+            }
+        }
+
+        /// <summary>
+        /// 毎フレーム、左の重みが位相どおりで、右の重みは rightShown なら位相どおり、そうでなければメッシュの初期値 0 のまま。
+        /// 2 フレーム目からは、位相が前のフレームから「その側の速さ × 進めた秒数 ÷ 周期」だけ進んだか（周期 0 は使えない値で、位相を変えない）。
+        /// </summary>
+        private static void AssertTracksFollow(List<TrackFrame> frames, string step, float leftCycle, float rightCycle, bool rightShown)
+        {
+            for (int index = 0; index < frames.Count; index++)
+            {
+                TrackFrame frame = frames[index];
+                string at = $"{step}：{index} フレーム目（{frame}）";
+                Assert.That(frame.LeftWeight, Is.EqualTo(TrackWeight(frame.LeftPhase)).Within(TrackWeightTolerance), at + "：左の重みが位相どおりでない");
+                Assert.That(frame.RightWeight, Is.EqualTo(rightShown ? TrackWeight(frame.RightPhase) : 0f).Within(TrackWeightTolerance),
+                    at + (rightShown ? "：右の重みが位相どおりでない" : "：クリップのない右の重みが動いた"));
+                if (index == 0)
+                {
+                    continue;
+                }
+
+                TrackFrame previous = frames[index - 1];
+                Assert.That(PhaseDifference(ExpectedPhase(previous.LeftPhase, frame.LeftSpeed, frame.Seconds, leftCycle), frame.LeftPhase),
+                    Is.EqualTo(0f).Within(TrackPhaseTolerance), at + "：左の位相が、進んだ距離を周期で割った分だけ進んでいない");
+                Assert.That(PhaseDifference(ExpectedPhase(previous.RightPhase, frame.RightSpeed, frame.Seconds, rightCycle), frame.RightPhase),
+                    Is.EqualTo(0f).Within(TrackPhaseTolerance), at + "：右の位相が、進んだ距離を周期で割った分だけ進んでいない");
+            }
+        }
+
+        private static float ExpectedPhase(float previous, float speed, float seconds, float cycle)
+        {
+            return cycle > 0f ? previous + speed * seconds / cycle : previous;
+        }
+
+        /// <summary>記録の間に、その側の位相が進んだ量（周期の数。1 フレームごとの差を折り返して足す）。</summary>
+        private static float TrackAdvance(List<TrackFrame> frames, bool left)
+        {
+            float total = 0f;
+            for (int index = 1; index < frames.Count; index++)
+            {
+                total += left
+                    ? PhaseDifference(frames[index - 1].LeftPhase, frames[index].LeftPhase)
+                    : PhaseDifference(frames[index - 1].RightPhase, frames[index].RightPhase);
+            }
+
+            return total;
+        }
+
+        [UnityTest]
+        public IEnumerator 履帯のクリップを結線して生成した車両は前進すると左右の履帯の重みが毎フレーム位相どおりで位相は各側の周期で距離どおりに進む()
+        {
+            yield return Place(settings: TrackSettings(leftOnly: false));
+            AssertTrackStates(rightShown: true);
+
+            SetInput(1f, 0f, 0f);
+            yield return PhysicsSeconds(0.5f);
+            var frames = new List<TrackFrame>();
+            yield return RecordTracks(frames, 2f);
+
+            // 各側の周期は、毎フレームの進みで見る（左右の周期を取り違えて結線すると、ここで落ちる）。
+            AssertTracksFollow(frames, "前進", LeftTrackCycle, RightTrackCycle, rightShown: true);
+            Assert.That(TrackAdvance(frames, left: true), Is.GreaterThan(0.2f), "左の位相が前へ進んでいない（判定にならない）");
+            Assert.That(TrackAdvance(frames, left: false), Is.GreaterThan(0.1f), "右の位相が前へ進んでいない（判定にならない）");
+        }
+
+        [UnityTest]
+        public IEnumerator 後退すると左右の履帯の重みが位相どおりに戻り止まった後も複数フレーム同じ位相と重みを保つ()
+        {
+            yield return Place(settings: TrackSettings(leftOnly: false));
+            AssertTrackStates(rightShown: true);
+
+            SetInput(-1f, 0f, 0f);
+            yield return PhysicsSeconds(0.5f);
+            var reverse = new List<TrackFrame>();
+            yield return RecordTracks(reverse, 2f);
+
+            AssertTracksFollow(reverse, "後退", LeftTrackCycle, RightTrackCycle, rightShown: true);
+            Assert.That(TrackAdvance(reverse, left: true), Is.LessThan(-0.2f), "左の位相が後ろへ戻っていない");
+            Assert.That(TrackAdvance(reverse, left: false), Is.LessThan(-0.1f), "右の位相が後ろへ戻っていない");
+
+            SetInput(0f, 0f, 1f);
+            yield return WaitDisplayStopped();
+            var stopped = new List<TrackFrame>();
+            yield return RecordTracks(stopped, 1f);
+
+            // 止めた後に車体がわずかに動くことがある（T6）。動いたフレームも位相どおりかを見たうえで、速さ 0 のフレームでは位相も重みも前のフレームのまま。
+            AssertTracksFollow(stopped, "停止", LeftTrackCycle, RightTrackCycle, rightShown: true);
+            int held = 0;
+            for (int index = 1; index < stopped.Count; index++)
+            {
+                TrackFrame frame = stopped[index];
+                TrackFrame previous = stopped[index - 1];
+                if (frame.LeftSpeed != 0f || frame.RightSpeed != 0f)
+                {
+                    continue;
+                }
+
+                held++;
+                string at = $"停止：{index} フレーム目（{frame}）";
+                Assert.That(frame.LeftPhase, Is.EqualTo(previous.LeftPhase), at + "：止まっているのに左の位相が動いた");
+                Assert.That(frame.RightPhase, Is.EqualTo(previous.RightPhase), at + "：止まっているのに右の位相が動いた");
+                Assert.That(frame.LeftWeight, Is.EqualTo(previous.LeftWeight).Within(1e-3f), at + "：止まっているのに左の重みが動いた");
+                Assert.That(frame.RightWeight, Is.EqualTo(previous.RightWeight).Within(1e-3f), at + "：止まっているのに右の重みが動いた");
+            }
+
+            Assert.That(held, Is.GreaterThanOrEqualTo(10), "速さ 0 のフレームが 10 に足りない（判定にならない）");
+
+            // Animator が既定の状態（位相 0）に戻っても、位相が 0 の近くなら重みでは見分けられない。片側でも 0 から離れていれば見分けられる。
+            TrackFrame last = stopped[stopped.Count - 1];
+            Assert.That(Mathf.Max(Mathf.Abs(PhaseDifference(0f, last.LeftPhase)), Mathf.Abs(PhaseDifference(0f, last.RightPhase))), Is.GreaterThanOrEqualTo(0.02f),
+                "止まった位相が左右とも 0 の近く（既定の状態と見分けられず、保つかの判定にならない）");
+        }
+
+        [UnityTest]
+        public IEnumerator 右の履帯のクリップがない車両でも左の重みは位相どおりに動き右の重みは動かずエンジン音と被弾と破壊と復活は続く()
+        {
+            yield return PlaceWithShooter(TrackSettings(leftOnly: true));
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(w => w.respawnDelay = 2f));
+            yield return WaitReady(_vehicle);
+            AssertTrackStates(rightShown: false);
+            AudioSource engine = EngineSource();
+            yield return Board();
+            StopAdapters();
+            SetControl(1f, YakimaTankControlState.GearForward, 0f, 0f);
+            yield return PhysicsSeconds(0.5f);
+            var driving = new List<TrackFrame>();
+            yield return RecordTracks(driving, 1.5f);
+
+            AssertTracksFollow(driving, "右のクリップなしで前進", LeftTrackCycle, RightTrackCycle, rightShown: false);
+            Assert.That(TrackAdvance(driving, left: true), Is.GreaterThan(0.3f), "左の位相が前へ進んでいない（判定にならない）");
+            Assert.That(engine.isPlaying, Is.True, "片側のクリップがないとエンジン音が鳴らない");
+            Assert.That(engine.pitch, Is.GreaterThan(_settings.engineIdlePitch + 0.001f), "走ってもエンジン音の高さが上がらない");
+
+            InjectHit(LifeUdon, LocalId, ShooterIndex, 1, RespawnGeneration);
+            Assert.That(Health, Is.EqualTo(75), "片側のクリップがないと被弾しない");
+            var hit = new List<TrackFrame>();
+            yield return RecordTracks(hit, 0.3f);
+            AssertTracksFollow(hit, "被弾の後", LeftTrackCycle, RightTrackCycle, rightShown: false);
+
+            UdonBehaviour effects = EffectsUdon;
+            int generation = Read<int>(effects, nameof(Effects.lifeGeneration));
+            DestroyByHits(2);
+            yield return null;
+            Assert.That(Flag(effects, nameof(Effects.lifeDestroyed)), Is.True, "破壊されない");
+            var destroyed = new List<TrackFrame>();
+            yield return RecordTracks(destroyed, 0.5f, () => Body.velocity = _vehicleRoot.transform.forward * 3f);
+            Assert.That(DisplayVelocity.magnitude, Is.GreaterThan(0.5f), "押されていない（判定にならない）");
+            foreach (TrackFrame frame in destroyed)
+            {
+                string at = $"破壊の間（{frame}）";
+                Assert.That(frame.LeftPhase, Is.EqualTo(destroyed[0].LeftPhase), at + "：押されて左の位相が動いた");
+                Assert.That(frame.LeftWeight, Is.EqualTo(destroyed[0].LeftWeight).Within(1e-3f), at + "：押されて左の重みが動いた");
+                Assert.That(frame.LeftWeight, Is.EqualTo(TrackWeight(frame.LeftPhase)).Within(TrackWeightTolerance), at + "：左の重みが位相どおりでない");
+                Assert.That(frame.RightWeight, Is.EqualTo(0f).Within(TrackWeightTolerance), at + "：クリップのない右の重みが動いた");
+            }
+
+            float deadline = Time.realtimeSinceStartup + 10f;
+            while (Read<int>(effects, nameof(Effects.lifeGeneration)) == generation && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+            }
+
+            Assert.That(Read<int>(effects, nameof(Effects.lifeGeneration)), Is.EqualTo(generation + 1), "復活しない");
+
+            // 新しい世代を読んだフレームの終わり。初期化した位相 0 を、そのフレームで Animator に入れている。
+            yield return new WaitForEndOfFrame();
+            Assert.That(Read<float>(effects, nameof(Effects.leftTrackPhase)), Is.EqualTo(0f), "復活の直後の左の位相");
+            Assert.That(ShapeWeight(TestWorkspace.GeneratedLeftTrackPath, TestWorkspace.LeftTrackShape),
+                Is.EqualTo(TestWorkspace.TrackBaseWeight).Within(TrackWeightTolerance), "復活の直後の左の重みが位相 0 でない");
+            Assert.That(ShapeWeight(TestWorkspace.GeneratedRightTrackPath, TestWorkspace.RightTrackShape),
+                Is.EqualTo(0f).Within(TrackWeightTolerance), "クリップのない右の重みが動いた");
+        }
+
+        [UnityTest]
+        public IEnumerator 左の周期を使えない値にして再適用すると左の重みは位相0のまま右の履帯とエンジン音と被弾は続く()
+        {
+            yield return PlaceWithShooter(TrackSettings(leftOnly: false));
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(w => w.leftTrackCycleMeters = 0f));
+            yield return WaitReady(_vehicle);
+            AssertTrackStates(rightShown: true);
+            AudioSource engine = EngineSource();
+            yield return Board();
+            StopAdapters();
+            SetControl(1f, YakimaTankControlState.GearForward, 0f, 0f);
+            yield return PhysicsSeconds(0.5f);
+            var driving = new List<TrackFrame>();
+            yield return RecordTracks(driving, 1.5f);
+
+            AssertTracksFollow(driving, "左の周期 0 で前進", 0f, RightTrackCycle, rightShown: true);
+            Assert.That(driving.Select(frame => frame.LeftPhase), Is.All.EqualTo(0f), "使えない周期の左の位相が動いた");
+            Assert.That(driving.Select(frame => frame.LeftSpeed).Max(), Is.GreaterThan(0.1f), "左が走っていない（判定にならない）");
+            Assert.That(TrackAdvance(driving, left: false), Is.GreaterThan(0.2f), "右の位相が前へ進まない");
+            Assert.That(engine.isPlaying, Is.True, "左の周期が使えないとエンジン音が鳴らない");
+            Assert.That(engine.pitch, Is.GreaterThan(_settings.engineIdlePitch + 0.001f), "走ってもエンジン音の高さが上がらない");
+
+            InjectHit(LifeUdon, LocalId, ShooterIndex, 1, RespawnGeneration);
+            Assert.That(Health, Is.EqualTo(75), "左の周期が使えないと被弾しない");
+            var hit = new List<TrackFrame>();
+            yield return RecordTracks(hit, 0.3f);
+            AssertTracksFollow(hit, "被弾の後", 0f, RightTrackCycle, rightShown: true);
+            Assert.That(TrackAdvance(hit, left: false), Is.Not.EqualTo(0f), "被弾の後に右の位相が止まった");
         }
     }
 }
