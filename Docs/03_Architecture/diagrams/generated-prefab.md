@@ -12,7 +12,7 @@ flowchart TB
   end
   subgraph prefab[生成 Prefab]
     top[ルート<br/>Rigidbody・車両の Udon・同期の Udon・生存の状態の Udon・履帯の表示用 Animator] --> model[Model<br/>元のモデルの入れ子の Prefab]
-    model --> turret[砲塔<br/>YakimaTankSeatAnchor・YakimaTankTurretHitbox] --> barrel[砲身<br/>YakimaTankMuzzle] --> fire[FireEffects<br/>閃光の複製・発射音の音源<br/>素材があるときだけ]
+    model --> turret[砲塔<br/>YakimaTankSeatAnchor・YakimaTankTurretHitbox] --> barrel[砲身<br/>YakimaTankMuzzle<br/>その下の FireEffects は素材があるときだけ]
     top --> seat[Seat<br/>VRCStation・座席の Udon]
     top --> weapon[Weapon<br/>武器の同期の Udon・Shells]
     top --> hitbox[Hitbox<br/>命中用のトリガー]
@@ -33,7 +33,7 @@ flowchart TB
   top -.参照.-> wheel
   top -.参照.-> controls
   hitbox -.申告の送り先.-> top
-  effects -.複製と音源.-> fire
+  effects -.閃光と発射音.-> barrel
   weapon -.演出.-> effects
   top -.生存の状態から演出.-> effects
 ```
