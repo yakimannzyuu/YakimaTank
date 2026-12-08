@@ -816,5 +816,39 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AssertTracksFollow(hit, "被弾の後", 0f, RightTrackCycle, rightShown: true);
             Assert.That(TrackAdvance(hit, left: false), Is.Not.EqualTo(0f), "被弾の後に右の位相が止まった");
         }
+
+        [UnityTest]
+        public IEnumerator Play中に左右の周期を変えて再適用すると生成し直さずに位相が新しい周期で距離どおりに進む()
+        {
+            yield return Place(settings: TrackSettings(leftOnly: false));
+            AssertTrackStates(rightShown: true);
+            SetInput(1f, 0f, 0f);
+            yield return PhysicsSeconds(0.5f);
+            var before = new List<TrackFrame>();
+            yield return RecordTracks(before, 0.5f);
+            AssertTracksFollow(before, "変える前", LeftTrackCycle, RightTrackCycle, rightShown: true);
+
+            // 元の周期（左 1・右 1.5）と比べて、左は長く・右は短くする。取り違えや古い周期のままなら、毎フレームの進みが合わない。
+            const float leftCycle = 2.5f;
+            const float rightCycle = 0.75f;
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(w =>
+            {
+                w.leftTrackCycleMeters = leftCycle;
+                w.rightTrackCycleMeters = rightCycle;
+            }));
+            Assert.That(Read<float>(EffectsUdon, nameof(Effects.leftTrackCycleMeters)), Is.EqualTo(leftCycle), "左の周期が演出の Udon に入らない");
+            Assert.That(Read<float>(EffectsUdon, nameof(Effects.rightTrackCycleMeters)), Is.EqualTo(rightCycle), "右の周期が演出の Udon に入らない");
+
+            // 再適用で車両は最初の位置に戻って止まり、位相は 0 に戻る（FX-TUN-01）。もう一度走らせる。
+            yield return WaitReady(_vehicle);
+            SetInput(1f, 0f, 0f);
+            yield return PhysicsSeconds(0.5f);
+            var after = new List<TrackFrame>();
+            yield return RecordTracks(after, 1f);
+
+            AssertTracksFollow(after, "変えた後", leftCycle, rightCycle, rightShown: true);
+            Assert.That(TrackAdvance(after, left: true), Is.GreaterThan(0.1f), "左の位相が前へ進んでいない（判定にならない）");
+            Assert.That(TrackAdvance(after, left: false), Is.GreaterThan(0.3f), "右の位相が前へ進んでいない（判定にならない）");
+        }
     }
 }
