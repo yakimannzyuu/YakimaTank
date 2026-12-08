@@ -51,6 +51,9 @@ namespace Yakimannzyuu.YakimaTank
         public YakimaTankSeat seat;
         public YakimaTankWeaponSync weapon;
 
+        /// <summary>この車両の演出の Udon。破壊と表示の初期化を渡す先（#15 の S6 で使う）。生成が入れる。</summary>
+        public YakimaTankVehicleEffects effects;
+
         /// <summary>HP のバー。各クライアントが自分の頭の方へ向ける。</summary>
         public Transform healthBar;
 

@@ -9,6 +9,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進めて表示用 Animator のその側の状態に入れ、エンジン音の負荷を決める。
     /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
+    /// 戦闘の演出（#15）の複製と発射音の音源も、生成がここへ結線する。発砲・着弾・破壊での再生は #15 の S4〜S6 で足す。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
     public class YakimaTankVehicleEffects : UdonSharpBehaviour
@@ -112,6 +113,31 @@ namespace Yakimannzyuu.YakimaTank
 
         public int rightTrackLayer = -1;
         public int rightTrackState;
+
+        /// <summary>
+        /// 発砲の演出の置き場所（ゲーム用の砲口の子の FireEffects。#15 SPEC 1.3・1.5）。閃光か発射音の素材があるときだけ生成し、なければ null。
+        /// 受けた発射の姿勢にはこれを合わせ、ゲーム用の砲口は動かさない。
+        /// </summary>
+        [Header("戦闘の演出（生成で決まる値。#15）")]
+        public Transform fireEffects;
+
+        /// <summary>砲口の閃光の複製（FireEffects の子。初期は無効）。素材がなければ null。</summary>
+        public GameObject muzzleFlash;
+
+        /// <summary>発射音の音源（FireEffects の子。3D・ループしない・自動で鳴らさない）。発射音の素材がなければ置かず null。</summary>
+        public AudioSource fireSource;
+
+        /// <summary>着弾の複製の親（Effects の子）。素材がなければ null。</summary>
+        public Transform impactContainer;
+
+        /// <summary>着弾の複製（砲弾と同じ数。初期は無効）。素材がなければ空。</summary>
+        public GameObject[] impactSlots = new GameObject[0];
+
+        /// <summary>破壊中の持続表示の複製（Effects の子で車体の中心。初期は無効）。素材がなければ null。</summary>
+        public GameObject destroyedEffect;
+
+        /// <summary>破壊の瞬間の複製（Effects の子で車体の中心。初期は無効）。素材がなければ null。</summary>
+        public GameObject destroyedBurst;
 
         /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
         [Header("状態（実行中に変わる）")]
