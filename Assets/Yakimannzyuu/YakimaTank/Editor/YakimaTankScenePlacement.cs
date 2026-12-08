@@ -42,8 +42,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>Spawn から車両の前端までの余白（m）。来た人の目の前で、重ならない距離。</summary>
         public const float SpawnMargin = 3f;
 
-        private const float PositionTolerance = 0.001f;
-        private const float AngleTolerance = 0.01f;
+        internal const float PositionTolerance = 0.001f;
+        internal const float AngleTolerance = 0.01f;
         private const float ScaleTolerance = 0.001f;
         private const int PlacementAttempts = 6;
 
@@ -187,7 +187,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return result;
         }
 
-        /// <summary>配置のたびにシーンの車両の一覧を作り直し（同じなら書かない。手で置いた車両も入る）、型の古い車両の Network ID を外す。</summary>
+        /// <summary>
+        /// 配置のたびにシーンの車両の一覧を作り直し（同じなら書かない。手で置いた車両も入る）、各車両に開始姿勢を記録し、型の古い車両の Network ID を外す。
+        /// 前からある車両にも、置き直さずに開始姿勢が付く。
+        /// </summary>
         private static void RebuildRegistry(Scene scene, PlacementResult result)
         {
             result.Changes.AddRange(YakimaTankSceneRegistry.Update(scene));
@@ -282,7 +285,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             PropertyModification[] modifications = PrefabUtility.GetPropertyModifications(instance) ?? new PropertyModification[0];
             foreach (var modification in PrefabUtility.GetObjectOverrides(instance, false))
             {
-                if (modification.instanceObject == instance.transform || IsUdonSharpOnly(modification.instanceObject, modifications))
+                if (modification.instanceObject == instance.transform || IsAutomaticOnly(modification.instanceObject, modifications))
                 {
                     continue;
                 }
@@ -336,19 +339,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// UdonSharp は、Prefab のインスタンスの U# の部品に、元の部品への参照（serializationData.Prefab）を自分で記録する。
-        /// 人の変更ではないので、それだけの差分は手の変更として数えない。ほかの差分が 1 つでもあれば数える。
-        /// </summary>
-        /// <summary>
-        /// UdonSharp が自分で書く上書きだけか。U# の Prefab の参照と、スクリプトの指定に合わせて直した同期方式は、手の変更ではない。
-        /// 版を上げてスクリプトの同期方式が変わると（0.3.0 で車両の Udon を Manual にした）、U# はコンパイルのときにシーンのインスタンスの側で直す。
+        /// 自動で書く上書きだけか。ほかの差分が 1 つでもあれば手の変更として数える。
+        /// U# は、Prefab のインスタンスの U# の部品に、元の部品への参照（serializationData.Prefab）を自分で記録する。
+        /// また、版を上げてスクリプトの同期方式が変わると（0.3.0 で車両の Udon を Manual にした）、U# はコンパイルのときにシーンのインスタンスの側で直す。
         /// これを手の変更とみなすと、利用者が版を上げた後の配置が止まる。
+        /// 車両の開始姿勢は、一覧の更新（<see cref="YakimaTankSceneRegistry.RecordSpawnPoses"/>）が車体の位置から記録する。
         /// </summary>
-        private static bool IsUdonSharpOnly(Object instanceObject, PropertyModification[] modifications)
+        private static bool IsAutomaticOnly(Object instanceObject, PropertyModification[] modifications)
         {
             Object source = PrefabUtility.GetCorrespondingObjectFromSource(instanceObject);
             List<PropertyModification> own = modifications.Where(m => m.target == source).ToList();
-            return own.Count > 0 && own.All(m => (m.propertyPath == UdonSharpPrefabLinkPath && m.objectReference == source) || IsScriptSyncMethod(instanceObject, m));
+            return own.Count > 0 && own.All(m => (m.propertyPath == UdonSharpPrefabLinkPath && m.objectReference == source)
+                                                 || IsScriptSyncMethod(instanceObject, m)
+                                                 || IsSpawnPose(instanceObject, m));
+        }
+
+        private static bool IsSpawnPose(Object instanceObject, PropertyModification modification)
+        {
+            string path = modification.propertyPath;
+            return instanceObject is YakimaTankVehicle
+                   && (path == nameof(YakimaTankVehicle.hasSpawnPose)
+                       || path.StartsWith(nameof(YakimaTankVehicle.spawnPosition) + ".", StringComparison.Ordinal)
+                       || path.StartsWith(nameof(YakimaTankVehicle.spawnRotation) + ".", StringComparison.Ordinal));
         }
 
         private static bool IsScriptSyncMethod(Object instanceObject, PropertyModification modification)
