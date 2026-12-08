@@ -250,7 +250,7 @@ sequenceDiagram
 
 | 部品 | 場所 | 用途 |
 |---|---|---|
-| `YakimaTankVehicle` | Runtime | 走行・制動・旋回・再適用。自分が座っている間は共通操作値から走る（UdonSharp）。オーナーの画面でだけ物理を計算する。物理の更新の最初に接触の速度の変化を足し、押されている間は車輪の張り付きを外す（判定は静的な関数）。破壊の間は入力を止める。復活（`_Respawn`）は、Editor の「最初の位置に戻す」と中の初期化を共用する |
+| `YakimaTankVehicle` | Runtime | 走行・制動・旋回・再適用。自分が座っている間は共通操作値から走る（UdonSharp）。オーナーの画面でだけ物理を計算する。物理の更新の最初に接触の速度の変化を足し、押されている間は車輪の張り付きを外す（判定は静的な関数）。破壊の間は入力を止める。復活（`_Respawn`）は、Editor の「最初の位置に戻す」と中の初期化を共用する。戻す先の開始姿勢（`hasSpawnPose`・`spawnPosition`・`spawnRotation`）は、シーンに置いた車両なら Editor の一覧の更新が記録した値を使い、記録がないとき（Play 中に複製した車両）だけ最初の初期化でその場を記録する |
 | `YakimaTankVehicleSync` | Runtime | 車体の同期（ルート、Manual）。所有権の切り替え、送る状態の採取と送る間隔、受けた状態の確かめ・保留・履歴・補間・先読み、物理の形の有効・無効、同じ人の車両同士の通常の当たりを外す。車両同士の簡易衝突（接触用の姿勢・水平面の重なり・速度の変化）。演出のための表示用の速度・角速度（オーナーは Rigidbody、ほかの人は最新の受けた状態）。最後に送れた大きさ。計算は静的な関数 |
 | `YakimaTankVehicleRegistry` | Runtime | シーンの車両の一覧（同期しない）。始まるときに各車両へ自分と一覧の中の番号を知らせる |
 | `YakimaTankWeaponSync` | Runtime | 武器の同期（`Weapon`、Manual）。所有権、砲塔と砲身の角度、装填と発射、送る・受ける（受けた状態の確かめ）、見た目の砲弾、命中の申告。破壊の間は撃たず、復活で自分の領域を戻す。計算は静的な関数 |
@@ -269,8 +269,8 @@ sequenceDiagram
 | `YakimaTankSettingsWriter` | Editor | 階層パスとアセットの指定で設定を書く（対応・数値・ベクトル・許した bool・演出の素材・履帯の対象・回すだけの輪・砲塔のリストの要素 0 の砲塔と砲身）。項目を省けば今の値を残し、null なら解除する。1 つのファイルに同じ型のアセットが複数あれば、名前か local file ID で 1 つに決める。左右の転輪は、指定があれば `YakimaTankWheelPicker` で階層から拾って書く（形に合わなければ転輪を変えず理由を返す。転輪のパスと一緒には指定できない）。解決できない指定・書けない項目が 1 つでもあれば何も書かない |
 | `YakimaTankSetupService` | Editor | 生成（座席・乗車の判定・入力・レイヤー・武器・砲弾・命中用のトリガー・砲口・生存の状態・HP のバー・走行の演出とエンジンの音源・履帯の表示用 Animator と Controller を含む。音源と Animator・Controller は素材がなくても置き、音源のクリップを空に、Animator を無効にする）。ウィンドウと連携が共用する。砲口は砲身の下の印（名前に Muzzle）か砲身のメッシュの前の端。履帯の表示用の Controller は Prefab より先に保存し、失敗したら Prefab と組で前の中身に戻す（この生成で作ったものなら消す） |
 | `YakimaTankTrackDisplay` | Editor | 履帯の表示。設定の左右のクリップを、生成車両のルートからのバインド（`Model/…`）で、生成した車両の中の 1 つの SkinnedMeshRenderer のシェイプキーだけに解く（パスの各段の名前が 1 つに決まること。設定の対象があればそれと同じ Renderer。イベント・参照のカーブがないこと。左右で同じ値を動かさないこと）。使える側のクリップを、出力 Prefab ごとの Controller（`<出力 Prefab の名前>_YakimaTankTracks.controller`。左右 2 レイヤー `Left`・`Right` に状態 `Track`）の状態に結線し、使えない側の状態はクリップを持たない。生成し直しても GUID と状態のオブジェクトを保つ |
-| `YakimaTankScenePlacement` | Editor | シーンへの配置。車両は生成 Prefab のインスタンスで見分け、その車両を指すデバッグ UI を 1 枚まで許す。ほかの手の変更があれば変えずに止める（UdonSharp が書く上書きは除く）。配置のたびにシーンの車両の一覧を作り直す |
-| `YakimaTankSceneRegistry` | Editor | シーンの車両の一覧を作り直す・実際の車両と合っているかを確かめる。車両の中を指す型の古い Network ID（前の版でビルドしたシーン。0.2.0 の同期の Udon・0.6.0 の生存の状態のように、ルートの Udon が増えたとき）を外す。VRChat SDK のビルドの前に、古い ID を外してから確かめ、一覧が合わなければ止める（`YakimaTankRegistryBuildCheck`） |
+| `YakimaTankScenePlacement` | Editor | シーンへの配置。車両は生成 Prefab のインスタンスで見分け、その車両を指すデバッグ UI を 1 枚まで許す。ほかの手の変更があれば変えずに止める（UdonSharp が書く上書きと、一覧の更新が記録する開始姿勢は除く）。配置のたびにシーンの車両の一覧を作り直し、開始姿勢を記録する |
+| `YakimaTankSceneRegistry` | Editor | シーンの車両の一覧を作り直す・実際の車両と合っているかを確かめる。一覧の更新では、各車両のインスタンスに編集中の車体の位置と向きを開始姿勢として記録する（#7。合っていれば書かない。既存のシーンも置き直さずに付く。書くのは U# の C# 側だけで、Udon へは Play とビルドのときに U# が写す。実行中は記録しない）。確かめでは、車両の同期が自分の車体を指さないもの、開始姿勢の欠損、今の車体の位置・向きとのずれ（実行中は比べない）も見つける。車両の中を指す型の古い Network ID（前の版でビルドしたシーン。0.2.0 の同期の Udon・0.6.0 の生存の状態のように、ルートの Udon が増えたとき）を外す。VRChat SDK のビルドの前に、古い ID を外してから確かめ、一覧か開始姿勢が合わなければ止める（`YakimaTankRegistryBuildCheck`） |
 | `YakimaTankDebugPanelPlacement` | Editor | 入れ物にデバッグ UI を 1 枚置く（開発ワールドの更新が配置の後に呼ぶ） |
 | `YakimaTankDebugPanelBuilder` | Editor | パッケージのデバッグ UI の Prefab を作る（作り直すときも使う） |
 | `YakimaTankPlayTuning` | Editor | Play 中の再適用・出し直し・作業値の保存。値を受ける Udon（車両・座席・VR の入力・同期・武器・生存の状態・走行の演出）に書く。再適用では、書いた後に走行の演出の表示を初期化する（`_ResetDriveDisplay`）。出し直したら、前の車両を表示していたデバッグ UI を新しい車両につなぎ直す |
@@ -292,7 +292,7 @@ sequenceDiagram
 
 これから足す機能の段階と境界の案は [prototype-plan.md](prototype-plan.md)。この文書は今の実装だけを描く。
 
-#7 の全車両リセット（[SPEC](../02_Specifications/SPEC_2026-12-08_全車両リセット.md)。承認済み・未実装）では、開発ワールドのボタンの受付として `YakimaTankResetController`（新設予定）を置き、全体の要求番号を 1 個同期する。車体の同期・生存の状態・武器の同期は、それぞれの状態に、最後に適用した要求番号を 1 個ずつ足して送る。上の図と表には、実装に合わせて入れる。
+#7 の全車両リセット（[SPEC](../02_Specifications/SPEC_2026-12-08_全車両リセット.md)。承認済み。R1 の車両ごとの開始姿勢だけ実装済みで、上の表の `YakimaTankVehicle`・`YakimaTankScenePlacement`・`YakimaTankSceneRegistry` に入れた）では、開発ワールドのボタンの受付として `YakimaTankResetController`（新設予定）を置き、全体の要求番号を 1 個同期する。車体の同期・生存の状態・武器の同期は、それぞれの状態に、最後に適用した要求番号を 1 個ずつ足して送る。上の図と表には、実装に合わせて入れる。
 
 ## そのほかの図
 
