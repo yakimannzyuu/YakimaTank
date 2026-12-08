@@ -94,6 +94,18 @@ namespace Yakimannzyuu.YakimaTank
         public int requestedCount;
         public int rejectedCount;
 
+        /// <summary>表示の初期化（<see cref="_ResetPresentation"/>）を最後に求めた復活の世代。presentationRequests が 0 の間は使わない。</summary>
+        public int presentationGeneration;
+
+        /// <summary>表示の初期化を求めた数。有効な基準ができたときと、世代が変わったときだけ 1 つ増える。</summary>
+        public int presentationRequests;
+
+        /// <summary>
+        /// 求めた表示の初期化を、まだ表示先へ渡していない。表示先の準備ができるまで、最新の世代の 1 件だけを残す。
+        /// 表示先（演出の Udon）へ渡す処理は、#15 の S6 で結線する。それまでは一度求めると立ったまま残る。
+        /// </summary>
+        public bool presentationPending;
+
         private bool _started;
         private bool _hasState;
         private float _lastUsedTime = float.NegativeInfinity;
@@ -112,6 +124,7 @@ namespace Yakimannzyuu.YakimaTank
                 _RequestSend();
             }
 
+            _ResetPresentation();
             _UpdateBar();
         }
 
@@ -258,7 +271,7 @@ namespace Yakimannzyuu.YakimaTank
             _NotifyChanged(true);
         }
 
-        /// <summary>状態が変わったことを、座席（降ろす・乗車の判定）と武器（復活で自分の領域を戻す）へ知らせる。</summary>
+        /// <summary>状態が変わったことを、座席（降ろす・乗車の判定）と武器（復活で自分の領域を戻す）と表示の初期化の入口へ知らせる。</summary>
         private void _NotifyChanged(bool respawned)
         {
             if (respawned && Utilities.IsValid(weapon))
@@ -271,7 +284,30 @@ namespace Yakimannzyuu.YakimaTank
                 seat._OnLifeChanged();
             }
 
+            _ResetPresentation();
             _UpdateBar();
+        }
+
+        /// <summary>
+        /// 表示の初期化の入口（#15 SPEC 1.2）。#7 は、この車両の HP と復活の世代を確定した後に、同じクライアントで直接呼ぶ。同じ世代では何もしない。
+        /// 非オーナーが受ける前の Start の仮の最大 HP は基準にしない。受けた値ではなく、健在を見届けたことにならないため。
+        /// Start の前に届いた状態は、届くたびには求めず、Start で最新の世代だけを求める。途中参加で過去の世代を表示に再演しないため。
+        /// </summary>
+        public void _ResetPresentation()
+        {
+            if (!_started || !(isOwnerMode || _hasState))
+            {
+                return;
+            }
+
+            if (presentationRequests > 0 && presentationGeneration == respawnGeneration)
+            {
+                return;
+            }
+
+            presentationGeneration = respawnGeneration;
+            presentationRequests++;
+            presentationPending = true;
         }
 
         private void _RequestSend()
