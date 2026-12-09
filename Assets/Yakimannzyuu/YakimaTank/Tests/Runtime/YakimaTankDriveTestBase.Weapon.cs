@@ -1,18 +1,21 @@
 using System.Collections;
 using System.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using VRC.SDKBase;
 using VRC.Udon;
 using VRC.Udon.Common;
 using Yakimannzyuu.YakimaTank.Editor;
+using Yakimannzyuu.YakimaTank.Editor.Tests;
+using Effects = Yakimannzyuu.YakimaTank.YakimaTankVehicleEffects;
 using Weapon = Yakimannzyuu.YakimaTank.YakimaTankWeaponSync;
 
 namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 {
     /// <summary>
-    /// 砲塔・装填・発射の同期（仕様書 0.5.0 の 3 節の PlayMode）。
+    /// 砲塔・装填・発射の同期（仕様書 0.5.0 の 3 節の PlayMode）と、発砲の表示（#15 の FX-FIR-01）。
     /// ClientSim は別のクライアントからの受信を再現できないので、受ける状態は <see cref="YakimaTankWeaponSync._AcceptState"/> に直接入れる。
     /// </summary>
     public abstract partial class YakimaTankDriveTestBase
@@ -468,6 +471,283 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Vector3.Distance(seat.transform.position, before), Is.GreaterThan(0.2f), "ずらした位置が砲塔と一緒に回っていない（判定にならない）");
             Assert.That(Quaternion.Angle(seat.transform.rotation, _vehicleRoot.transform.rotation), Is.LessThan(0.01f), "座席が砲塔と一緒に回った");
             Assert.That(Vector3.Distance(Networking.LocalPlayer.GetPosition(), seat.transform.position), Is.LessThan(0.5f), "座った人が座席に付いて行かない");
+        }
+
+        // ---- 発砲の表示（#15 の S4、FX-FIR-01） ----
+
+        private const string FireWorkspaceName = "PlayModeFire";
+
+        /// <summary>発射音の素材の長さ（秒）。装填の 0.5 秒より長くし、次の発射で、鳴っている途中から頭に戻ったのを見分ける。</summary>
+        private const float FireClipSeconds = 2f;
+
+        /// <summary>派生のクラスごとに Setup が呼ばれても、同じ実行の中では 1 回だけ生成する。</summary>
+        private static bool _fireVehicleGenerated;
+
+        /// <summary>
+        /// 閃光と発射音の素材を指定した車両を、Play に入る前に生成する（Play 中に U# の Prefab を作ると Udon に値が入らない）。
+        /// 製品の試験の車両（<see cref="LoadSettings"/>）は演出の素材を空のまま（FX-OPT-01）にしておくため、別に作る。どの派生のクラスもこの車両で流す。
+        /// 閃光の素材は空の GameObject（有効になった回数は試験が <see cref="ActivationRecorder"/> で数える）、発射音は無音の WAV。
+        /// </summary>
+        private static void GenerateFireVehicle()
+        {
+            if (_fireVehicleGenerated)
+            {
+                return;
+            }
+
+            var workspace = new TestWorkspace(FireWorkspaceName);
+            YakimaTankSetupSettings settings = workspace.CreateSettings(workspace.CreateModel());
+            settings.muzzleFlashPrefab = workspace.CreateEffectPrefab("MuzzleFlash");
+            settings.fireClip = workspace.CreateAudioClip("Fire", FireClipSeconds);
+            EditorUtility.SetDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(settings);
+            SetupResult result = YakimaTankSetupService.Generate(settings);
+            if (!result.Succeeded)
+            {
+                throw new System.InvalidOperationException("発砲の試験の車両を生成できません: " + result.Error);
+            }
+
+            _fireVehicleGenerated = true;
+        }
+
+        private static void DisposeFireVehicle()
+        {
+            new TestWorkspace(FireWorkspaceName).Dispose();
+            _fireVehicleGenerated = false;
+        }
+
+        private static YakimaTankSetupSettings FireSettings()
+        {
+            string path = new TestWorkspace(FireWorkspaceName).Folder + "/Settings.asset";
+            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+            Assert.That(settings, Is.Not.Null, "発砲の試験の車両の設定がない（Setup で生成していない）: " + path);
+            return settings;
+        }
+
+        /// <summary>
+        /// 置いた車両の、生成が演出の Udon に渡した発砲の演出（置き場所の FireEffects・閃光・発射音の音源）。閃光には有効化の記録を付ける。
+        /// </summary>
+        private (Transform Place, ActivationRecorder Flash, AudioSource Sound) FireEffectsOf()
+        {
+            UdonBehaviour effects = EffectsUdon;
+            var place = Read<Transform>(effects, nameof(Effects.fireEffects));
+            var flash = Read<GameObject>(effects, nameof(Effects.muzzleFlash));
+            var sound = Read<AudioSource>(effects, nameof(Effects.fireSource));
+            Assert.That(place != null && flash != null && sound != null, Is.True, "生成が発砲の演出を渡していない（判定にならない）");
+            Assert.That(flash.activeSelf, Is.False, "閃光が最初から有効");
+            Assert.That(sound.isPlaying, Is.False, "発射音が最初から鳴っている");
+            return (place, flash.AddComponent<ActivationRecorder>(), sound);
+        }
+
+        /// <summary>
+        /// 発射音の音源が頭から鳴り始めた回数。止まっていた音源が鳴る、または鳴っている途中で再生位置が戻ったら 1 回と数える。
+        /// 音源の Play を数える口はないので、再生位置を読む。<see cref="Poll"/> は、音源が変わり得る所（フレームを待った後・受信を入れた後）ごとに呼ぶ。
+        /// </summary>
+        private sealed class SoundStarts
+        {
+            private readonly AudioSource _source;
+            private bool _playing;
+            private float _seconds;
+
+            public SoundStarts(AudioSource source)
+            {
+                _source = source;
+                _playing = source.isPlaying;
+                _seconds = source.time;
+            }
+
+            public int Count { get; private set; }
+
+            public void Poll()
+            {
+                bool playing = _source.isPlaying;
+                float seconds = _source.time;
+                if (playing && (!_playing || seconds < _seconds))
+                {
+                    Count++;
+                }
+
+                _playing = playing;
+                _seconds = seconds;
+            }
+        }
+
+        /// <summary>seconds 秒（実時間）、フレームごとに発射音を読む。</summary>
+        private static IEnumerator PollSound(SoundStarts starts, float seconds)
+        {
+            float start = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup - start < seconds)
+            {
+                yield return null;
+                starts.Poll();
+            }
+        }
+
+        private static void AssertFireShown(ActivationRecorder flash, SoundStarts starts, int expected, string step)
+        {
+            Assert.That(flash.Count, Is.EqualTo(expected), step + "：閃光を有効にした回数（累計）");
+            Assert.That(starts.Count, Is.EqualTo(expected), step + "：発射音を頭から鳴らした回数（累計）");
+        }
+
+        /// <summary>閃光が有効になった瞬間の姿勢と、発射音の音源の位置が、発射の位置と向きか。</summary>
+        private static void AssertFirePose(ActivationRecorder flash, AudioSource sound, Vector3 position, Vector3 direction, string step)
+        {
+            Assert.That(Vector3.Distance(flash.Position, position), Is.LessThan(1e-3f), step + "：閃光が発射の位置で有効にならない");
+            Assert.That(Vector3.Angle(flash.Forward, direction), Is.LessThan(0.1f), step + "：閃光が発射の向きで有効にならない");
+            Assert.That(Vector3.Distance(sound.transform.position, position), Is.LessThan(1e-3f), step + "：発射音が発射の位置で鳴らない");
+        }
+
+        [UnityTest]
+        public IEnumerator 撃つと砲弾を起動した発射ごとに閃光と発射音を発射の姿勢で1回ずつ出し押し続けても装填ごとに1回だけ出す()
+        {
+            yield return Place(withPlayer: true, settings: FireSettings());
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(w => w.reloadTime = 0.5f));
+            yield return PhysicsSeconds(0.5f);
+            yield return BoardAndHoldFire(false);
+            UdonBehaviour weapon = WeaponUdon;
+            (Transform place, ActivationRecorder flash, AudioSource sound) = FireEffectsOf();
+            var starts = new SoundStarts(sound);
+
+            HoldFire(true);
+            float deadline = Time.realtimeSinceStartup + 1f;
+            while (FireNumber == 0 && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+                starts.Poll();
+            }
+
+            Assert.That(FireNumber, Is.EqualTo(1), "撃っていない（判定にならない）");
+            Assert.That(ActiveShells(_vehicleRoot, true), Is.EqualTo(1), "砲弾を起動していない（判定にならない）");
+            AssertFireShown(flash, starts, 1, "1 発目");
+            Vector3 firePosition = Read<Vector3>(weapon, nameof(Weapon.firePosition));
+            Vector3 fireDirection = Read<Vector3>(weapon, nameof(Weapon.fireDirection));
+            AssertFirePose(flash, sound, firePosition, fireDirection, "1 発目");
+            Assert.That(Vector3.Distance(place.position, firePosition), Is.LessThan(1e-3f), "発砲の演出の置き場所が発射の位置にない");
+
+            float start = Time.realtimeSinceStartup;
+            yield return PollSound(starts, 0.3f);
+            Assert.That(FireNumber, Is.EqualTo(1), "装填の前に撃った（判定にならない）");
+            AssertFireShown(flash, starts, 1, "押し続けて装填の前");
+            Assert.That(sound.time, Is.GreaterThan(0.1f), "発射音の再生が進んでいない（頭から鳴らし直したかを判定できない）");
+
+            yield return PollSound(starts, 0.8f - (Time.realtimeSinceStartup - start));
+            Assert.That(FireNumber, Is.EqualTo(2), "押し続けて、装填が終わっても次を撃たない（判定にならない）");
+            AssertFireShown(flash, starts, 2, "押し続けて装填の後（鳴っている途中でも頭から鳴らし直す）");
+            Debug.Log($"[S4] 操縦側：押し続けて 2 発（装填 0.5 秒）。閃光の有効化 {flash.Count} 回・発射音の頭出し {starts.Count} 回。");
+        }
+
+        [UnityTest]
+        public IEnumerator 受けた発射では初回と同じ番号と古い時刻では閃光と発射音を出さず新しい時刻の違う番号なら飛んでも小さくても受けた姿勢で1回ずつ出す()
+        {
+            yield return Place(withPlayer: true, settings: FireSettings());
+            Session.SetOwner(Session.SpawnRemotePlayer("B"), WeaponObject);
+            yield return null;
+            UdonBehaviour weapon = WeaponUdon;
+            (Transform place, ActivationRecorder flash, AudioSource sound) = FireEffectsOf();
+            var starts = new SoundStarts(sound);
+            var muzzle = Read<Transform>(weapon, nameof(Weapon.muzzle));
+            Vector3 muzzleLocalPosition = muzzle.localPosition;
+            Quaternion muzzleLocalRotation = muzzle.localRotation;
+            var counts = new int[6];
+            float now = Time.realtimeSinceStartup;
+
+            // 観戦側の砲口から、わざとずらした発射の姿勢。今の砲口から算出し直していれば、ここで分かる。
+            // 向きの長さは 0.9（受ける範囲の内）。正規化して使うことも見る。
+            Vector3 position = muzzle.position + new Vector3(0.6f, 0.8f, -0.4f);
+            Vector3 direction = Quaternion.Euler(-8f, 25f, 0f) * muzzle.forward * 0.9f;
+            Assert.That(Vector3.Distance(muzzle.position, position), Is.GreaterThan(0.5f), "砲口と離れていない（判定にならない）");
+            Assert.That(Vector3.Angle(muzzle.forward, direction), Is.GreaterThan(10f), "砲口と向きが違わない（判定にならない）");
+
+            InjectWeapon(weapon, now, 0f, 0f, false, 7, position, direction);
+            starts.Poll();
+            AssertFireShown(flash, starts, 0, "初回の 7");
+            counts[0] = flash.Count;
+
+            InjectWeapon(weapon, now + 0.1f, 0f, 0f, true, 7, position, direction);
+            starts.Poll();
+            AssertFireShown(flash, starts, 0, "同じ 7");
+            counts[1] = flash.Count;
+
+            InjectWeapon(weapon, now + 0.2f, 0f, 0f, false, 10, position, direction);
+            starts.Poll();
+            AssertFireShown(flash, starts, 1, "新しい時刻の 10（番号が 2 以上飛んでも 1 回）");
+            counts[2] = flash.Count;
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(1), "砲弾を出していない（判定にならない）");
+            Assert.That(ActiveShells(_vehicleRoot, false), Is.EqualTo(1), "見た目の砲弾を起動していない（判定にならない）");
+            AssertFirePose(flash, sound, position, direction, "新しい時刻の 10");
+            Assert.That(Vector3.Distance(place.position, position), Is.LessThan(1e-3f), "発砲の演出の置き場所が受けた位置にない");
+            Assert.That(muzzle.localPosition, Is.EqualTo(muzzleLocalPosition), "ゲーム用の砲口を動かした");
+            Assert.That(muzzle.localRotation, Is.EqualTo(muzzleLocalRotation), "ゲーム用の砲口を回した");
+
+            yield return PollSound(starts, 0.2f);
+            Assert.That(sound.time, Is.GreaterThan(0.1f), "発射音の再生が進んでいない（頭から鳴らし直したかを判定できない）");
+            InjectWeapon(weapon, now + 0.15f, 0f, 0f, false, 11, position, direction);
+            starts.Poll();
+            AssertFireShown(flash, starts, 1, "古い時刻の 11");
+            counts[3] = flash.Count;
+            Assert.That(Read<int>(weapon, nameof(Weapon.rejectedCount)), Is.EqualTo(1), "古い時刻を受けた（判定にならない）");
+
+            // 別の人へ所有権が移り、新しい時刻で番号が小さくなった。既存の「番号が違えば出す」の判定に従って 1 回。
+            Session.SetOwner(Session.SpawnRemotePlayer("C"), WeaponObject);
+            yield return null;
+            starts.Poll();
+            Assert.That(sound.time, Is.GreaterThan(0.1f), "発射音の再生が進んでいない（頭から鳴らし直したかを判定できない）");
+            Vector3 otherPosition = muzzle.position + new Vector3(-0.5f, 0.5f, 0.3f);
+            Vector3 otherDirection = Quaternion.Euler(5f, -20f, 0f) * muzzle.forward;
+            InjectWeapon(weapon, now + 0.3f, 0f, 0f, false, 2, otherPosition, otherDirection);
+            starts.Poll();
+            AssertFireShown(flash, starts, 2, "別の所有者の新しい時刻の 2");
+            counts[4] = flash.Count;
+            AssertFirePose(flash, sound, otherPosition, otherDirection, "別の所有者の新しい時刻の 2");
+            Assert.That(muzzle.localPosition, Is.EqualTo(muzzleLocalPosition), "ゲーム用の砲口を動かした");
+            Assert.That(muzzle.localRotation, Is.EqualTo(muzzleLocalRotation), "ゲーム用の砲口を回した");
+
+            InjectWeapon(weapon, now + 0.4f, 0f, 0f, true, 2, otherPosition, otherDirection);
+            starts.Poll();
+            AssertFireShown(flash, starts, 2, "同じ 2 の送り直し");
+            counts[5] = flash.Count;
+            Debug.Log($"[S4] 受信側：初回 7 → 同じ 7 → 新しい時刻の 10 → 古い時刻の 11 → 別の所有者の新しい時刻の 2 → 同じ 2。閃光の有効化（累計）{string.Join("/", counts)}、" +
+                      $"発射音の頭出し（累計）{starts.Count}。");
+        }
+
+        [UnityTest]
+        public IEnumerator 砲弾を起動できない発射では自分の発射でも受けた発射でも閃光と発射音を出さない()
+        {
+            yield return Place(withPlayer: true, settings: FireSettings());
+            UdonBehaviour weapon = WeaponUdon;
+            (_, ActivationRecorder flash, AudioSource sound) = FireEffectsOf();
+            var starts = new SoundStarts(sound);
+            System.Type shellType = Read<System.Array>(weapon, nameof(Weapon.shells)).GetType().GetElementType();
+
+            // 自分の発射：砲弾の配列が空。撃って番号は進むが、砲弾は起動しない。
+            weapon.SetProgramVariable(nameof(Weapon.shells), System.Array.CreateInstance(shellType, 0));
+            yield return BoardAndHoldFire(true);
+            float deadline = Time.realtimeSinceStartup + 1f;
+            while (FireNumber == 0 && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+                starts.Poll();
+            }
+
+            yield return PollSound(starts, 0.2f);
+            Assert.That(FireNumber, Is.EqualTo(1), "撃っていない（判定にならない）");
+            AssertFireShown(flash, starts, 0, "砲弾の配列が空の自分の発射");
+            HoldFire(false);
+            yield return Exit();
+
+            // 受けた発射：砲弾の要素が null。番号が変わって出す判定は通るが、砲弾は起動しない。
+            weapon.SetProgramVariable(nameof(Weapon.shells), System.Array.CreateInstance(shellType, 2));
+            Session.SetOwner(Session.SpawnRemotePlayer("B"), WeaponObject);
+            yield return null;
+            Vector3 position = Read<Transform>(weapon, nameof(Weapon.muzzle)).position;
+            float now = Time.realtimeSinceStartup;
+            InjectWeapon(weapon, now, 0f, 0f, false, 5, position, Vector3.forward);
+            InjectWeapon(weapon, now + 0.1f, 0f, 0f, false, 6, position, Vector3.forward);
+            starts.Poll();
+            Assert.That(Read<int>(weapon, nameof(Weapon.shownFires)), Is.EqualTo(1), "新しい発射を出す判定を通っていない（判定にならない）");
+            AssertFireShown(flash, starts, 0, "砲弾の要素が null の受けた発射");
+            Assert.That(sound.isPlaying, Is.False, "発射音が鳴っている");
+            Debug.Log($"[S4] 起動できない弾：自分の発射 1 発・受けた発射 1 発。閃光の有効化 {flash.Count} 回・発射音の頭出し {starts.Count} 回。");
         }
     }
 }
