@@ -60,7 +60,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>自分の車両の生存の状態。破壊の間は撃たない。復活で自分の領域を戻す。</summary>
         public YakimaTankLife life;
 
-        /// <summary>自分の車両の演出の Udon。発砲の表示を渡す先（#15 の S4）。着弾は S5 で渡す。生成が入れる。</summary>
+        /// <summary>自分の車両の演出の Udon。発砲の表示を渡す先（#15 の S4）。砲弾も、着弾の表示をここへ渡す（S5）。生成が入れる。</summary>
         public YakimaTankVehicleEffects effects;
         public Transform turret;
         public Transform barrel;

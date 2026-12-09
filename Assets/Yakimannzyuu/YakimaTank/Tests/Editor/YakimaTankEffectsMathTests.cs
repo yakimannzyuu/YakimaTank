@@ -819,6 +819,20 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_effects.leftTrackPhase, Is.EqualTo(0.3f).Within(Tolerance));
         }
 
+        // ---- 着弾の向き（#15 の FX-IMP-01） ----
+
+        [Test]
+        public void 着弾の上は法線の向きで法線が使えなければワールドの上()
+        {
+            Assert.That(Effects.ImpactUp(new Vector3(0f, 0f, -3f)), Is.EqualTo(new Vector3(0f, 0f, -1f)), "長さ 3 の法線は長さ 1 の同じ向き");
+            var slanted = new Vector3(1f, 1f, 0f);
+            Assert.That(Vector3.Distance(Effects.ImpactUp(slanted), slanted.normalized), Is.LessThan(1e-6f), "斜めの法線");
+            Assert.That(Effects.ImpactUp(Vector3.zero), Is.EqualTo(Vector3.up), "長さ 0");
+            Assert.That(Effects.ImpactUp(new Vector3(1e-7f, 0f, 0f)), Is.EqualTo(Vector3.up), "長さが 0 に近い");
+            Assert.That(Effects.ImpactUp(new Vector3(float.NaN, 1f, 0f)), Is.EqualTo(Vector3.up), "NaN");
+            Assert.That(Effects.ImpactUp(new Vector3(0f, float.PositiveInfinity, 0f)), Is.EqualTo(Vector3.up), "無限大");
+        }
+
         // ---- 同期しない（FX-DRV-01） ----
 
         [Test]
