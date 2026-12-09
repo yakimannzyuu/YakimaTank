@@ -52,9 +52,12 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             desktop.SendCustomEvent(entry);
         }
 
-        private static void InjectWeapon(UdonBehaviour weapon, float sendTime, float yaw, float pitch, bool loaded, int fireNumber, Vector3 position, Vector3 direction)
+        /// <summary>受ける武器の状態を入れる。applied は #7 の適用済みの番号（既定は初期基準の 0）、format は形式（既定は今の形式）。</summary>
+        private static void InjectWeapon(UdonBehaviour weapon, float sendTime, float yaw, float pitch, bool loaded, int fireNumber, Vector3 position, Vector3 direction,
+            int applied = 0, byte format = Weapon.SyncFormat)
         {
-            weapon.SetProgramVariable(nameof(Weapon.syncFormat), Weapon.SyncFormat);
+            weapon.SetProgramVariable(nameof(Weapon.syncFormat), format);
+            weapon.SetProgramVariable(nameof(Weapon.syncResetApplied), applied);
             weapon.SetProgramVariable(nameof(Weapon.syncYaw), yaw);
             weapon.SetProgramVariable(nameof(Weapon.syncPitch), pitch);
             weapon.SetProgramVariable(nameof(Weapon.syncLoaded), loaded);

@@ -50,9 +50,12 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             life.SendCustomEvent(nameof(Life._AcceptHit));
         }
 
-        private static void InjectLife(UdonBehaviour life, float sendTime, int health, int generation, int[] players, int[] numbers)
+        /// <summary>受ける生存の状態を入れる。applied は #7 の適用済みの番号（既定は初期基準の 0）、format は形式（既定は今の形式）。</summary>
+        private static void InjectLife(UdonBehaviour life, float sendTime, int health, int generation, int[] players, int[] numbers, int applied = 0,
+            byte format = Life.SyncFormat)
         {
-            life.SetProgramVariable(nameof(Life.syncFormat), Life.SyncFormat);
+            life.SetProgramVariable(nameof(Life.syncFormat), format);
+            life.SetProgramVariable(nameof(Life.syncResetApplied), applied);
             life.SetProgramVariable(nameof(Life.syncHealth), health);
             life.SetProgramVariable(nameof(Life.syncRespawnGeneration), generation);
             life.SetProgramVariable(nameof(Life.syncHitPlayers), players);
