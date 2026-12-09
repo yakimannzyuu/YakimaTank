@@ -10,6 +10,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 生存の状態（仕様書 0.6.0）。ルートに置き、車体のオーナーが書く（所有権の移動が車体と同時に済む）。
     /// HP・復活の世代・撃った車両ごとに処理した命中・全車両リセットの適用済みの番号（#7）を、変わったときだけ送る。車体の同期に混ぜないのは、送る頻度が違うため。
     /// 撃った人のクライアントが命中の申告をオーナーへ送り、オーナーが確かめて HP を引く。0 で破壊、待ち時間の後に最初の位置で復活する。
+    /// 全体リセット（#7）は、復活と同じ本体で世代・HP・待ち時間を戻す（車体は車体の同期が戻す）。
     /// HP のバーは、各クライアントが同期変数の HP から長さを決める（同期しない見た目）。計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
@@ -146,9 +147,10 @@ namespace Yakimannzyuu.YakimaTank
                 _RequestSend();
             }
 
+            // 表示の初期化より先に要求を照合する。Start の前に知った R を適用するなら、表示には適用後の最新の世代だけを求める（FX-RST-01）。
+            _CheckReset();
             _ResetPresentation();
             _UpdateBar();
-            _CheckReset();
         }
 
         private bool _IsLocalOwner()
@@ -215,8 +217,10 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>
         /// 要求を照合し直す（受付の知らせ・Start・所有権の確定・送れなかったときに呼ぶ）。適用の直前にも実際のオーナーかを確かめる。
-        /// 初期化の本体（HP・世代・復活の待ち時間）は R3 で、ここから呼んで、終えたら _CompleteReset を呼ぶ。
-        /// それまではここで適用済みにしない。適用済みの番号は、実際の初期化を終えた印にするため。
+        /// 初期化の本体は通常の復活と共用する（_Renew：世代を 1 つ進め、最大 HP、復活の待ち時間 0。処理した命中は残す）。
+        /// 破壊中なら待ち時間も 0 にして健在に戻すので、予定していた通常の復活は起きない（SPEC §5）。
+        /// 車体は戻さない。車体の同期が自分の R で 1 回だけ戻す（SPEC §4 の二重のワープを避ける）。
+        /// HP・世代と適用済みの番号を確定してから、既存の通知（_NotifyChanged）で表示の初期化の入口を通す（FX-RST-01）。
         /// </summary>
         public void _CheckReset()
         {
@@ -227,9 +231,12 @@ namespace Yakimannzyuu.YakimaTank
 
             resetApplying = resetRequest;
             resetStarts++;
+            _Renew();
+            _CompleteReset();
+            _NotifyChanged(true);
         }
 
-        /// <summary>初期化を終えたときに呼ぶ。始めた R を適用済みにして、HP・世代と同じ送信で送る。所有権を失っていたら書かない。</summary>
+        /// <summary>初期化を終えたときに呼ぶ（_CheckReset が HP・世代を確定した直後）。始めた R を適用済みにして、HP・世代と同じ送信で送る。所有権を失っていたら書かない。</summary>
         public void _CompleteReset()
         {
             if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
@@ -338,9 +345,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>復活。車体のオーナーが、破壊から待ち時間の後に行う。処理した命中はそのまま残す。</summary>
         private void _Respawn()
         {
-            respawnGeneration++;
-            health = MaxHealthPoints(maxHealth);
-            respawnTimer = 0f;
+            _Renew();
             if (Utilities.IsValid(vehicle))
             {
                 vehicle._Respawn();
@@ -348,6 +353,14 @@ namespace Yakimannzyuu.YakimaTank
 
             _RequestSend();
             _NotifyChanged(true);
+        }
+
+        /// <summary>通常の復活と全体リセット（#7）が共用する初期化の本体。世代を 1 つ進め、最大 HP、復活の待ち時間 0。</summary>
+        private void _Renew()
+        {
+            respawnGeneration++;
+            health = MaxHealthPoints(maxHealth);
+            respawnTimer = 0f;
         }
 
         /// <summary>状態が変わったことを、座席（降ろす・乗車の判定）と武器（復活で自分の領域を戻す）と表示の初期化の入口へ知らせる。</summary>
@@ -368,7 +381,7 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// 表示の初期化の入口（#15 SPEC 1.2）。#7 は、この車両の HP と復活の世代を確定した後に、同じクライアントで直接呼ぶ。同じ世代では何もしない。
+        /// 表示の初期化の入口（#15 SPEC 1.2）。#7 は、この車両の HP・復活の世代・適用済みの番号を確定した後に、既存の通知（_NotifyChanged）から通す。同じ世代では何もしない。
         /// 非オーナーが受ける前の Start の仮の最大 HP は基準にしない。受けた値ではなく、健在を見届けたことにならないため。
         /// Start の前に届いた状態は、届くたびには求めず、Start で最新の世代だけを求める。途中参加で過去の世代を表示に再演しないため。
         /// </summary>
