@@ -34,15 +34,20 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         {
             yield return Place(withPlayer: true);
             _other = YakimaTankPlayTuning.Spawn(_prefab, _vehicleRoot.transform.position + new Vector3(30f, 0f, 0f), _vehicleRoot.transform.rotation);
-            GameObject registry = SpawnRegistry(_vehicleRoot, _other);
-            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(ResetPrefabPath);
-            Assert.That(prefab, Is.Not.Null, "受付の Prefab がない");
-            _reset = YakimaTankPlayTuning.Spawn(prefab, Vector3.zero, Quaternion.identity).GetComponent<UdonBehaviour>();
-            _reset.SetProgramVariable(nameof(Reset.registry), registry.GetComponent<UdonBehaviour>());
+            SpawnReset(SpawnRegistry(_vehicleRoot, _other));
             yield return PhysicsSeconds(0.5f);
             Assert.That(Flag(_reset, nameof(Reset.isOwnerMode)), Is.True, "受付のオーナーで始まっていない（判定にならない）");
             Assert.That(RequestNumber, Is.EqualTo(0), "受付のオーナーが初期基準の 0 から始めていない（判定にならない）");
             Assert.That(CallReturning<bool>(_reset, nameof(Reset._TargetsReady)), Is.True, "一覧の 2 台に 3 領域がそろっていない（判定にならない）");
+        }
+
+        /// <summary>一覧を参照する受付を置く。置いた端末（ローカルのプレイヤー）がオーナー。</summary>
+        private void SpawnReset(GameObject registry)
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(ResetPrefabPath);
+            Assert.That(prefab, Is.Not.Null, "受付の Prefab がない");
+            _reset = YakimaTankPlayTuning.Spawn(prefab, Vector3.zero, Quaternion.identity).GetComponent<UdonBehaviour>();
+            _reset.SetProgramVariable(nameof(Reset.registry), registry.GetComponent<UdonBehaviour>());
         }
 
         /// <summary>車体の同期・生存の状態・武器の同期の順。</summary>
@@ -228,6 +233,35 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator 受付のオーナーは状態を受けていない領域が残る間はRが0でも要求を待たせ番号がそろうと1件だけ進める()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            GameObject clone = CloneBeforeStart(a);
+            yield return StartClone();
+            SpawnReset(SpawnRegistry(_vehicleRoot, clone));
+            yield return PhysicsSeconds(0.5f);
+            Assert.That(Flag(_reset, nameof(Reset.isOwnerMode)), Is.True, "受付のオーナーで始まっていない（判定にならない）");
+            AssertRegions(clone, nameof(Sync.resetApplied), Reset.Unknown, "A の車両の状態をまだ受けていない（判定にならない）");
+
+            // 受付を引き継いだ直後など、R も領域の番号もそろっていない画面に、古い基準 0 の要求が届いた。
+            InjectRequest(a.playerId, 0);
+            Assert.That(Read<int>(_reset, nameof(Reset.lastRequestResult)), Is.EqualTo(Reset.RequestHold), "番号がそろう前に R=0 を完了とみなした");
+            yield return WaitRealtime(Reset.HeldRecheckInterval + 0.3f);
+            Assert.That(RequestNumber, Is.EqualTo(0), "番号がそろう前に R が進んだ");
+
+            InjectApplied(clone, a.playerId, Time.realtimeSinceStartup, 0);
+            float deadline = Time.realtimeSinceStartup + 3f;
+            while (RequestNumber < 1 && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+            }
+
+            Assert.That(RequestNumber, Is.EqualTo(1), "番号がそろっても待たせた要求で R が進まない");
+            Assert.That(Read<int>(_reset, nameof(Reset.acceptedRequests)), Is.EqualTo(1), "受理した数");
+        }
+
+        [UnityTest]
         public IEnumerator 受付の所有者が受理の前に代わると押した端末が同じ基準で送り直し1件だけ受理され遅れて届いた送り直しは合流する()
         {
             yield return PlaceWithReset();
@@ -336,6 +370,26 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AssertRegions(_vehicleRoot, nameof(Sync.resetApplied), 0, "権限を失った領域が適用済みを書いた");
             AssertRegions(_vehicleRoot, nameof(Sync.resetApplying), 0, "権限を失った領域が始めた適用を手放さない");
             Assert.That(Read<int>(life, nameof(Life.requestedCount)), Is.EqualTo(lifeRequests), "権限を失った Life が送る要求をした");
+
+            // 所有権の通知が届く前（オーナーの印と始めた適用が残っている間）に初期化を終えても、実際のオーナーでなければ書かない。
+            foreach (UdonBehaviour region in Regions(_vehicleRoot))
+            {
+                region.SetProgramVariable(nameof(Sync.isOwnerMode), true);
+                region.SetProgramVariable(nameof(Sync.resetApplying), 1);
+            }
+
+            Complete(Regions(_vehicleRoot));
+            int[] applied = Counts(_vehicleRoot, nameof(Sync.resetApplied));
+            int requests = Read<int>(life, nameof(Life.requestedCount));
+
+            // 作ったオーナーの印は、次のフレームの Update で送る側の処理に入らないように戻してから判定する。
+            foreach (UdonBehaviour region in Regions(_vehicleRoot))
+            {
+                region.SetProgramVariable(nameof(Sync.isOwnerMode), false);
+            }
+
+            Assert.That(applied, Is.EqualTo(new[] { 0, 0, 0 }), "所有権の通知の前に、実際のオーナーでない領域が適用済みを書いた（車体・Life・武器）");
+            Assert.That(requests, Is.EqualTo(lifeRequests), "所有権の通知の前に、実際のオーナーでない Life が送る要求をした");
         }
 
         [UnityTest]

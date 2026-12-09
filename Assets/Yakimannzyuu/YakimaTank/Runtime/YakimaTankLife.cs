@@ -127,6 +127,7 @@ namespace Yakimannzyuu.YakimaTank
         public int resetStarts;
 
         private bool _started;
+        private bool _retryScheduled;
         private bool _hasState;
         private float _lastUsedTime = float.NegativeInfinity;
 
@@ -481,12 +482,20 @@ namespace Yakimannzyuu.YakimaTank
             }
         }
 
-        /// <summary>送れなかった状態は、少し置いて送り直す（HP・世代と組の適用済みの番号を落とさないため）。そのときに要求も照合し直す。</summary>
+        /// <summary>
+        /// 送れなかった状態は、少し置いて送り直す（HP・世代と組の適用済みの番号を落とさないため）。そのときに要求も照合し直す。
+        /// 失敗が重なっても送り直しの予約は 1 つにまとめる。
+        /// </summary>
         public override void OnPostSerialization(SerializationResult result)
         {
             if (!result.success)
             {
-                SendCustomEventDelayedSeconds(nameof(_RetrySend), RetryDelay);
+                if (!_retryScheduled)
+                {
+                    _retryScheduled = true;
+                    SendCustomEventDelayedSeconds(nameof(_RetrySend), RetryDelay);
+                }
+
                 return;
             }
 
@@ -495,6 +504,7 @@ namespace Yakimannzyuu.YakimaTank
 
         public void _RetrySend()
         {
+            _retryScheduled = false;
             _RequestSend();
             _CheckReset();
         }

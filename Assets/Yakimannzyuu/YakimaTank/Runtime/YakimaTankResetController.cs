@@ -22,6 +22,12 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>番号を知らない（受付の R を受けていない・領域の状態を受けていない）。0 は「手動リセット 0 件」で、知らないこととは別。</summary>
         public const int Unknown = -1;
 
+        /// <summary>
+        /// R と適用済みの番号の上限。人が押す回数では届かない値で、壊れた値・書き換えられた大きな値で R が int の最大を越えて負に戻るのを防ぐ。
+        /// 状態が R より先に届く経路があるので、受けた番号を今の R で抑えることはできない。
+        /// </summary>
+        public const int MaxRequest = 1000000;
+
         /// <summary>要求の 1 秒あたりの回数の上限。押すのは人で、送り直しは受付の所有権が移ったときと押し直したときだけ。</summary>
         public const int MaxRequestsPerSecond = 5;
 
@@ -46,6 +52,9 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>基準は今の R と同じだが、前の R がまだ全車で適用されていない。完了を見届けてから R を進める。</summary>
         public const int RequestHold = 7;
+
+        /// <summary>R が上限に達していて、もう進められない。</summary>
+        public const int RequestLimit = 8;
 
         [Header("シーンの参照（R5 の配置で入れる）")]
         public YakimaTankVehicleRegistry registry;
@@ -90,6 +99,7 @@ namespace Yakimannzyuu.YakimaTank
         private bool _started;
         private int _sentOwner = NoPlayer;
         private bool _recheckScheduled;
+        private bool _retryScheduled;
 
         private void Start()
         {
@@ -214,7 +224,7 @@ namespace Yakimannzyuu.YakimaTank
                 return true;
             }
 
-            if (request < 0 || !_IsComplete(request))
+            if (!_IsComplete())
             {
                 return false;
             }
@@ -266,7 +276,7 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             bool sender = incomingRequestPlayer != NoPlayer && Utilities.IsValid(VRCPlayerApi.GetPlayerById(incomingRequestPlayer));
-            int result = ClassifyRequest(owner, sender, _TargetsReady(), incomingRequestBase, request, _IsComplete(request));
+            int result = ClassifyRequest(owner, sender, _TargetsReady(), incomingRequestBase, request, _IsComplete());
             lastRequestResult = result;
             if (result == RequestUse)
             {
@@ -348,7 +358,7 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            if (_IsComplete(request))
+            if (_IsComplete())
             {
                 _Issue();
                 return;
@@ -451,15 +461,13 @@ namespace Yakimannzyuu.YakimaTank
             return count;
         }
 
-        /// <summary>この端末から見て、R が全車で完了している（R が 0 なら、対象がそろっていれば完了。R を知らなければ完了でない）。</summary>
-        private bool _IsComplete(int value)
+        /// <summary>
+        /// この端末から見て、今の R が全車で完了している。R が 0 でも、状態を受けていない（番号が未知の）領域が残れば完了でない。
+        /// 受付を引き継いだ直後に、R と領域の番号がそろう前の画面で次の R を出さないため（SPEC §3 の 4）。
+        /// </summary>
+        private bool _IsComplete()
         {
-            if (value < 0 || !_TargetsReady())
-            {
-                return false;
-            }
-
-            return value == 0 || _CountApplied() == registry.vehicles.Length;
+            return request >= 0 && _TargetsReady() && _CountApplied() == registry.vehicles.Length;
         }
 
         /// <summary>この端末が知る、領域が適用済みとして公開した番号の最大。知らなければ Unknown。</summary>
@@ -511,6 +519,7 @@ namespace Yakimannzyuu.YakimaTank
 
         public void _RetrySend()
         {
+            _retryScheduled = false;
             _RequestSend();
         }
 
@@ -525,12 +534,17 @@ namespace Yakimannzyuu.YakimaTank
             syncRequest = request;
         }
 
-        /// <summary>送れなかった R は、少し置いて送り直す（受理した押下を落とさないため）。</summary>
+        /// <summary>送れなかった R は、少し置いて送り直す（受理した押下を落とさないため）。失敗が重なっても送り直しの予約は 1 つにまとめる。</summary>
         public override void OnPostSerialization(SerializationResult result)
         {
             if (!result.success)
             {
-                SendCustomEventDelayedSeconds(nameof(_RetrySend), RetryDelay);
+                if (!_retryScheduled)
+                {
+                    _retryScheduled = true;
+                    SendCustomEventDelayedSeconds(nameof(_RetrySend), RetryDelay);
+                }
+
                 return;
             }
 
@@ -608,22 +622,27 @@ namespace Yakimannzyuu.YakimaTank
                 return RequestAhead;
             }
 
+            if (current >= MaxRequest)
+            {
+                return RequestLimit;
+            }
+
             return complete ? RequestUse : RequestHold;
         }
 
-        /// <summary>受けた R を使うか。形式が同じ・送ったことのある値（0 以上）・知っている R より小さくない。</summary>
+        /// <summary>受けた R を使うか。形式が同じ・送ったことのある値（0 以上）・上限以下・知っている R より小さくない。</summary>
         public static bool IsValidState(byte format, int received, int known)
         {
-            return format == SyncFormat && received >= 0 && received >= known;
+            return format == SyncFormat && received >= 0 && received <= MaxRequest && received >= known;
         }
 
         /// <summary>
-        /// 領域の状態に載った適用済みの番号を使うか。0 以上（-1 はオーナーが一度も送っていない既定値）で、受理済みの番号より小さくない。
+        /// 領域の状態に載った適用済みの番号を使うか。0 以上（-1 はオーナーが一度も送っていない既定値）・上限以下で、受理済みの番号より小さくない。
         /// 受理済みより古い番号の状態は、送った時刻が新しくても、送った人が新しいオーナーでも、新しい結果へ戻さない。
         /// </summary>
         public static bool IsAppliedValid(int applied, int accepted)
         {
-            return applied >= 0 && applied >= accepted;
+            return applied >= 0 && applied <= MaxRequest && applied >= accepted;
         }
 
         /// <summary>

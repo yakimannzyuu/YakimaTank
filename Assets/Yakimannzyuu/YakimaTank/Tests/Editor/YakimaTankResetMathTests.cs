@@ -79,6 +79,18 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 上限を超えた番号とRは使わず受付は上限のRから先へ進めない()
+        {
+            Assert.That(Reset.IsAppliedValid(Reset.MaxRequest, 0), Is.True, "上限ちょうどの適用済みの番号");
+            Assert.That(Reset.IsAppliedValid(Reset.MaxRequest + 1, 0), Is.False, "上限を超えた適用済みの番号");
+            Assert.That(Reset.IsAppliedValid(int.MaxValue, 0), Is.False, "int の最大の適用済みの番号");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, Reset.MaxRequest, 0), Is.True, "上限ちょうどの R");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, Reset.MaxRequest + 1, 0), Is.False, "上限を超えた R");
+            Assert.That(Classify(baseRequest: Reset.MaxRequest, current: Reset.MaxRequest), Is.EqualTo(Reset.RequestLimit), "上限の R から先");
+            Assert.That(Classify(baseRequest: Reset.MaxRequest - 1, current: Reset.MaxRequest - 1), Is.EqualTo(Reset.RequestUse), "上限の 1 つ手前からは進める");
+        }
+
+        [Test]
         public void 領域の適用済みの番号は0以上で受理済みより小さくないときだけ使う()
         {
             Assert.That(Reset.IsAppliedValid(0, Reset.Unknown), Is.True);
