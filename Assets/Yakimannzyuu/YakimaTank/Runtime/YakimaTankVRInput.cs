@@ -53,12 +53,28 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         private bool _waitFireRelease;
 
+        /// <summary>全体リセット（#7）の後、握ったままのグリップを離すまで握っていないとみなす（離して握り直したときを新しい基準にする）。</summary>
+        private bool _waitLeftGripRelease;
+        private bool _waitRightGripRelease;
+
         public void _SetActive(bool active)
         {
             isActive = active;
             _leftGripped = false;
             _rightGripped = false;
             _waitFireRelease = true;
+            _waitLeftGripRelease = false;
+            _waitRightGripRelease = false;
+        }
+
+        /// <summary>
+        /// 全体リセット（#7）の後に座席が入力を戻すとき、_SetActive(true) の後に呼ぶ。両手のグリップを、一度離して握り直すまで基準にしない（SPEC §5）。
+        /// 乗ったときは呼ばない（乗ったときの決まりは変えない）。
+        /// </summary>
+        public void _WaitGripRelease()
+        {
+            _waitLeftGripRelease = true;
+            _waitRightGripRelease = true;
         }
 
         private void Update()
@@ -79,7 +95,13 @@ namespace Yakimannzyuu.YakimaTank
             VRCPlayerApi.TrackingData left = player.GetTrackingData(VRCPlayerApi.TrackingDataType.LeftHand);
             Vector3 leftPosition = toBody * (left.position - vehicleBody.position);
             Quaternion leftRotation = toBody * left.rotation;
-            bool leftGripped = IsPressed(Input.GetAxisRaw(LeftGripAxis), gripThreshold);
+            bool leftPressed = IsPressed(Input.GetAxisRaw(LeftGripAxis), gripThreshold);
+            if (!leftPressed)
+            {
+                _waitLeftGripRelease = false;
+            }
+
+            bool leftGripped = leftPressed && !_waitLeftGripRelease;
             if (leftGripped && !_leftGripped)
             {
                 _leftOrigin = leftPosition;
@@ -95,7 +117,13 @@ namespace Yakimannzyuu.YakimaTank
 
             VRCPlayerApi.TrackingData right = player.GetTrackingData(VRCPlayerApi.TrackingDataType.RightHand);
             Quaternion rightRotation = toBody * right.rotation;
-            bool rightGripped = IsPressed(Input.GetAxisRaw(RightGripAxis), gripThreshold);
+            bool rightPressed = IsPressed(Input.GetAxisRaw(RightGripAxis), gripThreshold);
+            if (!rightPressed)
+            {
+                _waitRightGripRelease = false;
+            }
+
+            bool rightGripped = rightPressed && !_waitRightGripRelease;
             if (rightGripped && !_rightGripped)
             {
                 _rightOriginRotation = rightRotation;

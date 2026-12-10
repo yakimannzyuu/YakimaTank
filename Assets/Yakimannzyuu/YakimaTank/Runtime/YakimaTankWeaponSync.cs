@@ -10,6 +10,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 武器の同期（仕様書 0.5.0）。ルートの子の `Weapon` に置き、車体とは別の所有権の領域にする（将来、武器だけを砲手に渡せる）。
     /// オーナーは入力から砲塔と砲身を回し、装填して撃ち、角度・装填・発射の番号と砲口・全車両リセットの適用済みの番号（#7）を送る。オーナー以外は最新の角度へ寄せ、
     /// 発射の番号が変わったら見た目の砲弾を出す。命中を数えるのは撃った人のクライアントの砲弾だけで、当たった車両の生存の状態へ申告する（0.6.0）。
+    /// 全体リセット（#7）では、オーナーが自分の R で角度・装填を 1 回だけ戻し、各端末が境界の前の R の砲弾を止める（D2-A）。
     /// 計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
@@ -124,6 +125,12 @@ namespace Yakimannzyuu.YakimaTank
         public int hitCount;
         public int sentHits;
 
+        /// <summary>当たったが、全体リセットの境界をまたいだので申告しなかった数（<see cref="YakimaTankResetController.ShouldReportHit"/>。テストと確かめ用）。</summary>
+        public int droppedHits;
+
+        /// <summary>オーナーが角度・装填を初期値に戻した数（通常の復活と全体リセット。テストと確かめ用）。</summary>
+        public int rearms;
+
         /// <summary>受付から知らされた最新の R。同期しない（受付の R から各端末が知る）。</summary>
         [Header("全体リセット（#7。実行中に変わる）")]
         public int resetRequest;
@@ -148,6 +155,9 @@ namespace Yakimannzyuu.YakimaTank
         private float _sentYaw;
         private float _sentPitch;
         private int _nextShell;
+
+        /// <summary>復活の通知で最後に見た、自分の車両の Life の適用済みの番号。進んだ通知は手動リセットによる世代の変化とみなす。</summary>
+        private int _lifeResetSeen = YakimaTankResetController.Unknown;
 
         // Start の前に届いた状態（仕様書 0.6.2 の 1.4）。印と、送った時刻が最新の有効な 1 つ。
         private bool _earlyReceived;
@@ -267,21 +277,43 @@ namespace Yakimannzyuu.YakimaTank
             resetApplying = resetApplied;
         }
 
-        /// <summary>受付が、この端末が知った R を知らせる。オーナーでなくても覚えておき、オーナーになったときに適用する。</summary>
+        /// <summary>
+        /// 受付が、この端末が知った R を知らせる。オーナーでなくても覚えておき、オーナーになったときに適用する。
+        /// 新しい R を知ったら（手動リセットの境界を受けたら）、その前の R の砲弾を止める（D2-A）。同じ R の知らせ直しでは止めない。
+        /// </summary>
         public void _OnResetRequested(int requestValue)
         {
             if (requestValue > resetRequest)
             {
                 resetRequest = requestValue;
+                _StopShellsBefore(requestValue);
             }
 
             _CheckReset();
         }
 
         /// <summary>
+        /// 前の R の砲弾（自分の数える弾も、ほかの人の発射の見た目の弾も）を止める（SPEC §6）。止めるだけで、命中の申告も着弾も出さない。
+        /// 通常の復活では呼ばない（復活をまたいだ弾と相打ちは有効）。新しい R の弾（状態が R より先に届いて出した弾）は止めない。
+        /// </summary>
+        private void _StopShellsBefore(int requestValue)
+        {
+            for (int index = 0; index < shells.Length; index++)
+            {
+                YakimaTankShell shell = shells[index];
+                if (Utilities.IsValid(shell) && shell.active && YakimaTankResetController.IsBeforeReset(shell.resetNumber, requestValue))
+                {
+                    shell._Stop();
+                }
+            }
+        }
+
+        /// <summary>
         /// 要求を照合し直す（受付の知らせ・Start・所有権の確定・送れなかったときに呼ぶ）。適用の直前にも実際のオーナーかを確かめる。
-        /// 初期化の本体（角度・装填）は R4 で、ここから呼んで、終えたら _CompleteReset を呼ぶ。
-        /// それまではここで適用済みにしない。適用済みの番号は、実際の初期化を終えた印にするため。
+        /// 初期化の本体は通常の復活と共用する（<see cref="_Rearm"/>：左右 0・上下は 0 を動ける範囲に収めた角度・装填済み・装填の時間 0）。
+        /// 加えて前の発射の位置と向きを 0 にし、新しい R の最初の状態で、前の発射を受け損ねた人の画面に前の発射を出させない（SPEC §6）。
+        /// 発射の番号と自分の最後の番号は残す。初期化は失敗しないので、同じ呼出しの中で適用済みにして、角度・装填と同じ送信で送る。
+        /// 手動リセットの武器の初期化はここだけで行い、Life の世代の通知（_OnRespawned）では戻さない（二重の再装填・再照準を避ける）。
         /// </summary>
         public void _CheckReset()
         {
@@ -292,9 +324,13 @@ namespace Yakimannzyuu.YakimaTank
 
             resetApplying = resetRequest;
             resetStarts++;
+            _Rearm();
+            firePosition = Vector3.zero;
+            fireDirection = Vector3.zero;
+            _CompleteReset();
         }
 
-        /// <summary>初期化を終えたときに呼ぶ。始めた R を適用済みにして、角度・装填と同じ送信で送る。所有権を失っていたら書かない。</summary>
+        /// <summary>初期化を終えたときに呼ぶ（_CheckReset が角度・装填を戻した直後）。始めた R を適用済みにして、角度・装填と同じ送信で送る。所有権を失っていたら書かない。</summary>
         public void _CompleteReset()
         {
             if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
@@ -324,18 +360,34 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 生存の状態が、復活の世代が変わったのを見て呼ぶ。武器のオーナーなら、自分の領域（角度・装填）を初期値に戻して送る。
         /// ほかの人の画面は、武器の同期で戻る。飛んでいる自分の砲弾は残す（相打ちがある）。
+        /// 世代の変化に手動リセットが入っている（Life の適用済みの番号が進んだ）ときは戻さない。武器は自分の R で 1 回だけ戻すので、
+        /// 武器が先に戻して撃ち直した後に Life の通知が届いても、新しい照準・装填を戻さない（SPEC §4 の④。Life が先に届いたら、武器は R を受けたときに戻す）。
         /// </summary>
         public void _OnRespawned()
         {
-            if (!isOwnerMode)
+            int lifeApplied = Utilities.IsValid(life) ? life.resetApplied : YakimaTankResetController.Unknown;
+            bool manual = YakimaTankResetController.IsManualRenewal(lifeApplied, _lifeResetSeen);
+            if (lifeApplied > _lifeResetSeen)
+            {
+                _lifeResetSeen = lifeApplied;
+            }
+
+            if (!isOwnerMode || manual)
             {
                 return;
             }
 
+            _Rearm();
+        }
+
+        /// <summary>通常の復活と全体リセット（#7）が共用する武器の初期化の本体。角度・装填を初期値に戻し、すぐに送る。</summary>
+        private void _Rearm()
+        {
             yaw = 0f;
             pitch = Mathf.Clamp(0f, gunPitchMin, gunPitchMax);
             loaded = true;
             reloadTimer = 0f;
+            rearms++;
             _pendingSend = true;
             _ApplyAngles();
         }
@@ -420,11 +472,12 @@ namespace Yakimannzyuu.YakimaTank
             Transform from = Utilities.IsValid(muzzle) ? muzzle : transform;
             firePosition = from.position;
             fireDirection = from.forward;
-            _LaunchShell(firePosition, fireDirection, true, fireNumber);
+            _LaunchShell(firePosition, fireDirection, true, fireNumber, resetApplied);
             _pendingSend = true;
         }
 
-        private void _LaunchShell(Vector3 position, Vector3 direction, bool counting, int number)
+        /// <summary>砲弾を出す。reset は発射元の適用済みの R（自分の発射は自分の番号、ほかの人の発射は受けた状態の番号）。</summary>
+        private void _LaunchShell(Vector3 position, Vector3 direction, bool counting, int number, int reset)
         {
             if (shells.Length == 0)
             {
@@ -447,15 +500,16 @@ namespace Yakimannzyuu.YakimaTank
             YakimaTankShell shell = shells[chosen];
             if (Utilities.IsValid(shell))
             {
-                shell._Launch(position, direction * shellSpeed, counting, number);
+                shell._Launch(position, direction * shellSpeed, counting, number, reset);
             }
         }
 
         /// <summary>
         /// 撃った人のクライアントの砲弾が、ほかの車両の命中用のトリガーに当たったときに呼ぶ。当たった車両の生存の状態のオーナーへ、
         /// 撃った車両の番号・発射の番号・いま見えている相手の復活の世代を申告する（仕様書 0.6.0 の 1.2）。送り直さない。
+        /// shellReset は砲弾を撃ったときの R。弾の R・この端末が知る R・相手の Life の適用済みの番号がそろわなければ申告しない（#7 SPEC §6。申告の引数は変えない）。
         /// </summary>
-        public void _OnShellHit(YakimaTankHitbox hitbox, int number)
+        public void _OnShellHit(YakimaTankHitbox hitbox, int number, int shellReset)
         {
             if (!Utilities.IsValid(hitbox) || !Utilities.IsValid(hitbox.vehicle))
             {
@@ -468,6 +522,12 @@ namespace Yakimannzyuu.YakimaTank
             int shooter = Utilities.IsValid(vehicleSync) ? vehicleSync.vehicleIndex : NoVehicle;
             if (!Utilities.IsValid(target) || shooter < 0)
             {
+                return;
+            }
+
+            if (!YakimaTankResetController.ShouldReportHit(shellReset, resetRequest, target.resetApplied))
+            {
+                droppedHits++;
                 return;
             }
 
@@ -609,9 +669,13 @@ namespace Yakimannzyuu.YakimaTank
             _targetYaw = stateYaw;
             _targetPitch = statePitch;
             loaded = stateLoaded;
-            if (ShouldShowFire(first, number, fireNumber) && direction.sqrMagnitude > 0.25f)
+
+            // この端末が知る R より前の R の状態からは発射を出さない（境界の前の弾は止めたので、遅れて届いた前の発射も出さない。SPEC §6）。
+            // 向きが 0 の状態（全体リセットの最初の状態）も出さない。番号は覚える。
+            bool current = !YakimaTankResetController.IsBeforeReset(applied, resetRequest);
+            if (current && ShouldShowFire(first, number, fireNumber) && direction.sqrMagnitude > 0.25f)
             {
-                _LaunchShell(position, direction.normalized, false, number);
+                _LaunchShell(position, direction.normalized, false, number, applied);
                 shownFires++;
             }
 
