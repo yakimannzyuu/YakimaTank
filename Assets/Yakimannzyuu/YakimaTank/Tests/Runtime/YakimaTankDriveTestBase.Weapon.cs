@@ -535,10 +535,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         private static bool _fireVehicleGenerated;
 
         /// <summary>
-        /// 閃光・発射音・着弾の素材を指定した車両を、Play に入る前に生成する（Play 中に U# の Prefab を作ると Udon に値が入らない）。
+        /// 閃光・発射音・着弾・破壊の表示の素材を指定した車両を、Play に入る前に生成する（Play 中に U# の Prefab を作ると Udon に値が入らない）。
         /// 製品の試験の車両（<see cref="LoadSettings"/>）は演出の素材を空のまま（FX-OPT-01）にしておくため、別に作る。どの派生のクラスもこの車両で流す。
         /// 閃光の素材は空の GameObject（有効になった回数は試験が <see cref="ActivationRecorder"/> で数える）、発射音は無音の WAV。
         /// 着弾の素材は、子に Play On Awake の 3D の音源（無音の WAV）を持つ空の GameObject（S5）。
+        /// 破壊中の素材は、子にループする Play On Awake の音源を、撃破の素材は、子にループしない長めの Play On Awake の音源を持つ空の GameObject（S6）。
         /// </summary>
         private static void GenerateFireVehicle()
         {
@@ -554,6 +555,16 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AudioClip impactClip = workspace.CreateAudioClip("ImpactSound", ImpactClipSeconds);
             settings.impactEffectPrefab = workspace.CreateEffectPrefab("Impact", withSound: true,
                 edit: root => root.GetComponentInChildren<AudioSource>().clip = impactClip);
+            AudioClip smokeClip = workspace.CreateAudioClip("SmokeSound", 1f);
+            settings.destroyedEffectPrefab = workspace.CreateEffectPrefab("Destroyed", withSound: true, edit: root =>
+            {
+                AudioSource sound = root.GetComponentInChildren<AudioSource>();
+                sound.clip = smokeClip;
+                sound.loop = true;
+            });
+            AudioClip burstClip = workspace.CreateAudioClip("BurstSound", BurstClipSeconds);
+            settings.destroyedBurstPrefab = workspace.CreateEffectPrefab("Burst", withSound: true,
+                edit: root => root.GetComponentInChildren<AudioSource>().clip = burstClip);
             EditorUtility.SetDirty(settings);
             AssetDatabase.SaveAssetIfDirty(settings);
             SetupResult result = YakimaTankSetupService.Generate(settings);

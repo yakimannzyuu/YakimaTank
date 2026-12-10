@@ -10,7 +10,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
     /// 戦闘の演出（#15）の複製と発射音の音源も、生成がここへ結線する。発砲は武器の同期から <see cref="_PlayFire"/> で（S4）、着弾は砲弾から <see cref="_PlayImpact"/> で受ける（S5）。
-    /// 破壊での再生は S6 で足す。
+    /// 破壊の表示（破壊中の持続表示と撃破の瞬間）は、生存の状態を読む <see cref="_ApplyLife"/> で出す（S6）。生存の状態は確定した変化のたびに表示の初期化の入口からここを呼ぶ。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
     public class YakimaTankVehicleEffects : UdonSharpBehaviour
@@ -163,6 +163,9 @@ namespace Yakimannzyuu.YakimaTank
         public int lifeGeneration;
         public bool lifeDestroyed;
 
+        /// <summary>走行表示を初期化した回数（新しい世代と Play 中の再適用）。毎フレームの監視と通知が、同じ世代を 2 回初期化していないかを試験で見る。</summary>
+        public int driveResets;
+
         private bool _prepared;
         private bool _skipDistance = true;
         private bool _wheelsTurned;
@@ -280,6 +283,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 走行表示の初期化。輪を初期の向きに、履帯の位相を 0 に、エンジンの負荷をアイドルに戻し、次のフレームは距離を加えない。
         /// 新しい生存の世代と、Play 中の再適用の後に呼ぶ。鳴っているエンジン音は止めない（頭出ししない）。
+        /// 位相 0 はその場で履帯の Animator にも入れる。復活は生存の状態の Update から届き、この Udon の Update がそのフレームで先に済んでいれば、次のフレームまで前の位相が見えるため。
         /// </summary>
         public void _ResetDriveDisplay()
         {
@@ -291,25 +295,38 @@ namespace Yakimannzyuu.YakimaTank
             rightTrackPhase = 0f;
             engineLoad = 0f;
             _skipDistance = true;
+            _ShowTracks();
+            driveResets++;
         }
 
         /// <summary>
         /// 生存の状態を読む。初めてのときと、受けた世代が前と違うときだけ、走行表示を 1 回初期化する（同じ世代では初期化しない）。
         /// 破壊されていればエンジン音をすぐに止める。破壊から戻った最初のフレームは距離を加えない。
-        /// 毎フレームの監視が呼び、#15 の通知からも呼べる。どちらも同じ「初期化した世代」を見るので、同じ世代を 2 回は初期化しない。
+        /// 破壊中の持続表示は HP 0 の間だけ有効にし、撃破の瞬間は、同じ世代で健在を読んだ後に破壊を読んだときだけ出す（#15 SPEC 1.4）。
+        /// 毎フレームの監視が呼び、生存の状態の通知（#15）からも呼ぶ。どちらも同じ「初期化した世代」と「読んだ破壊の有無」を見るので、同じ世代を 2 回は初期化せず、同じ撃破を 2 回は出さない。
+        /// 生存の状態がまだ有効な基準を持たない（表示の初期化を 1 件も求めていない）間は読まない。Start の前や、非オーナーが受ける前の仮の HP を、見届けた健在にしないため。
         /// </summary>
         public void _ApplyLife()
         {
             bool hasLife = Utilities.IsValid(life);
+            if (hasLife && life.presentationRequests == 0)
+            {
+                return;
+            }
+
             int generation = hasLife ? life.respawnGeneration : 0;
-            if (!_lifeApplied || generation != lifeGeneration)
+            bool destroyed = hasLife && life._IsDestroyed();
+            bool sameGeneration = _lifeApplied && generation == lifeGeneration;
+
+            // 新しい世代は、中間の生死を見ていないので撃破を推定しない（復活の直後に破壊された世代を初めて受けた場合も 0 回）。
+            bool burst = sameGeneration && !lifeDestroyed && destroyed;
+            if (!sameGeneration)
             {
                 _lifeApplied = true;
                 lifeGeneration = generation;
                 _ResetDriveDisplay();
             }
 
-            bool destroyed = hasLife && life._IsDestroyed();
             if (destroyed)
             {
                 _StopEngine();
@@ -320,6 +337,36 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             lifeDestroyed = destroyed;
+            _ShowDestroyed(destroyed);
+            if (burst)
+            {
+                _PlayBurst();
+            }
+        }
+
+        /// <summary>
+        /// 破壊中の持続表示（#15 SPEC 1.5）。HP 0 の間だけ有効にし、今の状態と同じなら触らない（HP 0 を何度読んでもループを頭出ししない）。
+        /// 車体の子なので車体に付いて行く。素材がなければ（null）何もしない。
+        /// </summary>
+        private void _ShowDestroyed(bool destroyed)
+        {
+            if (Utilities.IsValid(destroyedEffect) && destroyedEffect.activeSelf != destroyed)
+            {
+                destroyedEffect.SetActive(destroyed);
+            }
+        }
+
+        /// <summary>
+        /// 撃破の瞬間（#15 SPEC 1.5）。無効にしてから有効にして頭から出す。復活では止めず、素材の寿命まで自然に終わらせる（D2）。次の撃破で使い直す。
+        /// 素材がなければ（null）何もしない。
+        /// </summary>
+        private void _PlayBurst()
+        {
+            if (Utilities.IsValid(destroyedBurst))
+            {
+                destroyedBurst.SetActive(false);
+                destroyedBurst.SetActive(true);
+            }
         }
 
         /// <summary>

@@ -51,7 +51,7 @@ namespace Yakimannzyuu.YakimaTank
         public YakimaTankSeat seat;
         public YakimaTankWeaponSync weapon;
 
-        /// <summary>この車両の演出の Udon。破壊と表示の初期化を渡す先（#15 の S6 で使う）。生成が入れる。</summary>
+        /// <summary>この車両の演出の Udon。破壊と表示の初期化を渡す先（#15 の S6）。生成が入れる。なければ（演出のない車両）表示の初期化は保留のまま残る。</summary>
         public YakimaTankVehicleEffects effects;
 
         /// <summary>HP のバー。各クライアントが自分の頭の方へ向ける。</summary>
@@ -105,7 +105,7 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>
         /// 求めた表示の初期化を、まだ表示先へ渡していない。表示先の準備ができるまで、最新の世代の 1 件だけを残す。
-        /// 表示先（演出の Udon）へ渡す処理は、#15 の S6 で結線する。それまでは一度求めると立ったまま残る。
+        /// 表示先（演出の Udon、<see cref="effects"/>）へ渡したら下ろす。表示先がなければ立ったまま残る。
         /// </summary>
         public bool presentationPending;
 
@@ -292,9 +292,10 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// 表示の初期化の入口（#15 SPEC 1.2）。#7 は、この車両の HP と復活の世代を確定した後に、同じクライアントで直接呼ぶ。同じ世代では何もしない。
+        /// 表示の初期化の入口（#15 SPEC 1.2）。#7 は、この車両の HP と復活の世代を確定した後に、同じクライアントで直接呼ぶ。同じ世代では初期化を求め直さない。
         /// 非オーナーが受ける前の Start の仮の最大 HP は基準にしない。受けた値ではなく、健在を見届けたことにならないため。
         /// Start の前に届いた状態は、届くたびには求めず、Start で最新の世代だけを求める。途中参加で過去の世代を表示に再演しないため。
+        /// 基準があれば、同じ世代でも今の生死と世代を表示先へ渡す（状態の通知もここを通る）。表示先は初期化と破壊の表示を別に判定し、同じ世代の初期化と同じ撃破を繰り返さない。
         /// </summary>
         public void _ResetPresentation()
         {
@@ -303,14 +304,18 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            if (presentationRequests > 0 && presentationGeneration == respawnGeneration)
+            if (presentationRequests == 0 || presentationGeneration != respawnGeneration)
             {
-                return;
+                presentationGeneration = respawnGeneration;
+                presentationRequests++;
+                presentationPending = true;
             }
 
-            presentationGeneration = respawnGeneration;
-            presentationRequests++;
-            presentationPending = true;
+            if (Utilities.IsValid(effects))
+            {
+                effects._ApplyLife();
+                presentationPending = false;
+            }
         }
 
         private void _RequestSend()
