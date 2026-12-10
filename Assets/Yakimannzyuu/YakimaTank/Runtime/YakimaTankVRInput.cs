@@ -47,11 +47,18 @@ namespace Yakimannzyuu.YakimaTank
         private bool _rightGripped;
         private Quaternion _rightOriginRotation = Quaternion.identity;
 
+        /// <summary>
+        /// 有効にしたときに引いていた右のトリガーを、離すまで射撃にしない。乗る操作（Interact）もトリガーなので、乗った後も引いたままだと 1 発撃つため。
+        /// 引き始めだけを射撃にする形にはしない。引き続けると装填ごとに撃つ決まりが変わるため。
+        /// </summary>
+        private bool _waitFireRelease;
+
         public void _SetActive(bool active)
         {
             isActive = active;
             _leftGripped = false;
             _rightGripped = false;
+            _waitFireRelease = true;
         }
 
         private void Update()
@@ -128,7 +135,13 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         public void _ApplyRightHand(bool gripped, float yawAngle, float pitchAngle, float trigger)
         {
-            control.fire = IsPressed(trigger, gripThreshold);
+            bool fire = IsPressed(trigger, gripThreshold);
+            if (!fire)
+            {
+                _waitFireRelease = false;
+            }
+
+            control.fire = fire && !_waitFireRelease;
             if (!gripped)
             {
                 control.turretYawInput = 0f;
