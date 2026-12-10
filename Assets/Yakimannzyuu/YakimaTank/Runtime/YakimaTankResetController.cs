@@ -1,5 +1,6 @@
 using UdonSharp;
 using UnityEngine;
+using UnityEngine.UI;
 using VRC.SDK3.UdonNetworkCalling;
 using VRC.SDKBase;
 using VRC.Udon.Common;
@@ -12,7 +13,8 @@ namespace Yakimannzyuu.YakimaTank
     /// 受付のオーナーだけが全体の要求番号 R を進めて送る。各端末は受けた R を一覧の車両の 3 領域（車体の同期・生存の状態・武器の同期）と座席へ知らせ、
     /// 各領域は自分がオーナーのときだけ適用する。完了は、各領域が状態と同じ送信で送る適用済みの番号を、端末ごとに数えて決める（完了の通知は送らない）。
     /// 端末ごとに全車の適用を見届けたら、座席へ知らせて止めていた入力を戻させる（SPEC §4 の⑤）。
-    /// 押す入口は <see cref="_RequestReset"/>。ボタン（Interact）は R5 で付ける。計算は静的な関数に分けて EditMode で確かめる。
+    /// 開発ワールドでは、管理パネルの共通操作欄のボタンの面にこの部品を置き、ボタンの当たり判定の Interact で押す（SPEC §2）。
+    /// 表示は端末ごとに、この端末が知る R と数えた台数から作る（全体への音・表示の同期はしない）。計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
     public class YakimaTankResetController : UdonSharpBehaviour
@@ -57,8 +59,30 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>R が上限に達していて、もう進められない。</summary>
         public const int RequestLimit = 8;
 
-        [Header("シーンの参照（R5 の配置で入れる）")]
+        /// <summary>表示を作り直す間隔（秒）。台数の変化は各領域の受信で起き、受付には知らせが来ないので、間を置いて数え直す。</summary>
+        public const float DisplayInterval = 0.2f;
+
+        // 表示の状態（SPEC §2）。完了を出すのは StatusDone だけ。
+        public const int StatusNone = -1;
+        public const int StatusReady = 0;
+        public const int StatusRequested = 1;
+        public const int StatusResetting = 2;
+        public const int StatusDone = 3;
+        public const int StatusNoVehicles = 4;
+        public const int StatusMissing = 5;
+        public const int StatusSyncing = 6;
+        public const int StatusWaitingStates = 7;
+
+        [Header("シーンの参照（開発ワールドの更新が入れる）")]
         public YakimaTankVehicleRegistry registry;
+
+        /// <summary>この端末の状態の文字。なくても受付は動く。</summary>
+        public Text statusText;
+
+        /// <summary>押してリセットを始められるときのボタンの面（明るい）と、そうでないときの面（暗い）。</summary>
+        public GameObject readyFace;
+
+        public GameObject busyFace;
 
         [Header("同期変数")]
         [UdonSynced] public byte syncFormat = SyncFormat;
@@ -100,7 +124,17 @@ namespace Yakimannzyuu.YakimaTank
         public int requestedCount;
         public int rejectedCount;
 
+        /// <summary>最後に出した表示。PlayMode のテストはここを見る（<see cref="_RefreshDisplay"/> を呼んでから）。</summary>
+        public int displayStatus = StatusNone;
+
+        public int displayApplied;
+        public int displayTotal;
+
+        /// <summary>この端末は、座っている人の入力を止めている（知っている R の全車の適用をまだ見届けていない。R4）。</summary>
+        public bool displayInputHeld;
+
         private bool _started;
+        private float _nextDisplay;
         private int _sentOwner = NoPlayer;
         private bool _recheckScheduled;
         private bool _retryScheduled;
@@ -120,16 +154,72 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 今の R がまだ見届けていない R なら、この端末で全車の 3 領域が適用済みになったかを毎フレーム数え、なったら座席へ知らせる。
         /// 完了の通知は送らず、各領域が状態と同じ送信で送る番号から数える（受けた状態の通知を受付へ戻す経路は作らない）。見届けた後は比べるだけ。
+        /// 表示は <see cref="DisplayInterval"/> ごとに数え直す。
         /// </summary>
         private void Update()
         {
-            if (!_started || request <= settledRequest || !_IsComplete())
+            if (!_started)
             {
                 return;
             }
 
-            settledRequest = request;
-            _DispatchSettled();
+            if (request > settledRequest && _IsComplete())
+            {
+                settledRequest = request;
+                _DispatchSettled();
+            }
+
+            if (Time.time >= _nextDisplay)
+            {
+                _nextDisplay = Time.time + DisplayInterval;
+                _RefreshDisplay();
+            }
+        }
+
+        /// <summary>ボタンの面を押した（D1-A：インスタンスの誰でも押せる）。押せたかどうかは表示で示し、全体への音は出さない。</summary>
+        public override void Interact()
+        {
+            _RequestReset();
+            _RefreshDisplay();
+        }
+
+        /// <summary>
+        /// この端末の表示を作り直す。押した要求が受理されるまでは「要求中」、R を受けた後は「リセット中 n/N」、全車の 3 領域が R を適用済みなら「完了 N/N」。
+        /// 一覧がない・0 台・欠けた車両・初期同期中は理由を出し、完了にしない。変わらなければ書かない。
+        /// </summary>
+        public void _RefreshDisplay()
+        {
+            bool hasList = Utilities.IsValid(registry) && registry.vehicles != null;
+            int total = hasList ? registry.vehicles.Length : 0;
+            bool targetsReady = _TargetsReady();
+            int applied = targetsReady ? _CountApplied() : 0;
+            bool pending = pendingBase >= 0 && request <= pendingBase;
+            int status = DisplayStatus(hasList, total, targetsReady, request, pending, applied);
+            bool held = request > settledRequest;
+            if (status == displayStatus && applied == displayApplied && total == displayTotal && held == displayInputHeld)
+            {
+                return;
+            }
+
+            displayStatus = status;
+            displayApplied = applied;
+            displayTotal = total;
+            displayInputHeld = held;
+            if (Utilities.IsValid(statusText))
+            {
+                statusText.text = StatusText(status, applied, total, held);
+            }
+
+            bool pressable = IsPressable(status);
+            if (Utilities.IsValid(readyFace))
+            {
+                readyFace.SetActive(pressable);
+            }
+
+            if (Utilities.IsValid(busyFace))
+            {
+                busyFace.SetActive(!pressable);
+            }
         }
 
         private bool _IsLocalOwner()
@@ -731,6 +821,103 @@ namespace Yakimannzyuu.YakimaTank
         public static bool IsManualRenewal(int lifeApplied, int seen)
         {
             return lifeApplied > Mathf.Max(seen, 0);
+        }
+
+        /// <summary>
+        /// この端末の表示の状態（SPEC §2）。理由（一覧がない・0 台・欠けた車両・R を知らない）を先に見る。次に、この端末で押して受理を待つ要求。
+        /// 完了は、R が 1 以上で一覧の全車（1 台以上）が R を適用済みのときだけ。R が 0 で全車がそろえば、まだリセットしていない「押せる」。
+        /// </summary>
+        public static int DisplayStatus(bool hasList, int total, bool targetsReady, int request, bool pending, int applied)
+        {
+            if (!hasList || total <= 0)
+            {
+                return StatusNoVehicles;
+            }
+
+            if (!targetsReady)
+            {
+                return StatusMissing;
+            }
+
+            if (request < 0)
+            {
+                return StatusSyncing;
+            }
+
+            if (pending)
+            {
+                return StatusRequested;
+            }
+
+            if (applied >= total)
+            {
+                return request > 0 ? StatusDone : StatusReady;
+            }
+
+            return request > 0 ? StatusResetting : StatusWaitingStates;
+        }
+
+        /// <summary>押せばリセットを始められる状態（ボタンの面を明るくする）。ほかの状態でも押せるが、送らないか、待っている要求の送り直しになる。</summary>
+        public static bool IsPressable(int status)
+        {
+            return status == StatusReady || status == StatusDone;
+        }
+
+        /// <summary>
+        /// 表示の文字。1 行目が状態と台数、2 行目が理由、入力を止めている間はその理由、最後の行が押せる人（D1-A）。
+        /// 英字だけにする（パッケージは日本語のフォントを同梱しない。デバッグ UI と同じ）。
+        /// </summary>
+        public static string StatusText(int status, int applied, int total, bool inputHeld)
+        {
+            string head;
+            string reason;
+            switch (status)
+            {
+                case StatusReady:
+                    head = "READY";
+                    reason = "Press to reset every vehicle.";
+                    break;
+                case StatusRequested:
+                    head = "REQUESTED";
+                    reason = "Waiting for the reset owner. Press again to resend.";
+                    break;
+                case StatusResetting:
+                    head = "RESETTING " + applied.ToString() + "/" + total.ToString();
+                    reason = "Counting the vehicles that have reset.";
+                    break;
+                case StatusDone:
+                    head = "RESET DONE " + total.ToString() + "/" + total.ToString();
+                    reason = "Every vehicle is back at its start.";
+                    break;
+                case StatusNoVehicles:
+                    head = "NO VEHICLES";
+                    reason = "The vehicle list is empty. Update the world.";
+                    break;
+                case StatusMissing:
+                    head = "VEHICLE MISSING";
+                    reason = "A listed vehicle is missing. Update the world.";
+                    break;
+                case StatusSyncing:
+                    head = "SYNCING";
+                    reason = "Waiting for the reset number from the owner.";
+                    break;
+                case StatusWaitingStates:
+                    head = "SYNCING " + applied.ToString() + "/" + total.ToString();
+                    reason = "Waiting for the vehicle states.";
+                    break;
+                default:
+                    head = "";
+                    reason = "";
+                    break;
+            }
+
+            string text = "<size=80>" + head + "</size>\n" + reason;
+            if (inputHeld)
+            {
+                text += "\nSeated input is paused until every vehicle has reset.";
+            }
+
+            return text + "\nAnyone can press.";
         }
     }
 }

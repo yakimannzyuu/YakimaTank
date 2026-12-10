@@ -389,22 +389,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             position = Vector3.zero;
             rotation = Quaternion.identity;
-            error = null;
-
-            VRC_SceneDescriptor descriptor = scene.GetRootGameObjects()
-                .SelectMany(g => g.GetComponentsInChildren<VRC_SceneDescriptor>(true))
-                .FirstOrDefault();
-            if (descriptor == null)
+            if (!TryGetSpawn(scene, out Vector3 spawnPosition, out Vector3 forward, out error))
             {
-                error = "シーンに VRC_SceneDescriptor がないので、Spawn の位置が分かりません。";
                 return false;
             }
 
-            Transform spawn = descriptor.spawns != null && descriptor.spawns.Length > 0 && descriptor.spawns[0] != null
-                ? descriptor.spawns[0]
-                : descriptor.transform;
-            Vector3 forward = Vector3.ProjectOnPlane(spawn.forward, Vector3.up);
-            forward = forward.sqrMagnitude < 0.0001f ? Vector3.forward : forward.normalized;
             rotation = Quaternion.LookRotation(forward, Vector3.up);
 
             if (!YakimaTankBounds.TryGetLocalBounds(prefab.transform, prefab.transform, out Bounds bounds))
@@ -419,7 +408,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Physics.SyncTransforms();
             for (int attempt = 0; attempt < PlacementAttempts; attempt++)
             {
-                Vector3 candidate = spawn.position + forward * (length * 0.5f + SpawnMargin + attempt * length);
+                Vector3 candidate = spawnPosition + forward * (length * 0.5f + SpawnMargin + attempt * length);
                 if (!TryFindFloor(physics, candidate, out RaycastHit floor))
                 {
                     error = $"Spawn の前方（{candidate}）の下に床が見つかりません。";
@@ -439,6 +428,30 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             error = "Spawn の前方に、車両が重ならずに置ける場所が見つかりません。";
             return false;
+        }
+
+        /// <summary>最初の Spawn（なければ記述子）の位置と、水平にした前方。</summary>
+        internal static bool TryGetSpawn(Scene scene, out Vector3 position, out Vector3 forward, out string error)
+        {
+            position = Vector3.zero;
+            forward = Vector3.forward;
+            error = null;
+            VRC_SceneDescriptor descriptor = scene.GetRootGameObjects()
+                .SelectMany(g => g.GetComponentsInChildren<VRC_SceneDescriptor>(true))
+                .FirstOrDefault();
+            if (descriptor == null)
+            {
+                error = "シーンに VRC_SceneDescriptor がないので、Spawn の位置が分かりません。";
+                return false;
+            }
+
+            Transform spawn = descriptor.spawns != null && descriptor.spawns.Length > 0 && descriptor.spawns[0] != null
+                ? descriptor.spawns[0]
+                : descriptor.transform;
+            position = spawn.position;
+            Vector3 flat = Vector3.ProjectOnPlane(spawn.forward, Vector3.up);
+            forward = flat.sqrMagnitude < 0.0001f ? Vector3.forward : flat.normalized;
+            return true;
         }
 
         /// <summary>
