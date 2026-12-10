@@ -859,5 +859,183 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(result.Succeeded, Is.False);
             Assert.That(_scene.GetRootGameObjects().Any(g => g.name == YakimaTankScenePlacement.RootName), Is.False);
         }
+
+        // ---- 全車両リセットのパネル（#7 R5。SPEC §2 の RST-UI、R1 から繰り越したボタンの配置での検査） ----
+
+        private List<YakimaTankResetController> Controllers()
+        {
+            return YakimaTankSceneRegistry.FindResetControllers(_scene);
+        }
+
+        /// <summary>
+        /// 管理用のルートの下にパネルが 1 枚、受付が 1 個で、受付がシーンの一覧と表示の部品を指し、Udon にも一覧が入っている。
+        /// 押す当たり判定はボタンの面の 1 つだけ。パネルは Spawn の横で、前を Spawn へ向けたまま。
+        /// </summary>
+        private void AssertResetPanel(int vehicles, Vector3 position, Quaternion rotation, string when)
+        {
+            List<Transform> panels = Root(YakimaTankScenePlacement.RootName).transform.Cast<Transform>()
+                .Where(t => t.name == YakimaTankResetPanelPlacement.PanelName).ToList();
+            Assert.That(panels, Has.Count.EqualTo(1), when + "：パネルの枚数");
+            Assert.That(Vector3.Distance(panels[0].position, position), Is.LessThan(1e-4f), when + "：パネルの位置");
+            Assert.That(Quaternion.Angle(panels[0].rotation, rotation), Is.LessThan(0.01f), when + "：パネルの向き");
+
+            YakimaTankResetController controller = Controllers().Single();
+            YakimaTankVehicleRegistry registry = YakimaTankSceneRegistry.FindRegistries(_scene).Single();
+            Assert.That(controller.transform.IsChildOf(panels[0]), Is.True, when + "：受付がパネルの中にない");
+            Assert.That(controller.transform.parent.name, Is.EqualTo(YakimaTankResetPanelPlacement.CommonName), when + "：受付が共通操作欄にない");
+            Assert.That(controller.registry, Is.SameAs(registry), when + "：受付の一覧");
+            Assert.That(registry.vehicles, Has.Length.EqualTo(vehicles), when + "：一覧の台数");
+            Assert.That(registry.vehicles, Has.All.Not.Null, when + "：一覧の車両");
+            // 文字の型（UI）は、このテストのアセンブリから参照しないので、シリアライズの値で見る。
+            Object statusText = new SerializedObject(controller).FindProperty("statusText").objectReferenceValue;
+            Assert.That(statusText, Is.Not.Null, when + "：状態の文字");
+            Assert.That(((Component)statusText).transform.IsChildOf(panels[0]), Is.True, when + "：状態の文字がパネルの中にない");
+            Assert.That(controller.readyFace, Is.Not.Null, when + "：押せるときの面");
+            Assert.That(controller.busyFace, Is.Not.Null, when + "：押せないときの面");
+            Assert.That(panels[0].GetComponentsInChildren<Collider>(true), Is.EqualTo(new[] { controller.GetComponent<BoxCollider>() }), when + "：押す当たり判定がボタンの面だけでない");
+            Assert.That(controller.GetComponent<BoxCollider>().size, Is.EqualTo(YakimaTankResetPanelPlacement.ButtonSize), when + "：押す範囲がボタンの面と違う");
+
+            UdonBehaviour udon = UdonSharpEditorUtility.GetBackingUdonBehaviour(controller);
+            Assert.That(udon.InteractionText, Is.EqualTo(YakimaTankResetPanelPlacement.InteractText), when + "：Interact の案内");
+            Assert.That(udon.SyncMethod, Is.EqualTo(VRC.SDKBase.Networking.SyncType.Manual), when + "：受付の同期方式");
+            Assert.That(udon.publicVariables.TryGetVariableValue(nameof(YakimaTankResetController.registry), out object udonRegistry), Is.True, when + "：Udon の一覧の参照");
+            Assert.That(udonRegistry, Is.SameAs(UdonSharpEditorUtility.GetBackingUdonBehaviour(registry)), when + "：Udon の一覧の参照");
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, when + "：確かめ");
+        }
+
+        [UnityTest]
+        public IEnumerator 全車両リセットのパネルは違う登録順と姿勢の車両で置いても再生成2回と保存再読込で1枚のまま全部の参照が有効([Values(2, 6)] int count)
+        {
+            List<YakimaTankSetupSettings> all = SettingsAtPoses(count);
+
+            // 一覧の順（置いた順）を、設定と位置の順の逆にする。
+            foreach (YakimaTankSetupSettings settings in Enumerable.Reverse(all))
+            {
+                PlacementResult placed = YakimaTankScenePlacement.Place(settings, _scene);
+                Assert.That(placed.Succeeded, Is.True, placed.Error);
+            }
+
+            string[] paths = all.Select(AssetDatabase.GetAssetPath).ToArray();
+            string firstListed = YakimaTankScenePlacement.ContainerName(all[count - 1].placementId);
+            ResetPanelResult first = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(first.Succeeded, Is.True, first.Error);
+            Assert.That(first.Created, Is.True);
+            Assert.That(YakimaTankSceneRegistry.FindRegistries(_scene).Single().vehicles[0].transform.parent.name, Is.EqualTo(firstListed), "一覧の順が置いた順でない（判定にならない）");
+
+            // Spawn の横（右へ）に置き、前（-Z の面）を Spawn へ向ける。車両は Spawn の前方。
+            Vector3 position = _spawn.position + Vector3.right * YakimaTankResetPanelPlacement.SpawnSideOffset;
+            Quaternion rotation = Quaternion.LookRotation(Vector3.right, Vector3.up);
+            AssertResetPanel(count, position, rotation, "置いた直後");
+
+            string scenePath = _workspace.Folder + "/ResetPanel.unity";
+            Assert.That(EditorSceneManager.SaveScene(_scene, scenePath), Is.True);
+            yield return Reopen(scenePath);
+            AssertResetPanel(count, position, rotation, "保存と再読込の後");
+
+            for (int round = 1; round <= 2; round++)
+            {
+                SetupResult generated = YakimaTankSetupService.Generate(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(paths[0]));
+                Assert.That(generated.Succeeded, Is.True, generated.Error);
+                foreach (string path in paths)
+                {
+                    PlacementResult again = YakimaTankScenePlacement.Place(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path), _scene);
+                    Assert.That(again.Succeeded, Is.True, $"再生成 {round} 回目の配置：{again.Error} {string.Join(" / ", again.Conflicts)}");
+                }
+
+                ResetPanelResult panel = YakimaTankResetPanelPlacement.Ensure(_scene);
+                Assert.That(panel.Succeeded, Is.True, $"再生成 {round} 回目のパネル：{panel.Error}");
+                Assert.That(panel.Created, Is.False, $"再生成 {round} 回目にパネルを置き直した");
+                AssertResetPanel(count, position, rotation, $"再生成 {round} 回目の更新の後");
+                Assert.That(EditorSceneManager.SaveScene(_scene), Is.True);
+                yield return Reopen(scenePath);
+                AssertResetPanel(count, position, rotation, $"再生成 {round} 回目の保存と再読込の後");
+            }
+
+            Assert.That(Root("Unmanaged").transform.position, Is.EqualTo(new Vector3(5f, 1f, 5f)), "管理の外のオブジェクト");
+            Assert.That(GetBlueprintId(Root("VRCWorld")), Is.EqualTo(BlueprintId));
+        }
+
+        [Test]
+        public void 全車両リセットのパネルを置くときに一覧と参照と開始姿勢の欠けを見つけて止め受付の一覧の参照だけは入れ直す()
+        {
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            YakimaTankVehicleSync sync = SyncOf(first.Instance);
+            YakimaTankVehicleRegistry registry = YakimaTankSceneRegistry.FindRegistries(_scene).Single();
+
+            RevertSpawnPose(first.Instance);
+            ResetPanelResult pose = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(pose.Succeeded, Is.False, "開始姿勢の欠けを通した");
+            Assert.That(pose.Problems.Any(p => p.Contains("開始姿勢")), Is.True, string.Join(" / ", pose.Problems));
+            YakimaTankSceneRegistry.Update(_scene);
+            Assert.That(YakimaTankResetPanelPlacement.Ensure(_scene).Succeeded, Is.True, "直した後に通らない");
+
+            registry.vehicles = new[] { sync, null };
+            ResetPanelResult list = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(list.Succeeded, Is.False, "一覧の欠けを通した");
+            Assert.That(list.Problems.Any(p => p.Contains("消えた車両")), Is.True, string.Join(" / ", list.Problems));
+            YakimaTankSceneRegistry.Update(_scene);
+
+            YakimaTankVehicle vehicle = sync.vehicle;
+            sync.vehicle = null;
+            ResetPanelResult reference = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(reference.Succeeded, Is.False, "車両の参照の欠けを通した");
+            Assert.That(reference.Problems.Any(p => p.Contains("自分の車体")), Is.True, string.Join(" / ", reference.Problems));
+            sync.vehicle = vehicle;
+
+            YakimaTankResetController controller = Controllers().Single();
+            GameObject face = controller.readyFace;
+            controller.readyFace = null;
+            ResetPanelResult display = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(display.Succeeded, Is.False, "受付の表示の欠けを通した");
+            Assert.That(display.Problems.Any(p => p.Contains("表示")), Is.True, string.Join(" / ", display.Problems));
+            controller.readyFace = face;
+
+            // 一覧は作り直されることがあるので、受付の一覧の参照は入れ直す（管理する参照）。
+            controller.registry = null;
+            ResetPanelResult rewired = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(rewired.Succeeded, Is.True, rewired.Error);
+            Assert.That(rewired.Created, Is.False);
+            Assert.That(controller.registry, Is.SameAs(registry));
+            Assert.That(rewired.Changes.Any(c => c.Contains("一覧")), Is.True);
+            Assert.That(Controllers(), Has.Count.EqualTo(1), "欠けを見つけた後の置き直しでパネルが増えた");
+        }
+
+        [Test]
+        public void 車両がなければ全車両リセットのパネルを置かず製品の配置だけならボタンなしで一覧の確かめも通る()
+        {
+            ResetPanelResult none = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(none.Succeeded, Is.False, "0 台でパネルを置いた");
+            Assert.That(Controllers(), Is.Empty);
+
+            YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(Controllers(), Is.Empty, "製品の配置で受付を置いた");
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, "ボタンのないシーンを確かめで止めた");
+        }
+
+        [Test]
+        public void 受付が2つあるか車両が0台か押す当たり判定がなければ確かめとビルドの前の確かめが止める()
+        {
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(YakimaTankResetPanelPlacement.Ensure(_scene).Succeeded, Is.True);
+            YakimaTankResetController controller = Controllers().Single();
+
+            Object.DestroyImmediate(controller.GetComponent<BoxCollider>());
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("当たり判定")), Is.True, "押す当たり判定がない");
+            LogAssert.Expect(LogType.Error, new Regex("全車両リセットの受付"));
+            Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.False);
+            controller.gameObject.AddComponent<BoxCollider>().size = YakimaTankResetPanelPlacement.ButtonSize;
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, "直した後（判定にならない）");
+
+            Object.DestroyImmediate(first.Instance);
+            YakimaTankSceneRegistry.Update(_scene);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("0 台")), Is.True, "車両が 0 台");
+
+            // 足した受付は消さずに残す（U# の遅れた処理が、すぐ消した部品に触れて例外のログを出す。TearDown が処理を待ってから片付ける）。
+            UdonSharpUndo.AddComponent<YakimaTankResetController>(new GameObject("ExtraReset"));
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("2 個")), Is.True, "受付が 2 つ");
+            ResetPanelResult outside = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(outside.Succeeded, Is.False, "パネルの外の受付を通した");
+            Assert.That(outside.Error, Does.Contain("パネルの外"), outside.Error);
+        }
     }
 }
