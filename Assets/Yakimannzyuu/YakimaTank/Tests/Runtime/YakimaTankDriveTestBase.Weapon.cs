@@ -36,6 +36,22 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Part(typeof(YakimaTankControlState)).SetProgramVariable(nameof(YakimaTankControlState.fire), fire);
         }
 
+        /// <summary>
+        /// Desktop の入力に、射撃のボタン（左クリック）の状態を渡す。試験からは生のマウスのボタンを押せないので、Update と同じ関数を呼ぶ。
+        /// ほかのキーと視点は、引数の変数の初期値（押していない・長さ 0 の視点で入力 0）のまま。
+        /// UdonSharp は、引数のある関数の入口を「__0_関数の名前」に、引数を「__0_引数の名前__param」の変数に置く
+        /// （SDK 3.10.6 の UdonSharp の CompilationContext.BuildMethodLayout）。変数の名前が変わったら、変数がないことで分かる。
+        /// 入口の名前が変わると呼び出しが黙って捨てられるので、呼んだ側の試験で、離してから押したボタンが射撃の入力になることも見る。
+        /// </summary>
+        private static void PressDesktopFire(UdonBehaviour desktop, bool pressed)
+        {
+            const string entry = "__0_" + nameof(YakimaTankDesktopInput._ApplyKeys);
+            const string fire = "__0_fire__param";
+            Assert.That(desktop.GetProgramVariableType(fire), Is.EqualTo(typeof(bool)), "Desktop の入力に " + fire + " の変数がない");
+            desktop.SetProgramVariable(fire, pressed);
+            desktop.SendCustomEvent(entry);
+        }
+
         private static void InjectWeapon(UdonBehaviour weapon, float sendTime, float yaw, float pitch, bool loaded, int fireNumber, Vector3 position, Vector3 direction)
         {
             weapon.SetProgramVariable(nameof(Weapon.syncFormat), Weapon.SyncFormat);
@@ -115,6 +131,41 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             seat.SendCustomEvent(nameof(YakimaTankSeat._CheckOwnershipTimeout));
             yield return null;
             Assert.That(Flag(seat, nameof(YakimaTankSeat.localSeated)), Is.False, "待ちの確かめで、両方そろっていないのに降ろさない");
+        }
+
+        [UnityTest]
+        public IEnumerator Desktopで乗る操作の左クリックを押したままでは撃たず離してから押すと撃つ()
+        {
+            yield return Place(withPlayer: true);
+            UdonBehaviour desktop = Part(typeof(YakimaTankDesktopInput));
+            UdonBehaviour control = Part(typeof(YakimaTankControlState));
+
+            // Desktop の入力の Update を止め（生のマウスのボタンは押されていないと読むため）、ボタンの状態は PressDesktopFire で渡す。
+            // 止めた UdonBehaviour でも、座席からの有効・無効の切り替えと PressDesktopFire の呼び出しは届く。
+            // 止めた次のフレームまでは Update が 1 回走る（UdonManager は Update の登録の解除を、そのフレームの Update の後に反映する）ので、1 フレーム待ってから乗る。
+            desktop.enabled = false;
+            yield return null;
+
+            // 乗る操作（Interact）と射撃は、どちらも左クリック。乗ったとき、乗る操作のボタンはまだ押されている。
+            yield return Board();
+            Assert.That(Flag(desktop, nameof(YakimaTankDesktopInput.isActive)), Is.True, "乗っても Desktop の入力が有効にならない（判定にならない）");
+            Assert.That(Flag(WeaponUdon, nameof(Weapon.loaded)), Is.True, "装填されていない（判定にならない）");
+            for (int frame = 0; frame < 5; frame++)
+            {
+                PressDesktopFire(desktop, true);
+                yield return null;
+            }
+
+            Assert.That(Flag(control, nameof(YakimaTankControlState.fire)), Is.False, "乗る操作で押したボタンを射撃の入力にした");
+            Assert.That(FireNumber, Is.EqualTo(0), "乗る操作で押したボタンで撃った");
+
+            PressDesktopFire(desktop, false);
+            yield return null;
+            PressDesktopFire(desktop, true);
+            Assert.That(Flag(control, nameof(YakimaTankControlState.fire)), Is.True, "離してから押したボタンが射撃の入力にならない");
+            yield return null;
+            yield return null;
+            Assert.That(FireNumber, Is.EqualTo(1), "離してから押しても撃たない");
         }
 
         [UnityTest]
