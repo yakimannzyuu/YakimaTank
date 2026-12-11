@@ -205,11 +205,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Wheel(scene, rightExtra.transform, new Vector3(1.15f, 0.6f, 2f));
         }
 
-        /// <summary>無音の短い WAV を置き、AudioClip として読み込む。</summary>
-        public AudioClip CreateAudioClip(string name)
+        /// <summary>無音の WAV（既定は 0.1 秒）を置き、AudioClip として読み込む。</summary>
+        public AudioClip CreateAudioClip(string name, float seconds = 0.1f)
         {
             const int sampleRate = 8000;
-            const int samples = 800;
+            int samples = Mathf.RoundToInt(sampleRate * seconds);
             string path = Folder + "/" + name + ".wav";
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream))
@@ -319,13 +319,24 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             return clip;
         }
 
-        /// <summary>空の GameObject 1 つの Prefab（演出の Prefab の代わり）。</summary>
-        public GameObject CreateEffectPrefab(string name)
+        /// <summary>
+        /// 空の GameObject 1 つの Prefab（演出の Prefab の代わり）。withSound なら、子の Sound に Play On Awake の 3D の AudioSource を置く（着弾音などの代わり）。
+        /// edit で、保存の前にルートを変えられる。
+        /// </summary>
+        public GameObject CreateEffectPrefab(string name, bool withSound = false, Action<Transform> edit = null)
         {
             Scene preview = EditorSceneManager.NewPreviewScene();
             try
             {
                 GameObject root = Node(preview, name, null, Vector3.zero);
+                if (withSound)
+                {
+                    AudioSource sound = Node(preview, "Sound", root.transform, Vector3.zero).AddComponent<AudioSource>();
+                    sound.playOnAwake = true;
+                    sound.spatialBlend = 1f;
+                }
+
+                edit?.Invoke(root.transform);
                 GameObject prefab = PrefabUtility.SaveAsPrefabAsset(root, Folder + "/" + name + ".prefab");
                 Object.DestroyImmediate(root);
                 return prefab;
