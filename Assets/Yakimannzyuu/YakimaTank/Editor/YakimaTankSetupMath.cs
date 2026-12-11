@@ -75,6 +75,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// 使い回す砲弾の数（仕様書 0.5.0 の 1.6）。「寿命 ÷ 装填の時間」の切り上げ ＋ 1 で、2 つ以上。
         /// 自分の撃った砲弾が飛んでいる間に、次の発射で上書きしないため。上限は設けない（装填の時間は送る間隔より長いことを検証で確かめる）。
+        /// 着弾の演出の複製も同じ数にする（#15 SPEC 1.5。素材があるときだけ）。
         /// </summary>
         public static int ShellCount(float shellLifetime, float reloadTime)
         {

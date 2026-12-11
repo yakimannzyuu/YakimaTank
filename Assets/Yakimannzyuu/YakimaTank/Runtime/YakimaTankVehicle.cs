@@ -68,6 +68,10 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>車体に与えている旋回の速さ（度/秒、右が正）。旋回の加速度で入力の目標へ近づける。</summary>
         public float turnRate;
 
+        /// <summary>
+        /// 開始姿勢（ワールドの開始の位置と向き）。シーンに置いた車両には、Editor の一覧の更新が記録する。
+        /// 記録がないとき（Play 中に複製した車両）だけ、最初の初期化でその場を記録する。記録があれば、走った後の初期化でも記録し直さない。
+        /// </summary>
         public bool hasSpawnPose;
         public Vector3 spawnPosition;
         public Quaternion spawnRotation;

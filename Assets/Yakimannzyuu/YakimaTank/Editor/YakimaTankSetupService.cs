@@ -63,6 +63,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public const string EffectsName = "Effects";
         public const string EngineSoundName = "EngineSound";
 
+        /// <summary>戦闘の演出（#15）の置き場所と複製の名前。砲身の下に置く物は、名前に <see cref="MuzzleMarker"/> を含めない。</summary>
+        public const string FireEffectsName = "FireEffects";
+        public const string FlashName = "Flash";
+        public const string FireSoundName = "FireSound";
+        public const string ImpactsName = "Impacts";
+        public const string ImpactName = "Impact";
+        public const string DestroyedEffectName = "DestroyedEffect";
+        public const string DestroyedBurstName = "DestroyedBurst";
+
         /// <summary>生成の結果（作った・変えたもの）に書く、ルートの履帯の表示用 Animator の名前。</summary>
         public const string TrackAnimatorName = "Animator（履帯の表示）";
 
@@ -403,7 +412,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 solid.gameObject.layer = walkthrough;
             }
 
-            DisableSolidModelColliders(modelInstance, Record);
+            DisableSolidModelColliders(modelInstance, GeneratedMuzzle(barrel), Record);
 
             // 入力と共通操作値はルートに置かない。車両の Udon を同期させるとき（0.3.0 で Manual）に、
             // 同期しないこれらと同じ GameObject で同期の方式が混ざり、VRChat の同期が正しく働かないことがあるため。
@@ -419,7 +428,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Record(ControlsName, controlsCreated || controlCreated || desktopCreated || vrCreated);
 
             // 乗車の判定は車体のコライダーを囲み、高さはモデル全体まで。Interact できるように、プレイヤーの当たりが残る Default のトリガーにする。
-            if (!YakimaTankBounds.TryGetLocalBounds(modelInstance.transform, root.transform, out Bounds modelBounds))
+            // 前の生成が砲口の下に置いた演出の複製は、元のモデルではないので除く。生成し直すたびに範囲が変わらないように。
+            if (!YakimaTankBounds.TryGetBounds(modelInstance.transform, root.transform.worldToLocalMatrix, out Bounds modelBounds, GeneratedMuzzle(barrel)))
             {
                 throw new InvalidOperationException("元のモデルにメッシュがないので、乗車の判定の大きさを決められません。");
             }
@@ -533,6 +543,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Transform[] rightExtra = (settings.rightExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
             YakimaTankVehicleEffects effects = BuildEffects(settings, root.transform, box.center, sync, life, leftShown, left, rightShown, right, leftExtra, rightExtra, Record);
             BuildTrackDisplay(settings, root, modelInstance.transform, lookup, effects, result, Record);
+            BuildCombatEffects(settings, box.center, weapon, effects, result, Record);
+            weapon.effects = effects;
+            life.effects = effects;
 
             foreach (UdonSharpBehaviour proxy in new UdonSharpBehaviour[] { vehicle, sync, life, control, desktop, vr, boarding, seat, weapon, effects }.Concat(shells).Concat(hitboxes))
             {
@@ -669,6 +682,138 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return source;
         }
 
+        /// <summary>
+        /// 戦闘の演出の複製と発射音の音源（#15 SPEC 1.5、FX-PFB-01・FX-OPT-01）。素材のある物だけを置き、複製はどれも初期は無効にする。
+        /// 閃光と発射音は砲口の子の FireEffects、着弾は Effects の子の Impacts に砲弾と同じ数、破壊中と破壊の瞬間は Effects の子で車体の中心に 1 つずつ。
+        /// 素材のない物は置かず、前の生成の物も消す。素材が全部空なら、この処理を足す前と同じ形になる。
+        /// 元の親へ戻すための参照は持たせない。車両を無効にする時は止めて参照を保ち、破棄する時に消すと決めたため（2026-12-08。実行中の扱いは S5）。
+        /// </summary>
+        private static void BuildCombatEffects(YakimaTankSetupSettings settings, Vector3 bodyCenter, YakimaTankWeaponSync weapon, YakimaTankVehicleEffects effects,
+            SetupResult result, Action<string, bool> record)
+        {
+            // 受けた発射の姿勢には FireEffects を合わせる（S4）。ゲーム用の砲口は動かさない。
+            string firePath = MuzzleName + "/" + FireEffectsName;
+            Transform fire = OptionalChild(weapon.muzzle, FireEffectsName, settings.muzzleFlashPrefab != null || settings.fireClip != null, firePath, result, record);
+            effects.fireEffects = fire;
+            effects.muzzleFlash = fire == null ? null : Clone(fire, FlashName, settings.muzzleFlashPrefab, Vector3.zero, firePath, result, record);
+            effects.fireSource = fire == null ? null : FireSound(fire, settings.fireClip, firePath, result, record);
+
+            string impactsPath = EffectsName + "/" + ImpactsName;
+            Transform impacts = OptionalChild(effects.transform, ImpactsName, settings.impactEffectPrefab != null, impactsPath, result, record);
+            effects.impactContainer = impacts;
+            effects.impactSlots = impacts == null
+                ? new GameObject[0]
+                : Enumerable.Range(0, weapon.shells.Length)
+                    .Select(index => Clone(impacts, ImpactName + index, settings.impactEffectPrefab, Vector3.zero, impactsPath, result, record))
+                    .ToArray();
+            if (impacts != null)
+            {
+                // 砲弾が減ったときの余りの複製を残さない。Impacts の中は生成だけが置く。
+                foreach (Transform extra in impacts.Cast<Transform>().Where(t => !effects.impactSlots.Contains(t.gameObject)).ToList())
+                {
+                    result.Removed.Add(impactsPath + "/" + extra.name);
+                    Object.DestroyImmediate(extra.gameObject);
+                }
+            }
+
+            effects.destroyedEffect = Clone(effects.transform, DestroyedEffectName, settings.destroyedEffectPrefab, bodyCenter, EffectsName, result, record);
+            effects.destroyedBurst = Clone(effects.transform, DestroyedBurstName, settings.destroyedBurstPrefab, bodyCenter, EffectsName, result, record);
+        }
+
+        /// <summary>needed なら parent の子の name を（なければ作って）親の原点に置いて返す。要らなければ前の生成の物を消して null。</summary>
+        private static Transform OptionalChild(Transform parent, string name, bool needed, string path, SetupResult result, Action<string, bool> record)
+        {
+            if (!needed)
+            {
+                RemoveChild(parent, name, result, path);
+                return null;
+            }
+
+            Transform child = EnsureChild(parent, name, out bool created);
+            child.localPosition = Vector3.zero;
+            child.localRotation = Quaternion.identity;
+            child.localScale = Vector3.one;
+            record(path, created);
+            return child;
+        }
+
+        /// <summary>
+        /// parent の子の name に、素材を入れ子の Prefab にした複製を無効で置く（素材を直せば、生成し直さなくても複製に届く）。
+        /// 前の生成の同じ素材の複製は使い回して中のオブジェクトを保ち、違う素材の複製と、素材がないときの複製は消す。向きは親にそろえ、大きさは素材のまま。
+        /// </summary>
+        private static GameObject Clone(Transform parent, string name, GameObject material, Vector3 localPosition, string folder, SetupResult result, Action<string, bool> record)
+        {
+            string path = folder + "/" + name;
+            GameObject clone = null;
+            foreach (Transform child in parent.Cast<Transform>().Where(t => t.name == name).ToList())
+            {
+                if (clone == null && material != null && PrefabUtility.IsAnyPrefabInstanceRoot(child.gameObject) &&
+                    PrefabUtility.GetCorrespondingObjectFromSource(child.gameObject) == material)
+                {
+                    clone = child.gameObject;
+                    continue;
+                }
+
+                result.Removed.Add(path + "（前の複製）");
+                Object.DestroyImmediate(child.gameObject);
+            }
+
+            if (material == null)
+            {
+                return null;
+            }
+
+            bool created = clone == null;
+            if (created)
+            {
+                clone = PrefabUtility.InstantiatePrefab(material, parent) as GameObject;
+                if (clone == null)
+                {
+                    throw new InvalidOperationException("演出の素材を複製できません。Prefab のアセットを指定してください: " + material.name);
+                }
+
+                clone.name = name;
+            }
+
+            clone.transform.localPosition = localPosition;
+            clone.transform.localRotation = Quaternion.identity;
+            clone.SetActive(false);
+            record(path, created);
+            return clone;
+        }
+
+        /// <summary>
+        /// 発射音の音源（FireEffects の子の FireSound）。3D・ループしない・自動で鳴らさない。新しい発射はこの 1 本で頭から鳴らす（S4）。
+        /// エンジン音と違い、素材がなければ音源を置かない（#15 SPEC 1.5「独立の砲口3D音源は fireClip がある場合に1」）。
+        /// </summary>
+        private static AudioSource FireSound(Transform fire, AudioClip clip, string folder, SetupResult result, Action<string, bool> record)
+        {
+            string path = folder + "/" + FireSoundName;
+            if (clip == null)
+            {
+                RemoveChild(fire, FireSoundName, result, path);
+                return null;
+            }
+
+            Transform soundTransform = EnsureChild(fire, FireSoundName, out bool soundObjectCreated);
+            soundTransform.localPosition = Vector3.zero;
+            soundTransform.localRotation = Quaternion.identity;
+            soundTransform.localScale = Vector3.one;
+            AudioSource source = soundTransform.GetComponent<AudioSource>();
+            bool sourceCreated = source == null;
+            if (sourceCreated)
+            {
+                source = soundTransform.gameObject.AddComponent<AudioSource>();
+            }
+
+            source.clip = clip;
+            source.loop = false;
+            source.playOnAwake = false;
+            source.spatialBlend = 1f;
+            record(path, soundObjectCreated || sourceCreated);
+            return source;
+        }
+
         /// <summary>左右の履帯の中心の間隔の半分 b。転輪の中心（車両のルートの座標）だけから求め、回すだけの輪は入れない。</summary>
         private static float HalfTrackWidth(IEnumerable<WheelSpec> left, IEnumerable<WheelSpec> right)
         {
@@ -762,15 +907,26 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 元のモデルの砲口の印（砲身の下で、名前に Muzzle を含む GameObject）。生成が置く砲口は除く。なければ null。
+        /// 元のモデルの砲口の印（砲身の下で、名前に Muzzle を含む GameObject）。生成が置く砲口とその下（演出の複製を含む）は除く。なければ null。
         /// ボーンで砲身を回すモデルは、メッシュが砲身の下にないので、この印で砲口を決める（仕様書 0.5.0 の 1.9）。
         /// </summary>
         public static Transform FindMuzzleMarker(Transform barrel)
         {
+            // 閃光の素材の中に Muzzle を含む名前があっても、それを印にしない。生成し直すたびに砲口が複製の位置へずれるため。
+            Transform generated = GeneratedMuzzle(barrel);
             return barrel == null
                 ? null
                 : barrel.GetComponentsInChildren<Transform>(true).FirstOrDefault(t =>
-                    t != barrel && t.name != MuzzleName && t.name.IndexOf(MuzzleMarker, StringComparison.OrdinalIgnoreCase) >= 0);
+                    t != barrel && t.name != MuzzleName && (generated == null || !t.IsChildOf(generated)) &&
+                    t.name.IndexOf(MuzzleMarker, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        /// <summary>
+        /// 前の生成が砲身の子に置いた砲口（下に演出の複製がある）。元のモデルではないので、範囲・砲口の印・コライダーの扱いから除く。なければ null。
+        /// </summary>
+        private static Transform GeneratedMuzzle(Transform barrel)
+        {
+            return barrel == null ? null : barrel.Cast<Transform>().FirstOrDefault(t => t.name == MuzzleName && !PrefabUtility.IsPartOfPrefabInstance(t));
         }
 
         /// <summary>砲口の位置。砲口の印があればその位置、なければ砲身のメッシュの範囲の前の端（車体の前の向き）。どちらもなければ失敗。</summary>
@@ -782,7 +938,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return marker.position;
             }
 
-            if (!YakimaTankBounds.TryGetLocalBounds(barrel, root, out Bounds bounds))
+            if (!YakimaTankBounds.TryGetBounds(barrel, root.worldToLocalMatrix, out Bounds bounds, GeneratedMuzzle(barrel)))
             {
                 throw new InvalidOperationException("砲身にメッシュも砲口の印もないので、砲口の位置を決められません。");
             }
@@ -881,11 +1037,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             renderer.enabled = true;
         }
 
-        /// <summary>砲塔の箱の置き場所が変わったとき（モデルを差し替えたとき）に、前の箱を残さない。</summary>
-        private static void RemoveChild(Transform parent, string name)
+        /// <summary>
+        /// 前の生成の物を残さない（砲塔の箱の置き場所が変わったとき・演出の素材を外したとき）。result があれば消した物を path で書く。
+        /// </summary>
+        private static void RemoveChild(Transform parent, string name, SetupResult result = null, string path = null)
         {
             foreach (Transform child in parent.Cast<Transform>().Where(t => t.name == name && !PrefabUtility.IsPartOfPrefabInstance(t)).ToList())
             {
+                result?.Removed.Add(path ?? name);
                 Object.DestroyImmediate(child.gameObject);
             }
         }
@@ -971,10 +1130,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// 元のモデルのトリガーでないコライダーを、生成 Prefab の中で無効にする（元のアセットは変えない）。
         /// Walkthrough にそろえる案は採らない。車体の物理に残って質量の分布が変わり、凸でない MeshCollider は動く Rigidbody の下で使えない。
+        /// 生成した砲口の下（演出の素材の複製）は元のモデルではないので触れない。素材のコライダーは #16 の Warning で知らせる。
         /// </summary>
-        private static void DisableSolidModelColliders(GameObject modelInstance, Action<string, bool> record)
+        private static void DisableSolidModelColliders(GameObject modelInstance, Transform generatedMuzzle, Action<string, bool> record)
         {
-            foreach (Collider collider in modelInstance.GetComponentsInChildren<Collider>(true).Where(c => !c.isTrigger))
+            foreach (Collider collider in modelInstance.GetComponentsInChildren<Collider>(true)
+                         .Where(c => !c.isTrigger && (generatedMuzzle == null || !c.transform.IsChildOf(generatedMuzzle))))
             {
                 collider.enabled = false;
                 record($"{ModelName}/{YakimaTankModelPaths.GetPath(collider.transform, modelInstance.transform)} の {collider.GetType().Name}（無効）", false);
@@ -1279,14 +1440,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(bodyCollider != null && bodyCollider.gameObject.layer == walkthrough && vehicle.leftWheels.Concat(vehicle.rightWheels).All(w => w.gameObject.layer == walkthrough),
                 $"車体のコライダーと WheelCollider が {YakimaTankSetupValidator.WalkthroughLayer} にありません。");
             Transform model = root.transform.Find(ModelName);
-            Require(model.GetComponentsInChildren<Collider>(true).All(c => c.isTrigger || !c.enabled), "元のモデルのトリガーでないコライダーが有効のままです。");
+            Require(model.GetComponentsInChildren<Collider>(true).Where(c => !c.transform.IsChildOf(weapon.muzzle)).All(c => c.isTrigger || !c.enabled),
+                "元のモデルのトリガーでないコライダーが有効のままです。");
 
             YakimaTankVehicleEffects effects = FindProxy<YakimaTankVehicleEffects>(root, true);
             Require(effects.transform.parent == root.transform && effects.name == EffectsName && effects.GetComponents<UdonBehaviour>().Length == 1,
                 "走行の演出の Udon が、ルートの子の Effects に 1 つだけではありません。");
             Require(effects.root == root.transform && effects.vehicleSync == sync && effects.life == life, "走行の演出の Udon の、ルート・車体の同期・生存の状態の参照が欠けています。");
             AudioSource engine = effects.engineSource;
-            Require(effects.GetComponentsInChildren<AudioSource>(true).Length == 1 && engine != null && engine.transform.parent == effects.transform && engine.name == EngineSoundName &&
+
+            // 演出の素材の複製の中の音源（着弾音など）は素材の物なので数えない。
+            Require(effects.GetComponentsInChildren<AudioSource>(true).Count(source => !PrefabUtility.IsPartOfPrefabInstance(source)) == 1 &&
+                    engine != null && engine.transform.parent == effects.transform && engine.name == EngineSoundName &&
                     engine.clip == settings.engineLoopClip && engine.loop && !engine.playOnAwake && Mathf.Approximately(engine.spatialBlend, 1f),
                 "エンジン音の音源が、Effects の子の EngineSound に、設定のクリップでループ・自動で鳴らさない・3D の 1 本ではありません。");
 
@@ -1316,6 +1481,52 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     TrackSideWired(controller, YakimaTankTrackDisplay.RightLayer, effects.rightTrackLayer, effects.rightTrackState, settings.rightTrackClip) &&
                     display.enabled == (effects.leftTrackLayer >= 0 || effects.rightTrackLayer >= 0),
                 "走行の演出の Udon に渡した履帯のレイヤーと状態が、表示用の Controller の左右の状態と合いません。");
+
+            InspectCombatEffects(settings, weapon, life, effects);
+        }
+
+        /// <summary>
+        /// 戦闘の演出（#15 SPEC 1.5）。素材のある物だけが生成した車両の中の決まった所に 1 つ（着弾は砲弾と同じ数）、無効で、その素材の入れ子の Prefab として置かれ、
+        /// 演出の Udon から指される。武器と生存の状態は演出の Udon を指す。
+        /// </summary>
+        private static void InspectCombatEffects(YakimaTankSetupSettings settings, YakimaTankWeaponSync weapon, YakimaTankLife life, YakimaTankVehicleEffects effects)
+        {
+            Require(weapon.effects == effects && life.effects == effects, "武器の同期の Udon か生存の状態の Udon が、走行の演出の Udon を指していません。");
+
+            bool Cloned(GameObject clone, GameObject material, Transform parent, string name) =>
+                (parent == null || parent.Cast<Transform>().Count(t => t.name == name) == (material == null ? 0 : 1)) &&
+                (material == null
+                    ? clone == null
+                    : clone != null && clone.transform.parent == parent && clone.name == name && !clone.activeSelf &&
+                      PrefabUtility.IsAnyPrefabInstanceRoot(clone) && PrefabUtility.GetCorrespondingObjectFromSource(clone) == material);
+
+            Transform fire = effects.fireEffects;
+            Require(settings.muzzleFlashPrefab != null || settings.fireClip != null
+                    ? fire != null && fire.parent == weapon.muzzle && fire.name == FireEffectsName && weapon.muzzle.Cast<Transform>().Count(t => t.name == FireEffectsName) == 1
+                    : fire == null && weapon.muzzle.Find(FireEffectsName) == null,
+                "発砲の演出の置き場所が、閃光か発射音の素材があるときだけ砲口の子の FireEffects に 1 つある形ではありません。");
+            Require(Cloned(effects.muzzleFlash, settings.muzzleFlashPrefab, fire, FlashName),
+                "閃光の複製が、素材があるときだけ FireEffects の子に無効で 1 つある形ではありません。");
+            AudioSource source = effects.fireSource;
+            Require(settings.fireClip == null
+                    ? source == null
+                    : source != null && source.transform.parent == fire && source.name == FireSoundName && source.clip == settings.fireClip &&
+                      !source.loop && !source.playOnAwake && Mathf.Approximately(source.spatialBlend, 1f),
+                "発射音の音源が、素材があるときだけ FireEffects の子の FireSound に、設定のクリップでループせず自動で鳴らさない 3D の 1 本ではありません。");
+            Require(fire == null || fire.GetComponentsInChildren<AudioSource>(true).Count(s => !PrefabUtility.IsPartOfPrefabInstance(s)) == (source == null ? 0 : 1),
+                "FireEffects に、発射音のほかの音源があります。");
+
+            Transform impacts = effects.impactContainer;
+            GameObject[] slots = effects.impactSlots ?? new GameObject[0];
+            Require(settings.impactEffectPrefab == null
+                    ? impacts == null && slots.Length == 0 && effects.transform.Find(ImpactsName) == null
+                    : impacts != null && impacts.parent == effects.transform && impacts.name == ImpactsName &&
+                      slots.Length == weapon.shells.Length && impacts.childCount == slots.Length &&
+                      slots.Select((slot, index) => Cloned(slot, settings.impactEffectPrefab, impacts, ImpactName + index)).All(cloned => cloned),
+                "着弾の複製が、素材があるときだけ Effects の子の Impacts に、砲弾と同じ数だけ無効である形ではありません。");
+            Require(Cloned(effects.destroyedEffect, settings.destroyedEffectPrefab, effects.transform, DestroyedEffectName) &&
+                    Cloned(effects.destroyedBurst, settings.destroyedBurstPrefab, effects.transform, DestroyedBurstName),
+                "破壊中と破壊の瞬間の複製が、素材があるときだけ Effects の子に無効で 1 つずつある形ではありません。");
         }
 
         /// <summary>
@@ -1428,6 +1639,58 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 "保存した Prefab の Udon に右の転輪の参照が入っていません。");
 
             InspectSavedEffects(settings, prefab);
+            InspectSavedCombatEffects(settings, prefab);
+        }
+
+        /// <summary>
+        /// 保存した Prefab の戦闘の演出（#15 SPEC 1.5）。演出の Udon が、保存した Prefab の中の複製と音源を素材のある物だけ指し、複製は無効のまま保存されている。
+        /// 武器と生存の状態の Udon は演出の Udon を指す。素材を外した物の参照が裏の Udon に残っていれば、ここで分かる。
+        /// </summary>
+        private static void InspectSavedCombatEffects(YakimaTankSetupSettings settings, GameObject prefab)
+        {
+            UdonBehaviour effects = SavedUdon(prefab, typeof(YakimaTankVehicleEffects));
+            Require(SavedUdon(prefab, typeof(YakimaTankWeaponSync)).publicVariables.TryGetVariableValue(nameof(YakimaTankWeaponSync.effects), out object fromWeapon) &&
+                    fromWeapon is UdonBehaviour weaponTarget && weaponTarget == effects &&
+                    SavedUdon(prefab, typeof(YakimaTankLife)).publicVariables.TryGetVariableValue(nameof(YakimaTankLife.effects), out object fromLife) &&
+                    fromLife is UdonBehaviour lifeTarget && lifeTarget == effects,
+                "保存した Prefab の武器の同期の Udon か生存の状態の Udon が、走行の演出の Udon を指していません。");
+
+            Transform TransformOf(object value) =>
+                value is GameObject gameObject && gameObject != null ? gameObject.transform : value is Component component && component != null ? component.transform : null;
+
+            // 素材があれば保存した Prefab の中の物（複製なら無効）を指し、なければ何も指さない。
+            bool Wired(object value, bool expected, bool clone)
+            {
+                Transform target = TransformOf(value);
+                return expected ? target != null && target.IsChildOf(prefab.transform) && !(clone && target.gameObject.activeSelf) : target == null;
+            }
+
+            object Saved(string name) => effects.publicVariables.TryGetVariableValue(name, out object value) ? value : null;
+            bool flash = settings.muzzleFlashPrefab != null;
+            bool sound = settings.fireClip != null;
+            Require(Wired(Saved(nameof(YakimaTankVehicleEffects.fireEffects)), flash || sound, false) &&
+                    Wired(Saved(nameof(YakimaTankVehicleEffects.muzzleFlash)), flash, true) &&
+                    Wired(Saved(nameof(YakimaTankVehicleEffects.fireSource)), sound, false) &&
+                    (!sound || ((AudioSource)Saved(nameof(YakimaTankVehicleEffects.fireSource))).clip == settings.fireClip),
+                "保存した Prefab の走行の演出の Udon が、保存した Prefab の中の発砲の演出を、素材のある物だけ指していません。");
+
+            bool impact = settings.impactEffectPrefab != null;
+            GameObject[] slots = effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.impactSlots), out GameObject[] savedSlots) && savedSlots != null
+                ? savedSlots
+                : new GameObject[0];
+            Require(Wired(Saved(nameof(YakimaTankVehicleEffects.impactContainer)), impact, false) &&
+                    slots.Length == (impact ? YakimaTankSetupMath.ShellCount(settings.shellLifetime, settings.reloadTime) : 0) &&
+                    slots.All(slot => Wired(slot, true, true)) && slots.Distinct().Count() == slots.Length,
+                "保存した Prefab の走行の演出の Udon が、保存した Prefab の中の着弾の複製を、素材があるときだけ砲弾と同じ数だけ指していません。");
+            Require(Wired(Saved(nameof(YakimaTankVehicleEffects.destroyedEffect)), settings.destroyedEffectPrefab != null, true) &&
+                    Wired(Saved(nameof(YakimaTankVehicleEffects.destroyedBurst)), settings.destroyedBurstPrefab != null, true),
+                "保存した Prefab の走行の演出の Udon が、保存した Prefab の中の破壊中と破壊の瞬間の複製を、素材のある物だけ指していません。");
+
+            // 生成が置く音源は、エンジン音と、発射音の素材があるときの発射音だけ。複製の中の音源は素材の物なので数えない。
+            Transform fire = TransformOf(Saved(nameof(YakimaTankVehicleEffects.fireEffects)));
+            Require(effects.GetComponentsInChildren<AudioSource>(true).Count(s => !PrefabUtility.IsPartOfPrefabInstance(s)) == 1 &&
+                    (fire == null ? 0 : fire.GetComponentsInChildren<AudioSource>(true).Count(s => !PrefabUtility.IsPartOfPrefabInstance(s))) == (sound ? 1 : 0),
+                "保存した Prefab に、エンジン音と発射音のほかに生成した音源があるか、発射音の音源が素材と合いません。");
         }
 
         /// <summary>保存した Prefab の走行の演出の Udon が、保存した Prefab の中のルート・同期・生存の状態・輪を指し、b と半径を持つ。</summary>
