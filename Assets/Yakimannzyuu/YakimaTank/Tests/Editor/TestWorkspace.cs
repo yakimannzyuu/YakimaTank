@@ -205,11 +205,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Wheel(scene, rightExtra.transform, new Vector3(1.15f, 0.6f, 2f));
         }
 
-        /// <summary>無音の短い WAV を置き、AudioClip として読み込む。</summary>
-        public AudioClip CreateAudioClip(string name)
+        /// <summary>無音の WAV（既定は 0.1 秒）を置き、AudioClip として読み込む。</summary>
+        public AudioClip CreateAudioClip(string name, float seconds = 0.1f)
         {
             const int sampleRate = 8000;
-            const int samples = 800;
+            int samples = Mathf.RoundToInt(sampleRate * seconds);
             string path = Folder + "/" + name + ".wav";
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream))
