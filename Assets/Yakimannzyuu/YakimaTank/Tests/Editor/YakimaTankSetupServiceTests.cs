@@ -1554,5 +1554,353 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(TrackState(TrackController(), 0).motion, Is.SameAs(_leftClip));
             Assert.That(TrackState(TrackController(), 1).motion, Is.Null);
         }
+
+        // ---- 戦闘の演出の複製と結線（#15 SPEC 1.5、FX-PFB-01・FX-GEN-01・FX-OPT-01、#15 TASKS の S3） ----
+
+        private sealed class CombatMaterials
+        {
+            public AudioClip Fire;
+            public GameObject Flash;
+            public GameObject Impact;
+            public GameObject Smoke;
+            public GameObject Burst;
+        }
+
+        /// <summary>発射音と 4 種の演出の Prefab。着弾・破壊中・破壊の瞬間は、素材の中に音源を持つ（着弾音などの代わり）。</summary>
+        private CombatMaterials CreateCombatMaterials()
+        {
+            return new CombatMaterials
+            {
+                Fire = _workspace.CreateAudioClip("Fire"),
+                Flash = _workspace.CreateEffectPrefab("Flash"),
+                Impact = _workspace.CreateEffectPrefab("Impact", true),
+                Smoke = _workspace.CreateEffectPrefab("Smoke", true),
+                Burst = _workspace.CreateEffectPrefab("Burst", true)
+            };
+        }
+
+        private void UseCombat(CombatMaterials materials, bool fire, bool flash, bool impact, bool smoke, bool burst)
+        {
+            _settings.fireClip = fire ? materials.Fire : null;
+            _settings.muzzleFlashPrefab = flash ? materials.Flash : null;
+            _settings.impactEffectPrefab = impact ? materials.Impact : null;
+            _settings.destroyedEffectPrefab = smoke ? materials.Smoke : null;
+            _settings.destroyedBurstPrefab = burst ? materials.Burst : null;
+        }
+
+        /// <summary>設定を保存して読み直してから生成し、生成した Prefab もファイルから読み直す。</summary>
+        private GameObject GenerateFromSavedSettings()
+        {
+            TestWorkspace.Save(_settings);
+            _settings = TestWorkspace.Reload(_settings);
+            GenerateOrFail();
+            AssetDatabase.ImportAsset(_settings.outputPrefabPath, ImportAssetOptions.ForceUpdate);
+            return AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+        }
+
+        /// <summary>Udon の参照。入っていないか、指す物がなければ null（UdonSharp は null の GameObject・Transform を書かない）。</summary>
+        private static Object Optional(UdonBehaviour udon, string name)
+        {
+            return udon.publicVariables.TryGetVariableValue(name, out object value) && value is Object reference && reference != null ? reference : null;
+        }
+
+        private static GameObject[] ImpactSlots(UdonBehaviour effects)
+        {
+            return effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.impactSlots), out GameObject[] slots) && slots != null ? slots : new GameObject[0];
+        }
+
+        /// <summary>生成が置いた音源。素材の複製の中の音源は数えない。</summary>
+        private static AudioSource[] GeneratedSources(GameObject prefab)
+        {
+            return prefab.GetComponentsInChildren<AudioSource>(true).Where(source => !PrefabUtility.IsPartOfPrefabInstance(source)).ToArray();
+        }
+
+        /// <summary>prefab の中の、material を入れ子の Prefab にした複製の数。</summary>
+        private static int Clones(GameObject prefab, GameObject material)
+        {
+            return prefab.GetComponentsInChildren<Transform>(true)
+                .Count(t => PrefabUtility.IsAnyPrefabInstanceRoot(t.gameObject) && PrefabUtility.GetCorrespondingObjectFromSource(t.gameObject) == material);
+        }
+
+        private static void AssertInactiveCloneOf(GameObject clone, GameObject material, string label)
+        {
+            Assert.That(clone, Is.Not.Null, label);
+            Assert.That(clone.activeSelf, Is.False, label + "：初期は無効");
+            Assert.That(PrefabUtility.IsAnyPrefabInstanceRoot(clone), Is.True, label + "：素材の入れ子の Prefab");
+            Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(clone), Is.SameAs(material), label + "：素材");
+            Assert.That(clone, Is.Not.SameAs(material), label + "：素材のアセットそのものを指さない");
+        }
+
+        /// <summary>素材があれば parent の子の name が素材の無効の複製 1 つで、演出の Udon の field がそれを指す。素材がなければ複製も参照もない。</summary>
+        private static GameObject AssertClone(UdonBehaviour effects, string field, GameObject material, Transform parent, string name, string pass)
+        {
+            int count = parent == null ? 0 : parent.Cast<Transform>().Count(t => t.name == name);
+            Object reference = Optional(effects, field);
+            if (material == null)
+            {
+                Assert.That(count, Is.Zero, $"{pass}：素材のない {name} の複製");
+                Assert.That(reference, Is.Null, $"{pass}：素材のない {field} の参照");
+                return null;
+            }
+
+            Assert.That(count, Is.EqualTo(1), $"{pass}：{name} の複製の数");
+            Assert.That(reference, Is.SameAs(parent.Find(name).gameObject), $"{pass}：{field} の参照");
+            AssertInactiveCloneOf((GameObject)reference, material, $"{pass}：{name}");
+            return (GameObject)reference;
+        }
+
+        /// <summary>
+        /// 保存した Prefab の戦闘の演出が、今の設定の素材の物だけでできているか。武器と生存の状態は演出の Udon を指す。
+        /// 生成が置く音源は、エンジン音と、発射音の素材があるときの発射音だけ。
+        /// </summary>
+        private void AssertCombat(GameObject prefab, string pass)
+        {
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+            UdonBehaviour weapon = Udon<YakimaTankWeaponSync>(prefab);
+            Assert.That(Reference(weapon, nameof(YakimaTankWeaponSync.effects)), Is.SameAs(effects), pass + "：武器の同期から演出の Udon");
+            Assert.That(Reference(Udon<YakimaTankLife>(prefab), nameof(YakimaTankLife.effects)), Is.SameAs(effects), pass + "：生存の状態から演出の Udon");
+
+            var muzzle = (Transform)Reference(weapon, nameof(YakimaTankWeaponSync.muzzle));
+            Transform fire = muzzle.Find(YakimaTankSetupService.FireEffectsName);
+            Assert.That(fire != null, Is.EqualTo(_settings.muzzleFlashPrefab != null || _settings.fireClip != null), pass + "：砲口の子の FireEffects は閃光か発射音があるときだけ");
+            Assert.That(muzzle.Cast<Transform>().Count(t => t.name == YakimaTankSetupService.FireEffectsName), Is.EqualTo(fire != null ? 1 : 0), pass);
+            Assert.That(Optional(effects, nameof(YakimaTankVehicleEffects.fireEffects)), Is.SameAs(fire), pass + "：FireEffects の参照");
+            if (fire != null)
+            {
+                Assert.That(Vector3.Distance(fire.position, muzzle.position), Is.LessThan(1e-4f), pass + "：FireEffects は砲口の位置");
+                Assert.That(Quaternion.Angle(fire.rotation, muzzle.rotation), Is.LessThan(0.01f), pass + "：FireEffects は砲口の向き");
+            }
+
+            AssertClone(effects, nameof(YakimaTankVehicleEffects.muzzleFlash), _settings.muzzleFlashPrefab, fire, YakimaTankSetupService.FlashName, pass);
+
+            var source = (AudioSource)Optional(effects, nameof(YakimaTankVehicleEffects.fireSource));
+            if (_settings.fireClip == null)
+            {
+                Assert.That(source, Is.Null, pass + "：発射音の素材がなければ音源を指さない");
+                Assert.That(fire == null || fire.Find(YakimaTankSetupService.FireSoundName) == null, Is.True, pass + "：発射音の素材がなければ音源を置かない");
+            }
+            else
+            {
+                Assert.That(source, Is.Not.Null, pass + "：発射音の音源");
+                Assert.That(source.transform.parent, Is.SameAs(fire), pass);
+                Assert.That(source.name, Is.EqualTo(YakimaTankSetupService.FireSoundName), pass);
+                Assert.That(source.clip, Is.SameAs(_settings.fireClip), pass);
+                Assert.That(source.loop, Is.False, pass);
+                Assert.That(source.playOnAwake, Is.False, pass);
+                Assert.That(source.spatialBlend, Is.EqualTo(1f), pass);
+            }
+
+            Transform impacts = effects.transform.Find(YakimaTankSetupService.ImpactsName);
+            Assert.That(impacts != null, Is.EqualTo(_settings.impactEffectPrefab != null), pass + "：Effects の子の Impacts は着弾の素材があるときだけ");
+            Assert.That(Optional(effects, nameof(YakimaTankVehicleEffects.impactContainer)), Is.SameAs(impacts), pass + "：Impacts の参照");
+            GameObject[] slots = ImpactSlots(effects);
+            int expected = _settings.impactEffectPrefab == null ? 0 : Shells(prefab);
+            Assert.That(slots, Has.Length.EqualTo(expected), pass + "：着弾の複製の参照は砲弾と同じ数");
+            if (impacts != null)
+            {
+                Assert.That(impacts.childCount, Is.EqualTo(expected), pass + "：Impacts の子は着弾の複製だけ");
+                for (int index = 0; index < slots.Length; index++)
+                {
+                    Assert.That(slots[index], Is.SameAs(impacts.Find(YakimaTankSetupService.ImpactName + index)?.gameObject), $"{pass}：着弾の複製 {index}");
+                    AssertInactiveCloneOf(slots[index], _settings.impactEffectPrefab, $"{pass}：着弾の複製 {index}");
+                }
+            }
+
+            var body = prefab.transform.Find(YakimaTankSetupService.CollidersName + "/" + YakimaTankSetupService.BodyColliderName).GetComponent<BoxCollider>();
+            Vector3 bodyCenter = body.transform.TransformPoint(body.center);
+            foreach ((string field, GameObject material, string name) in new[]
+                     {
+                         (nameof(YakimaTankVehicleEffects.destroyedEffect), _settings.destroyedEffectPrefab, YakimaTankSetupService.DestroyedEffectName),
+                         (nameof(YakimaTankVehicleEffects.destroyedBurst), _settings.destroyedBurstPrefab, YakimaTankSetupService.DestroyedBurstName)
+                     })
+            {
+                GameObject clone = AssertClone(effects, field, material, effects.transform, name, pass);
+                if (clone != null)
+                {
+                    Assert.That(Vector3.Distance(clone.transform.position, bodyCenter), Is.LessThan(1e-4f), $"{pass}：{name} は車体の中心");
+                }
+            }
+
+            Assert.That(GeneratedSources(prefab).Select(s => s.name),
+                Is.EquivalentTo(_settings.fireClip == null
+                    ? new[] { YakimaTankSetupService.EngineSoundName }
+                    : new[] { YakimaTankSetupService.EngineSoundName, YakimaTankSetupService.FireSoundName }),
+                pass + "：生成が置く音源はエンジン音と、素材があるときの発射音だけ");
+        }
+
+        [TestCase(3f, 2, TestName = "全部の素材を指定すると閃光と着弾と破壊中と破壊の瞬間の複製を1とNと1と1だけ無効で置き保存して読み直しても参照が残る（N は 2）")]
+        [TestCase(1f, 4, TestName = "全部の素材を指定すると閃光と着弾と破壊中と破壊の瞬間の複製を1とNと1と1だけ無効で置き保存して読み直しても参照が残る（N は 4）")]
+        public void 全部の素材を指定すると複製を1とNと1と1だけ無効で置く(float reloadTime, int count)
+        {
+            CombatMaterials materials = CreateCombatMaterials();
+            UseCombat(materials, true, true, true, true, true);
+            _settings.reloadTime = reloadTime;
+
+            GameObject prefab = GenerateFromSavedSettings();
+
+            Assert.That(Shells(prefab), Is.EqualTo(count), "前提：砲弾の数");
+            Assert.That(new[] { Clones(prefab, materials.Flash), Clones(prefab, materials.Impact), Clones(prefab, materials.Smoke), Clones(prefab, materials.Burst) },
+                Is.EqualTo(new[] { 1, count, 1, 1 }), "閃光・着弾・破壊中・破壊の瞬間の複製の数");
+            AssertCombat(prefab, "全部");
+        }
+
+        [TestCase("音だけ")]
+        [TestCase("煙だけ")]
+        [TestCase("全部空")]
+        public void 素材の一部か全部が空なら指定した物の複製と音源だけを置き空の物は置かず指さない(string kind)
+        {
+            CombatMaterials materials = CreateCombatMaterials();
+            UseCombat(materials, kind == "音だけ", false, false, kind == "煙だけ", false);
+
+            GameObject prefab = GenerateFromSavedSettings();
+
+            AssertCombat(prefab, kind);
+            Assert.That(new[] { Clones(prefab, materials.Flash), Clones(prefab, materials.Impact), Clones(prefab, materials.Smoke), Clones(prefab, materials.Burst) },
+                Is.EqualTo(new[] { 0, 0, kind == "煙だけ" ? 1 : 0, 0 }), "閃光・着弾・破壊中・破壊の瞬間の複製の数");
+            int sources = kind == "全部空" ? 1 : 2;
+            Assert.That(prefab.GetComponentsInChildren<AudioSource>(true), Has.Length.EqualTo(sources),
+                "車両の音源（全部空ならエンジン音だけ。音だけなら発射音、煙だけなら煙の素材の中の音が 1 つ増える）");
+            if (kind == "全部空")
+            {
+                UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+                Assert.That(effects.transform.Cast<Transform>().Select(t => t.name), Is.EqualTo(new[] { YakimaTankSetupService.EngineSoundName }), "Effects の子はエンジン音だけ");
+                var muzzle = (Transform)Reference(Udon<YakimaTankWeaponSync>(prefab), nameof(YakimaTankWeaponSync.muzzle));
+                Assert.That(muzzle.childCount, Is.Zero, "砲口の下に何も置かない");
+            }
+        }
+
+        [Test]
+        public void 素材を替えたり外したり砲弾の数を変えて生成し直すと前の複製と音源を残さず同じ素材の複製は中のオブジェクトを保つ()
+        {
+            CombatMaterials materials = CreateCombatMaterials();
+            UseCombat(materials, true, true, true, true, true);
+            GameObject first = GenerateOrFail();
+            AssertCombat(first, "1 回目");
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(first);
+            long flash = LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.muzzleFlash)));
+            long impact = LocalId(ImpactSlots(effects)[0]);
+            long smoke = LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.destroyedEffect)));
+            long burst = LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.destroyedBurst)));
+            long fire = LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.fireSource)));
+
+            _settings.reloadTime = 1f;
+            GameObject second = GenerateOrFail();
+            AssertCombat(second, "砲弾を 4 つにした");
+            effects = Udon<YakimaTankVehicleEffects>(second);
+            Assert.That(LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.muzzleFlash))), Is.EqualTo(flash), "同じ素材の閃光の複製を保つ");
+            Assert.That(LocalId(ImpactSlots(effects)[0]), Is.EqualTo(impact), "同じ素材の着弾の複製を保つ");
+            Assert.That(LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.destroyedEffect))), Is.EqualTo(smoke));
+            Assert.That(LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.destroyedBurst))), Is.EqualTo(burst));
+            Assert.That(LocalId(Optional(effects, nameof(YakimaTankVehicleEffects.fireSource))), Is.EqualTo(fire), "発射音の音源を保つ");
+
+            _settings.reloadTime = 3f;
+            GameObject third = GenerateOrFail();
+            AssertCombat(third, "砲弾を 2 つに戻した");
+            Assert.That(Clones(third, materials.Impact), Is.EqualTo(2), "余った着弾の複製が残った");
+
+            GameObject otherFlash = _workspace.CreateEffectPrefab("OtherFlash");
+            _settings.muzzleFlashPrefab = otherFlash;
+            _settings.fireClip = null;
+            _settings.impactEffectPrefab = null;
+            SetupResult swapped = YakimaTankSetupService.Generate(_settings);
+            Assert.That(swapped.Succeeded, Is.True, swapped.Error);
+            GameObject fourth = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            AssertCombat(fourth, "閃光を替え、発射音と着弾を外した");
+            Assert.That(Clones(fourth, materials.Flash), Is.Zero, "前の素材の閃光の複製が残った");
+            Assert.That(Clones(fourth, materials.Impact), Is.Zero, "外した着弾の複製が残った");
+            Assert.That(swapped.Removed, Has.Some.Contains(YakimaTankSetupService.FireSoundName), "発射音の音源を消したことを知らせる");
+            Assert.That(swapped.Removed, Has.Some.Contains(YakimaTankSetupService.ImpactsName), "着弾の複製を消したことを知らせる");
+
+            UseCombat(materials, false, false, false, false, false);
+            GameObject last = GenerateOrFail();
+            AssertCombat(last, "全部外した");
+            Assert.That(Clones(last, otherFlash) + Clones(last, materials.Smoke) + Clones(last, materials.Burst), Is.Zero, "外した複製が残った");
+            Assert.That(last.GetComponentsInChildren<AudioSource>(true), Has.Length.EqualTo(1), "エンジン音のほかの音源が残った");
+        }
+
+        [Test]
+        public void 二台に同じ素材を指定しても演出の参照はそれぞれの車両の中の複製だけを指し素材や別の車両を指さない()
+        {
+            CombatMaterials materials = CreateCombatMaterials();
+            UseCombat(materials, true, true, true, true, true);
+            YakimaTankSetupSettings other = _workspace.CreateSettings(_model, "OtherSettings");
+            other.outputPrefabPath = _workspace.Folder + "/Generated/OtherVehicle.prefab";
+            other.fireClip = _settings.fireClip;
+            other.muzzleFlashPrefab = _settings.muzzleFlashPrefab;
+            other.impactEffectPrefab = _settings.impactEffectPrefab;
+            other.destroyedEffectPrefab = _settings.destroyedEffectPrefab;
+            other.destroyedBurstPrefab = _settings.destroyedBurstPrefab;
+
+            GameObject first = GenerateOrFail();
+            SetupResult result = YakimaTankSetupService.Generate(other);
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            GameObject second = AssetDatabase.LoadAssetAtPath<GameObject>(other.outputPrefabPath);
+
+            Object[] References(GameObject prefab)
+            {
+                UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+                return new[]
+                    {
+                        nameof(YakimaTankVehicleEffects.fireEffects), nameof(YakimaTankVehicleEffects.muzzleFlash), nameof(YakimaTankVehicleEffects.fireSource),
+                        nameof(YakimaTankVehicleEffects.impactContainer), nameof(YakimaTankVehicleEffects.destroyedEffect), nameof(YakimaTankVehicleEffects.destroyedBurst)
+                    }
+                    .Select(name => Optional(effects, name))
+                    .Concat(ImpactSlots(effects))
+                    .ToArray();
+            }
+
+            Object[] firstReferences = References(first);
+            Object[] secondReferences = References(second);
+            Object[] assets = { materials.Fire, materials.Flash, materials.Impact, materials.Smoke, materials.Burst };
+            foreach ((GameObject prefab, Object[] references, string label) in new[] { (first, firstReferences, "1 台目"), (second, secondReferences, "2 台目") })
+            {
+                Assert.That(references, Has.Length.EqualTo(6 + Shells(prefab)), label);
+                foreach (Object reference in references)
+                {
+                    Transform target = reference is GameObject gameObject ? gameObject.transform : ((Component)reference).transform;
+                    Assert.That(target.IsChildOf(prefab.transform), Is.True, $"{label}：{reference.name} が自分の車両の外を指す");
+                    Assert.That(assets, Has.No.Member(reference), $"{label}：素材のアセットを指す");
+                }
+            }
+
+            Assert.That(firstReferences.Intersect(secondReferences), Is.Empty, "2 台で同じ複製を指す");
+        }
+
+        [Test]
+        public void 閃光の素材にMuzzleを含む名前やメッシュやコライダーがあっても生成し直して砲口と乗車の判定とHPのバーは変わらず素材のコライダーに触れない()
+        {
+            GameObject before = GenerateOrFail();
+            Vector3 muzzle = MuzzleInRoot(before);
+            var area = Udon<YakimaTankBoarding>(before).GetComponent<BoxCollider>();
+            (Vector3 center, Vector3 size) boarding = (area.center, area.size);
+            Vector3 bar = before.transform.Find(YakimaTankSetupService.HealthBarName).localPosition;
+
+            _settings.muzzleFlashPrefab = _workspace.CreateEffectPrefab("MuzzleFlash", edit: root =>
+            {
+                // 砲口の 3 m 前に、名前に Muzzle を含み、メッシュとトリガーでないコライダーを持つ子。
+                var sparks = new GameObject("MuzzleSparks");
+                SceneManager.MoveGameObjectToScene(sparks, root.gameObject.scene);
+                sparks.transform.SetParent(root, false);
+                sparks.transform.localPosition = new Vector3(0f, 0f, 3f);
+                sparks.AddComponent<MeshFilter>().sharedMesh = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+                sparks.AddComponent<BoxCollider>();
+            });
+            foreach (string pass in new[] { "閃光を足す", "生成し直す" })
+            {
+                GameObject prefab = GenerateOrFail();
+                Assert.That(Vector3.Distance(MuzzleInRoot(prefab), muzzle), Is.LessThan(1e-4f), pass + "：砲口が動いた " + MuzzleInRoot(prefab).ToString("F3"));
+                area = Udon<YakimaTankBoarding>(prefab).GetComponent<BoxCollider>();
+                Assert.That(Vector3.Distance(area.center, boarding.center) + Vector3.Distance(area.size, boarding.size), Is.LessThan(1e-4f), pass + "：乗車の判定が変わった");
+                Assert.That(Vector3.Distance(prefab.transform.Find(YakimaTankSetupService.HealthBarName).localPosition, bar), Is.LessThan(1e-4f), pass + "：HP のバーが動いた");
+                var flash = (GameObject)Optional(Udon<YakimaTankVehicleEffects>(prefab), nameof(YakimaTankVehicleEffects.muzzleFlash));
+                Assert.That(flash.GetComponentInChildren<BoxCollider>(true).enabled, Is.True, pass + "：素材の複製のコライダーを変えた");
+            }
+        }
+
+        private static Vector3 MuzzleInRoot(GameObject prefab)
+        {
+            var muzzle = (Transform)Reference(Udon<YakimaTankWeaponSync>(prefab), nameof(YakimaTankWeaponSync.muzzle));
+            return prefab.transform.InverseTransformPoint(muzzle.position);
+        }
     }
 }

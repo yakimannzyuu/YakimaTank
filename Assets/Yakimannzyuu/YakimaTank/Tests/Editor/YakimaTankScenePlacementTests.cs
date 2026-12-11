@@ -429,6 +429,212 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.True);
         }
 
+        /// <summary>同じ生成 Prefab を、違う位置と向きで count 台置く設定。1 台目は SetUp の設定。</summary>
+        private List<YakimaTankSetupSettings> SettingsAtPoses(int count)
+        {
+            var all = new List<YakimaTankSetupSettings> { _settings };
+            for (int i = 1; i < count; i++)
+            {
+                all.Add(_workspace.CreateSettings(_settings.modelPrefab, "Settings" + i));
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                all[i].hasPlacement = true;
+                all[i].placementPosition = new Vector3(-20f + 8f * i, 0.4f, 5f + 6f * (i % 2));
+                all[i].placementRotation = new Vector3(0f, 25f + 50f * i, 0f);
+                Assert.That(all[i].outputPrefabPath, Is.EqualTo(_settings.outputPrefabPath), "同じ生成 Prefab ではない（判定にならない）");
+                TestWorkspace.Save(all[i]);
+            }
+
+            return all;
+        }
+
+        /// <summary>一覧の順に、車両の入れ物と、開始姿勢と、車体の位置と向きが、置いたときのままか。</summary>
+        private void AssertSpawnPoses(List<(string container, Vector3 position, Quaternion rotation)> expected, string when)
+        {
+            YakimaTankVehicleSync[] listed = YakimaTankSceneRegistry.FindRegistries(_scene).Single().vehicles;
+            Assert.That(listed.Select(sync => sync.transform.parent.name), Is.EqualTo(expected.Select(e => e.container)), when + "：一覧の順番と台数");
+            Assert.That(VehicleCount(), Is.EqualTo(expected.Count), when + "：シーンの車両の台数");
+            for (int i = 0; i < expected.Count; i++)
+            {
+                YakimaTankVehicle vehicle = listed[i].vehicle;
+                Assert.That(vehicle.hasSpawnPose, Is.True, $"{when}：{i} 台目の開始姿勢の記録");
+                Assert.That(Vector3.Distance(vehicle.spawnPosition, expected[i].position), Is.LessThan(1e-4f), $"{when}：{i} 台目の開始位置");
+                Assert.That(Quaternion.Angle(vehicle.spawnRotation, expected[i].rotation), Is.LessThan(0.01f), $"{when}：{i} 台目の開始の向き");
+                Assert.That(Vector3.Distance(vehicle.body.transform.position, expected[i].position), Is.LessThan(1e-4f), $"{when}：{i} 台目の車体の位置");
+                Assert.That(Quaternion.Angle(vehicle.body.transform.rotation, expected[i].rotation), Is.LessThan(0.01f), $"{when}：{i} 台目の車体の向き");
+            }
+        }
+
+        /// <summary>保存したシーンを開き直す。U# の遅れた処理を前のシーンの車両がある間に走らせてから置き換える（TearDown と同じ）。</summary>
+        private IEnumerator Reopen(string scenePath)
+        {
+            yield return TestWorkspace.WaitForDelayCalls();
+            _scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+        }
+
+        [UnityTest]
+        public IEnumerator 同じPrefabを違う位置と向きで置くと各車両に開始姿勢が記録され保存と再読込と再生成2回で位置と回転と順番と台数が変わらない([Values(2, 6)] int count)
+        {
+            List<YakimaTankSetupSettings> all = SettingsAtPoses(count);
+            foreach (YakimaTankSetupSettings settings in all)
+            {
+                PlacementResult placed = YakimaTankScenePlacement.Place(settings, _scene);
+                Assert.That(placed.Succeeded, Is.True, placed.Error);
+                Assert.That(placed.Created, Is.True);
+            }
+
+            // 設定は、シーンを Single で開き直すと解放されることがあるので、比べる値とパスを先に取っておく。
+            List<(string, Vector3, Quaternion)> expected = all
+                .Select(s => (YakimaTankScenePlacement.ContainerName(s.placementId), s.placementPosition, Quaternion.Euler(s.placementRotation)))
+                .ToList();
+            string[] paths = all.Select(AssetDatabase.GetAssetPath).ToArray();
+            AssertSpawnPoses(expected, "置いた直後");
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+
+            string scenePath = _workspace.Folder + "/SpawnPose.unity";
+            Assert.That(EditorSceneManager.SaveScene(_scene, scenePath), Is.True);
+            yield return Reopen(scenePath);
+            AssertSpawnPoses(expected, "保存と再読込の後");
+
+            for (int round = 1; round <= 2; round++)
+            {
+                SetupResult generated = YakimaTankSetupService.Generate(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(paths[0]));
+                Assert.That(generated.Succeeded, Is.True, generated.Error);
+                foreach (string path in paths)
+                {
+                    PlacementResult again = YakimaTankScenePlacement.Place(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path), _scene);
+                    Assert.That(again.Succeeded, Is.True, $"再生成 {round} 回目の更新：{again.Error} {string.Join(" / ", again.Conflicts)}");
+                    Assert.That(again.Created, Is.False);
+                }
+
+                AssertSpawnPoses(expected, $"再生成 {round} 回目の更新の後");
+                Assert.That(EditorSceneManager.SaveScene(_scene), Is.True);
+                yield return Reopen(scenePath);
+                AssertSpawnPoses(expected, $"再生成 {round} 回目の保存と再読込の後");
+            }
+
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+        }
+
+        /// <summary>開始姿勢を Prefab の値に戻す。開始姿勢を記録する前の版で置いた車両と同じ状態。</summary>
+        private static void RevertSpawnPose(GameObject vehicleRoot)
+        {
+            var serialized = new SerializedObject(vehicleRoot.GetComponent<YakimaTankVehicle>());
+            foreach (string name in new[] { nameof(YakimaTankVehicle.hasSpawnPose), nameof(YakimaTankVehicle.spawnPosition), nameof(YakimaTankVehicle.spawnRotation) })
+            {
+                PrefabUtility.RevertPropertyOverride(serialized.FindProperty(name), InteractionMode.AutomatedAction);
+            }
+
+            Assert.That(vehicleRoot.GetComponent<YakimaTankVehicle>().hasSpawnPose, Is.False, "開始姿勢が消えていない（判定にならない）");
+        }
+
+        [Test]
+        public void 開始姿勢のない前からの車両は置き直さずに配置の更新で今の位置と向きが記録される()
+        {
+            _settings.hasPlacement = true;
+            _settings.placementPosition = new Vector3(6f, 0.4f, 8f);
+            _settings.placementRotation = new Vector3(0f, 135f, 0f);
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            RevertSpawnPose(first.Instance);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("開始姿勢が記録されていません")), Is.True, "開始姿勢の欠損を見つけない");
+
+            PlacementResult second = YakimaTankScenePlacement.Place(_settings, _scene);
+
+            Assert.That(second.Succeeded, Is.True, second.Error + " " + string.Join(" / ", second.Conflicts));
+            Assert.That(second.Created, Is.False);
+            Assert.That(second.Instance, Is.SameAs(first.Instance));
+            Assert.That(second.Changes.Any(c => c.Contains("開始姿勢")), Is.True, string.Join(" / ", second.Changes));
+            AssertSpawnPoses(new List<(string, Vector3, Quaternion)>
+            {
+                (YakimaTankScenePlacement.ContainerName(_settings.placementId), new Vector3(6f, 0.4f, 8f), Quaternion.Euler(0f, 135f, 0f))
+            }, "更新の後");
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+        }
+
+        [Test]
+        public void 開始姿勢の欠損と今の位置とのずれはビルドの前の確かめがビルドを止め一覧の更新で今の位置に記録し直す()
+        {
+            YakimaTankScenePlacement.Place(_settings, _scene);
+            var manual = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), _scene);
+            manual.transform.SetPositionAndRotation(new Vector3(12f, 0.4f, 6f), Quaternion.Euler(0f, -60f, 0f));
+            YakimaTankSceneRegistry.Update(_scene);
+            RevertSpawnPose(manual);
+
+            LogAssert.Expect(LogType.Error, new Regex("開始姿勢が記録されていません"));
+            Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.False, "欠損でビルドを止めない");
+
+            List<string> changes = YakimaTankSceneRegistry.Update(_scene);
+            Assert.That(changes.Any(c => c.Contains("開始姿勢") && c.Contains(manual.name)), Is.True, string.Join(" / ", changes));
+            Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.True);
+
+            manual.transform.SetPositionAndRotation(new Vector3(15f, 0.4f, 6f), Quaternion.Euler(0f, -30f, 0f));
+            LogAssert.Expect(LogType.Error, new Regex("今の位置"));
+            Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.False, "手で動かした後の古い開始姿勢でビルドを止めない");
+
+            YakimaTankSceneRegistry.Update(_scene);
+            YakimaTankVehicle vehicle = manual.GetComponent<YakimaTankVehicle>();
+            Assert.That(Vector3.Distance(vehicle.spawnPosition, new Vector3(15f, 0.4f, 6f)), Is.LessThan(1e-4f));
+            Assert.That(Quaternion.Angle(vehicle.spawnRotation, Quaternion.Euler(0f, -30f, 0f)), Is.LessThan(0.01f));
+            Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.True);
+            Assert.That(YakimaTankSceneRegistry.Update(_scene), Is.Empty, "同じなら書かない");
+        }
+
+        [Test]
+        public void 開始姿勢を手で書き換えても配置の更新は止めずに車体の位置と向きで記録し直す()
+        {
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            var serialized = new SerializedObject(first.Instance.GetComponent<YakimaTankVehicle>());
+            serialized.FindProperty(nameof(YakimaTankVehicle.spawnPosition)).vector3Value = _settings.placementPosition + new Vector3(5f, 0f, 0f);
+            serialized.ApplyModifiedProperties();
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("今の位置")), Is.True, "書き換えた開始姿勢を見つけない");
+
+            PlacementResult second = YakimaTankScenePlacement.Place(_settings, _scene);
+
+            Assert.That(second.Succeeded, Is.True, second.Error + " " + string.Join(" / ", second.Conflicts));
+            AssertSpawnPoses(new List<(string, Vector3, Quaternion)>
+            {
+                (YakimaTankScenePlacement.ContainerName(_settings.placementId), _settings.placementPosition, Quaternion.Euler(_settings.placementRotation))
+            }, "更新の後");
+        }
+
+        [Test]
+        public void 車両の同期が自分の車体を指していなければ一覧の確かめで見つける()
+        {
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            var other = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), _scene);
+            other.transform.position = new Vector3(20f, 0f, 20f);
+            YakimaTankSceneRegistry.Update(_scene);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, "前提：一覧と開始姿勢が合っている");
+            YakimaTankVehicleSync sync = SyncOf(first.Instance);
+
+            sync.vehicle = other.GetComponent<YakimaTankVehicle>();
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("自分の車体") && p.Contains(YakimaTankScenePlacement.ContainerName(_settings.placementId))),
+                Is.True, "別の車両の車体");
+
+            sync.vehicle = null;
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("自分の車体")), Is.True, "車体の指定がない");
+        }
+
+        [Test]
+        public void 開始姿勢は編集中は車両のUdonに写さず上書きも作らずPlayとビルドのときにUdonSharpが写す()
+        {
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            UdonBehaviour udon = VehicleUdon(first.Instance);
+            Assert.That(PrefabUtility.GetObjectOverrides(first.Instance).Any(o => o.instanceObject == udon), Is.False,
+                "車両の Udon に上書きがある（再生成の値がインスタンスに入らなくなる）");
+
+            // U# は、Play とビルドの前処理（PostProcessScene）で、シーンの全部の U# の部品にこれを呼ぶ。
+            UdonSharpEditorUtility.CopyProxyToUdon(first.Instance.GetComponent<YakimaTankVehicle>(), ProxySerializationPolicy.All);
+
+            Assert.That(udon.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicle.hasSpawnPose), out bool has) && has, Is.True);
+            Assert.That(udon.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicle.spawnPosition), out Vector3 position) &&
+                        Vector3.Distance(position, _settings.placementPosition) < 1e-4f, Is.True, "開始位置");
+            Assert.That(udon.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicle.spawnRotation), out Quaternion rotation) &&
+                        Quaternion.Angle(rotation, Quaternion.Euler(_settings.placementRotation)) < 0.01f, Is.True, "開始の向き");
+        }
+
         private VRCSceneDescriptor Descriptor => Root("VRCWorld").GetComponent<VRCSceneDescriptor>();
 
         /// <summary>0.2.0 でビルドしたシーンのように、車両のルートに同期の Udon を足す前の型（UdonBehaviour 1 つ）を記録した Network ID を入れる。</summary>

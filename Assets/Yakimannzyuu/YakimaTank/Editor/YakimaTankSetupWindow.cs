@@ -292,7 +292,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
             else
             {
-                EditorGUILayout.HelpBox("一覧が実際の車両と合いません。このままでは同じ人が持つ車両同士が当たり、VRChat SDK のビルドも止まります。\n" + string.Join("\n", problems), MessageType.Warning);
+                EditorGUILayout.HelpBox("一覧か車両の開始姿勢が実際の車両と合いません。このままでは同じ人が持つ車両同士が当たるか、復活で開始の位置に戻れないことがあり、VRChat SDK のビルドも止まります。\n" + string.Join("\n", problems), MessageType.Warning);
             }
 
             using (new EditorGUI.DisabledScope(EditorApplication.isPlaying))

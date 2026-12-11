@@ -57,8 +57,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 一覧が実際の車両と合っていない所。空なら合っている。車両がなく一覧もなければ空。
+        /// 一覧と車両の開始姿勢が実際の車両と合っていない所。空なら合っている。車両がなく一覧もなければ空。
         /// 一覧が古いと、同じ人が持つ車両同士が当たる（すり抜けの組み合わせを一覧から作るため）。
+        /// 開始姿勢がないと、途中参加した人が後でオーナーになったとき、その人が見た位置を開始姿勢にしてしまう（全車両リセット SPEC の 7 節）。
         /// </summary>
         public static List<string> Check(Scene scene)
         {
@@ -71,10 +72,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     problems.Add("シーンの車両の一覧がありません。");
                 }
-
-                return problems;
+            }
+            else
+            {
+                CheckList(scene, registries, vehicles, problems);
             }
 
+            CheckSpawnPoses(vehicles, problems);
+            return problems;
+        }
+
+        private static void CheckList(Scene scene, List<YakimaTankVehicleRegistry> registries, List<YakimaTankVehicleSync> vehicles, List<string> problems)
+        {
             if (registries.Count > 1)
             {
                 problems.Add($"シーンの車両の一覧が {registries.Count} 個あります（1 つにしてください）。");
@@ -105,8 +114,80 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 problems.Add($"車両の Network ID {stale.ID} の型が古いままです: {PathOf(stale.gameObject.transform)}");
             }
+        }
 
-            return problems;
+        /// <summary>
+        /// 各車両の同期から車体を引けるか、開始姿勢が記録されていて、今の車体の位置・向きと合うか。
+        /// 実行中は位置・向きを比べない（車体が走っているので、今の値は開始姿勢ではない）。
+        /// </summary>
+        private static void CheckSpawnPoses(List<YakimaTankVehicleSync> vehicles, List<string> problems)
+        {
+            foreach (YakimaTankVehicleSync sync in vehicles)
+            {
+                YakimaTankVehicle vehicle = sync.vehicle;
+                if (vehicle == null || vehicle.body == null || !vehicle.transform.IsChildOf(sync.transform))
+                {
+                    problems.Add("車両の同期が、自分の車体（YakimaTankVehicle と Rigidbody）を指していません: " + PathOf(sync));
+                    continue;
+                }
+
+                if (!vehicle.hasSpawnPose)
+                {
+                    problems.Add("車両の開始姿勢が記録されていません: " + PathOf(sync));
+                }
+                else if (!EditorApplication.isPlaying && !SpawnPoseMatches(vehicle))
+                {
+                    problems.Add($"車両の開始姿勢 {vehicle.spawnPosition} が、今の位置 {vehicle.body.transform.position} か向きと違います: {PathOf(sync)}");
+                }
+            }
+        }
+
+        private static bool SpawnPoseMatches(YakimaTankVehicle vehicle)
+        {
+            Transform body = vehicle.body.transform;
+            return vehicle.hasSpawnPose
+                   && Vector3.Distance(vehicle.spawnPosition, body.position) <= YakimaTankScenePlacement.PositionTolerance
+                   && Quaternion.Angle(vehicle.spawnRotation, body.rotation) <= YakimaTankScenePlacement.AngleTolerance;
+        }
+
+        /// <summary>
+        /// 各車両の開始姿勢を、編集中の車体の位置・向きにして車両のインスタンスへ記録し、記録した車両のパスを返す。合っていれば書かない。
+        /// 開始姿勢は車体の位置から決まる値なので、手で動かした車両も、手で書き換えた開始姿勢も、今の位置で記録し直す。
+        /// 書くのは U# の C# 側だけ。編集中に Udon 側へ写すと、車両の Udon の全部の値が Prefab の上書きとして固まり、再生成の値が入らなくなる。
+        /// Udon 側へは、Play とビルドのときに U# がシーンの全部の U# の部品について写す。
+        /// 実行中は記録しない（車体が走っているので、今の値は開始姿勢ではない）。
+        /// </summary>
+        public static List<string> RecordSpawnPoses(Scene scene)
+        {
+            var recorded = new List<string>();
+            if (EditorApplication.isPlaying)
+            {
+                return recorded;
+            }
+
+            foreach (YakimaTankVehicleSync sync in FindVehicles(scene))
+            {
+                YakimaTankVehicle vehicle = sync.vehicle;
+                if (vehicle == null || vehicle.body == null || !vehicle.transform.IsChildOf(sync.transform) || SpawnPoseMatches(vehicle))
+                {
+                    continue;
+                }
+
+                Transform body = vehicle.body.transform;
+                var serialized = new SerializedObject(vehicle);
+                serialized.FindProperty(nameof(YakimaTankVehicle.hasSpawnPose)).boolValue = true;
+                serialized.FindProperty(nameof(YakimaTankVehicle.spawnPosition)).vector3Value = body.position;
+                serialized.FindProperty(nameof(YakimaTankVehicle.spawnRotation)).quaternionValue = body.rotation;
+                serialized.ApplyModifiedProperties();
+                recorded.Add(PathOf(sync));
+            }
+
+            if (recorded.Count > 0)
+            {
+                EditorSceneManager.MarkSceneDirty(scene);
+            }
+
+            return recorded;
         }
 
         /// <summary>
@@ -163,10 +244,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 一覧を作り直す。管理用のルートの下になければ作る。中身が今と同じなら書かない（シーンを変えない）。
+        /// 一覧を作り直し、車両の開始姿勢を記録する（<see cref="RecordSpawnPoses"/>）。今と同じなら書かない（シーンを変えない）。
         /// 作ったか書き換えたら true。シーンの保存は呼び出し側が行う。
         /// </summary>
         public static bool Rebuild(Scene scene)
+        {
+            bool listed = RebuildList(scene);
+            return RecordSpawnPoses(scene).Count > 0 || listed;
+        }
+
+        /// <summary>一覧を作り直す。管理用のルートの下になければ作る。中身が今と同じなら書かない。作ったか書き換えたら true。</summary>
+        private static bool RebuildList(Scene scene)
         {
             YakimaTankVehicleSync[] vehicles = FindVehicles(scene).ToArray();
             List<YakimaTankVehicleRegistry> registries = FindRegistries(scene);
@@ -207,13 +295,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return changed;
         }
 
-        /// <summary>配置とウィンドウの更新から呼ぶ。一覧を作り直し、車両の型の古い Network ID を外す。変えた所を返す（なければ空）。</summary>
+        /// <summary>
+        /// 配置とウィンドウの更新から呼ぶ。一覧を作り直し、車両の開始姿勢を記録し、車両の型の古い Network ID を外す。変えた所を返す（なければ空）。
+        /// 開始姿勢のない既存のシーンも、車両を置き直さずにここで記録できる。
+        /// </summary>
         public static List<string> Update(Scene scene)
         {
             var changes = new List<string>();
-            if (Rebuild(scene))
+            if (RebuildList(scene))
             {
                 changes.Add($"シーンの車両の一覧を作り直した: {YakimaTankScenePlacement.RootName}/{RegistryName}");
+            }
+
+            List<string> recorded = RecordSpawnPoses(scene);
+            if (recorded.Count > 0)
+            {
+                changes.Add("車両の開始姿勢を、今の位置と向きで記録した: " + string.Join(", ", recorded));
             }
 
             List<string> removed = RemoveStaleNetworkIds(scene);
@@ -238,7 +335,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     }
 
     /// <summary>
-    /// VRChat SDK のビルドの前に、一覧が実際の車両と合っているかを確かめ、合わなければビルドを止める。
+    /// VRChat SDK のビルドの前に、一覧と車両の開始姿勢が実際の車両と合っているかを確かめ、合わなければビルドを止める。
     /// ダイアログは出さない（自動のビルドが止まったまま待つため）。理由と直し方はログに出す。
     /// </summary>
     public sealed class YakimaTankRegistryBuildCheck : IVRCSDKBuildRequestedCallback
@@ -265,7 +362,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return true;
             }
 
-            Debug.LogError("[YakimaTank] シーンの車両の一覧が実際の車両と合わないので、ビルドを止めました。" +
+            Debug.LogError("[YakimaTank] シーンの車両の一覧か車両の開始姿勢が実際の車両と合わないので、ビルドを止めました。" +
                            "セットアップウィンドウの「シーンの車両一覧を更新」を押してから、もう一度ビルドしてください。\n" + string.Join("\n", problems));
             return false;
         }
