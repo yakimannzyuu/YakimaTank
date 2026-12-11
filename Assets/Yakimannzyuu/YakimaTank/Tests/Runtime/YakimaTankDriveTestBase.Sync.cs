@@ -51,12 +51,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             });
 
             GenerateTrackVehicles();
+            GenerateFireVehicle();
         }
 
         public virtual void Cleanup()
         {
             new TestWorkspace(RegistryWorkspaceName).Dispose();
             DisposeTrackVehicles();
+            DisposeFireVehicle();
             TestWorkspace.DeleteRootIfEmpty();
         }
 

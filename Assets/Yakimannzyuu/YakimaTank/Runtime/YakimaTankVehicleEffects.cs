@@ -9,7 +9,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進めて表示用 Animator のその側の状態に入れ、エンジン音の負荷を決める。
     /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
-    /// 戦闘の演出（#15）の複製と発射音の音源も、生成がここへ結線する。発砲・着弾・破壊での再生は #15 の S4〜S6 で足す。
+    /// 戦闘の演出（#15）の複製と発射音の音源も、生成がここへ結線する。発砲は武器の同期から <see cref="_PlayFire"/> で受ける（S4）。着弾・破壊での再生は S5・S6 で足す。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
     public class YakimaTankVehicleEffects : UdonSharpBehaviour
@@ -315,6 +315,34 @@ namespace Yakimannzyuu.YakimaTank
             _engineFading = false;
             engineLoad = 0f;
             engineVolume = 0f;
+        }
+
+        /// <summary>
+        /// 発砲の表示（#15 SPEC 1.3・1.5、FX-FIR-01）。武器の同期が、砲弾を起動した発射ごとに、その発射の位置と向き（ワールド）で 1 回呼ぶ。
+        /// 発砲の演出の置き場所（FireEffects）だけをその姿勢に合わせ、閃光は無効にしてから有効にして頭から出し、発射音は 1 本の音源で頭から鳴らす。
+        /// 閃光と発射音は独立で、素材のない方（null）は何もしない。ゲーム用の砲口は動かさない。
+        /// </summary>
+        public void _PlayFire(Vector3 position, Vector3 direction)
+        {
+            if (Utilities.IsValid(fireEffects))
+            {
+                // 上の向きは砲口から取る。ワールドの上にすると、車体が横に傾いたときに閃光が砲身の軸まわりに回る。
+                Transform muzzle = fireEffects.parent;
+                Vector3 up = Utilities.IsValid(muzzle) ? muzzle.up : Vector3.up;
+                fireEffects.SetPositionAndRotation(position, Quaternion.LookRotation(direction, up));
+            }
+
+            if (Utilities.IsValid(muzzleFlash))
+            {
+                muzzleFlash.SetActive(false);
+                muzzleFlash.SetActive(true);
+            }
+
+            if (Utilities.IsValid(fireSource))
+            {
+                // 鳴っている途中でも頭から鳴らし直す。重ねて鳴らす（PlayOneShot）と、連射で同時に鳴る数に上限がなくなる。
+                fireSource.Play();
+            }
         }
 
         /// <summary>表示用の速度（m/s）と角速度（rad/s。どちらもワールドの向き）で、1 フレーム分進める。</summary>

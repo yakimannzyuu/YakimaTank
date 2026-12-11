@@ -60,7 +60,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>自分の車両の生存の状態。破壊の間は撃たない。復活で自分の領域を戻す。</summary>
         public YakimaTankLife life;
 
-        /// <summary>自分の車両の演出の Udon。発砲と着弾の表示を渡す先（#15 の S4・S5 で使う）。生成が入れる。</summary>
+        /// <summary>自分の車両の演出の Udon。発砲の表示を渡す先（#15 の S4）。着弾は S5 で渡す。生成が入れる。</summary>
         public YakimaTankVehicleEffects effects;
         public Transform turret;
         public Transform barrel;
@@ -372,6 +372,13 @@ namespace Yakimannzyuu.YakimaTank
             if (Utilities.IsValid(shell))
             {
                 shell._Launch(position, direction * shellSpeed, counting, number);
+
+                // 発砲の表示は、砲弾を起動したこの枝からだけ出す（#15 SPEC 1.3）。入力・送信・装填の開始や、起動できなかった発射からは出さない。
+                // 受けた発射も同じ位置と向きで出す。観戦側で寄せている途中の砲口から算出し直すと、砲弾の出た所とずれるため。
+                if (Utilities.IsValid(effects))
+                {
+                    effects._PlayFire(position, direction);
+                }
             }
         }
 
