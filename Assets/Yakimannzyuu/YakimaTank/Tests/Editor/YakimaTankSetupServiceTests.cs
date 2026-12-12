@@ -1744,6 +1744,90 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             AssertCombat(prefab, "全部");
         }
 
+        private GameObject CreatePenginFixture(string folder, string name)
+        {
+            if (!AssetDatabase.IsValidFolder(_workspace.Folder + "/" + folder))
+            {
+                AssetDatabase.CreateFolder(_workspace.Folder, folder);
+            }
+
+            GameObject prefab = _workspace.CreateEffectPrefab(name);
+            string destination = $"{_workspace.Folder}/{folder}/{name}.prefab";
+            Assert.That(AssetDatabase.MoveAsset(AssetDatabase.GetAssetPath(prefab), destination), Is.Empty);
+            return AssetDatabase.LoadAssetAtPath<GameObject>(destination);
+        }
+
+        [Test]
+        public void セットアップで新規作成すると四つの既定の演出が保存され発射音は空欄()
+        {
+            GameObject flash = CreatePenginFixture("OrdnanceVFX", "FX_TankGunMuzzle");
+            GameObject impact = CreatePenginFixture("OrdnanceVFX", "FX_TankShellImpact");
+            GameObject smoke = CreatePenginFixture("Fire", "FX_SmolderingWreck");
+            GameObject burst = CreatePenginFixture("Explosion", "FX_GroundMedium");
+
+            var created = YakimaTankSetupWindow.CreateSettingsAsset(_workspace.Folder + "/Prefilled.asset", _workspace.Folder);
+            YakimaTankSetupSettings saved = TestWorkspace.Reload(created);
+
+            Assert.That(saved.muzzleFlashPrefab, Is.SameAs(flash));
+            Assert.That(saved.impactEffectPrefab, Is.SameAs(impact));
+            Assert.That(saved.destroyedEffectPrefab, Is.SameAs(smoke));
+            Assert.That(saved.destroyedBurstPrefab, Is.SameAs(burst));
+            Assert.That(saved.fireClip, Is.Null);
+        }
+
+        [Test]
+        public void 既定の演出の素材がなくても空欄の設定を作成できValidatorは空欄を許す()
+        {
+            var created = YakimaTankSetupWindow.CreateSettingsAsset(_workspace.Folder + "/Unfilled.asset", _workspace.Folder);
+            YakimaTankSetupSettings saved = TestWorkspace.Reload(created);
+
+            Assert.That(new Object[] { saved.muzzleFlashPrefab, saved.impactEffectPrefab,
+                saved.destroyedEffectPrefab, saved.destroyedBurstPrefab, saved.fireClip }, Is.All.Null);
+
+            saved.modelPrefab = _settings.modelPrefab;
+            saved.body = _settings.body;
+            saved.leftWheels = _settings.leftWheels;
+            saved.rightWheels = _settings.rightWheels;
+            saved.turrets = _settings.turrets;
+            saved.outputPrefabPath = _settings.outputPrefabPath;
+            var diagnostics = YakimaTankSetupValidator.Validate(saved);
+            Assert.That(YakimaTankSetupValidator.HasErrors(diagnostics), Is.False, string.Join("\n", diagnostics));
+        }
+
+        [Test]
+        public void 既存設定では割り当てと発射音を保ち見つかった空欄だけを追加し解除後の再生成でも空欄のまま()
+        {
+            CreatePenginFixture("OrdnanceVFX", "FX_TankGunMuzzle");
+            GameObject impact = CreatePenginFixture("OrdnanceVFX", "FX_TankShellImpact");
+            GameObject customFlash = _workspace.CreateEffectPrefab("CustomFlash");
+            AudioClip customSound = _workspace.CreateAudioClip("CustomFire");
+            _settings.muzzleFlashPrefab = customFlash;
+            _settings.fireClip = customSound;
+
+            var serialized = new SerializedObject(_settings);
+            Assert.That(YakimaTankSetupWindow.FillCombatEffectDefaults(serialized, _workspace.Folder), Is.EqualTo(1));
+            serialized.ApplyModifiedProperties();
+
+            Assert.That(_settings.muzzleFlashPrefab, Is.SameAs(customFlash));
+            Assert.That(_settings.fireClip, Is.SameAs(customSound));
+            Assert.That(_settings.impactEffectPrefab, Is.SameAs(impact));
+            Assert.That(_settings.destroyedEffectPrefab, Is.Null);
+            Assert.That(_settings.destroyedBurstPrefab, Is.Null);
+            AssertCombat(GenerateFromSavedSettings(), "空欄の着弾を追加したとき");
+
+            var cleared = new SerializedObject(_settings);
+            cleared.FindProperty(nameof(YakimaTankSetupSettings.impactEffectPrefab)).objectReferenceValue = null;
+            cleared.ApplyModifiedProperties();
+            SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(_settings, null, null, out _, root: _workspace.Folder);
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            _settings = TestWorkspace.Reload(_settings);
+            GameObject regenerated = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+
+            Assert.That(_settings.impactEffectPrefab, Is.Null);
+            Assert.That(Clones(regenerated, impact), Is.Zero);
+            AssertCombat(regenerated, "着弾の設定を解除したとき");
+        }
+
         [TestCase("音だけ")]
         [TestCase("煙だけ")]
         [TestCase("全部空")]
