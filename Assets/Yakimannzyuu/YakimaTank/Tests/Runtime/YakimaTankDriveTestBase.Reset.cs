@@ -1212,5 +1212,104 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Read<int>(seat, nameof(YakimaTankSeat.occupantId)), Is.EqualTo(YakimaTankSeat.NoPlayer), "座った人がいる");
             Assert.That(BoardingArea.enabled, Is.True, "手動の後に乗車の判定が戻らない");
         }
+
+        // ---- ボタンと表示（R5。SPEC §2。RST-UI／RST-REQ） ----
+
+        /// <summary>UdonSharp は Interact を「_interact」の入口に置く。ボタンの当たり判定を押したときに VRChat が呼ぶ。</summary>
+        private const string InteractEvent = "_interact";
+
+        /// <summary>この端末の表示を作り直して、表示の状態を読む（Update の間隔を待たない）。</summary>
+        private int RefreshedStatus()
+        {
+            _reset.SendCustomEvent(nameof(Reset._RefreshDisplay));
+            return Read<int>(_reset, nameof(Reset.displayStatus));
+        }
+
+        /// <summary>中身が空の項目だけの一覧（消えた車両）か、0 台の一覧を置く。空の項目は車両へ知らせないので、ほかの一覧の車両は変わらない。</summary>
+        private UdonBehaviour SpawnRegistryWithoutVehicles(int length)
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(RegistryPrefabPath);
+            UdonBehaviour udon = YakimaTankPlayTuning.Spawn(prefab, Vector3.zero, Quaternion.identity).GetComponent<UdonBehaviour>();
+            System.Type type = udon.GetProgramVariableType(nameof(YakimaTankVehicleRegistry.vehicles));
+            udon.SetProgramVariable(nameof(YakimaTankVehicleRegistry.vehicles), System.Array.CreateInstance(type.GetElementType(), length));
+            return udon;
+        }
+
+        [UnityTest]
+        public IEnumerator ボタンを押した端末は受理まで要求中で受けたRで確かめた台数のリセット中になり全車の適用でリセット完了になる()
+        {
+            yield return PlaceWithReset();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+
+            // 受付は A、相手の車両の武器は B のもの。押した端末は受付のオーナーではなく、B の状態が届くまで 2 台目は未完。
+            UdonBehaviour otherWeapon = Regions(_other)[2];
+            Session.SetOwner(b, otherWeapon.gameObject);
+            yield return GiveReset(a);
+            Assert.That(RefreshedStatus(), Is.EqualTo(Reset.StatusReady), "手動リセット 0 件で全車がそろっていない（判定にならない）");
+
+            _reset.SendCustomEvent(InteractEvent);
+            Assert.That(Read<int>(_reset, nameof(Reset.sentRequests)), Is.EqualTo(1), "ボタンで要求を送らない");
+            Assert.That(Read<int>(_reset, nameof(Reset.pendingBase)), Is.EqualTo(0), "押した基準を覚えていない");
+            Assert.That(Read<int>(_reset, nameof(Reset.displayStatus)), Is.EqualTo(Reset.StatusRequested), "押した端末が要求中にならない");
+            Assert.That(RequestNumber, Is.EqualTo(0), "受付のオーナーでない端末が R を進めた（判定にならない）");
+
+            // A が受理して R=1 を送った。自分がオーナーの 5 領域は適用し、B の武器だけ未完。
+            InjectReset(1);
+            Assert.That(RefreshedStatus(), Is.EqualTo(Reset.StatusResetting), "受けた R でリセット中にならない（受理と完了を区別しない）");
+            Assert.That(Read<int>(_reset, nameof(Reset.displayApplied)), Is.EqualTo(1), "確かめた台数");
+            Assert.That(Read<int>(_reset, nameof(Reset.displayTotal)), Is.EqualTo(2), "一覧の台数");
+            Assert.That(Flag(_reset, nameof(Reset.displayInputHeld)), Is.True, "全車の適用を見届けるまで入力を止めている理由を出さない（R4）");
+
+            // B が武器の初期化を終えて送った。Update で全車の適用を見届ける。
+            InjectWeapon(otherWeapon, Time.realtimeSinceStartup, 0f, 0f, true, 0, Vector3.zero, Vector3.zero, 1);
+            yield return null;
+            Assert.That(RefreshedStatus(), Is.EqualTo(Reset.StatusDone), "全車が適用してもリセット完了にならない");
+            Assert.That(Read<int>(_reset, nameof(Reset.displayApplied)), Is.EqualTo(2), "確かめた台数");
+            Assert.That(Flag(_reset, nameof(Reset.displayInputHeld)), Is.False, "全車の適用を見届けた後も入力を止めている");
+
+            // 完了の後にもう一度押すと、要求中に戻る（2 件目）。
+            _reset.SendCustomEvent(InteractEvent);
+            Assert.That(Read<int>(_reset, nameof(Reset.pendingBase)), Is.EqualTo(1), "完了の後の押下の基準");
+            Assert.That(Read<int>(_reset, nameof(Reset.displayStatus)), Is.EqualTo(Reset.StatusRequested), "完了の後の押下が要求中にならない");
+        }
+
+        [UnityTest]
+        public IEnumerator 受理されない要求や欠けた車両や0台の一覧では完了を出さず押しても送らず欠けた間は入力を止めた理由を出す()
+        {
+            yield return PlaceWithReset();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+
+            // 受理されない要求（負の基準）では R が進まず、完了を出さない。
+            InjectRequest(a.playerId, -1);
+            Assert.That(Read<int>(_reset, nameof(Reset.lastRequestResult)), Is.EqualTo(Reset.RequestBadBase), "負の基準を弾かない（判定にならない）");
+            Assert.That(RequestNumber, Is.EqualTo(0), "受理されない要求で R が進んだ");
+            Assert.That(RefreshedStatus(), Is.EqualTo(Reset.StatusReady), "受理されない要求で完了を出した");
+
+            // 一覧の車両が消えた（空の項目）。押しても送らない。
+            _reset.SetProgramVariable(nameof(Reset.registry), SpawnRegistryWithoutVehicles(2));
+            yield return null;
+            Assert.That(RefreshedStatus(), Is.EqualTo(Reset.StatusMissing), "欠けた車両の理由を出さない");
+            int sent = Read<int>(_reset, nameof(Reset.sentRequests));
+            _reset.SendCustomEvent(InteractEvent);
+            Assert.That(Read<int>(_reset, nameof(Reset.sentRequests)), Is.EqualTo(sent), "欠けた一覧で要求を送った");
+            Assert.That(Read<int>(_reset, nameof(Reset.displayStatus)), Is.EqualTo(Reset.StatusMissing), "押した後に欠けた車両の理由が消えた");
+
+            // 欠けたまま新しい R を受けた。全車の適用を見届けられないので、座っている人の入力を止めた理由を出し、完了を出さない。
+            yield return GiveReset(a);
+            InjectReset(1);
+            yield return null;
+            Assert.That(RefreshedStatus(), Is.EqualTo(Reset.StatusMissing), "欠けたまま R を受けて完了かリセット中を出した");
+            Assert.That(Flag(_reset, nameof(Reset.displayInputHeld)), Is.True, "欠けた一覧で入力を止めている理由を出さない（R4）");
+
+            // 0 台の一覧。0/0 を完了にしない。
+            _reset.SetProgramVariable(nameof(Reset.registry), SpawnRegistryWithoutVehicles(0));
+            yield return null;
+            Assert.That(RefreshedStatus(), Is.EqualTo(Reset.StatusNoVehicles), "0 台の理由を出さない");
+            sent = Read<int>(_reset, nameof(Reset.sentRequests));
+            _reset.SendCustomEvent(InteractEvent);
+            Assert.That(Read<int>(_reset, nameof(Reset.sentRequests)), Is.EqualTo(sent), "0 台の一覧で要求を送った");
+            Assert.That(Read<int>(_reset, nameof(Reset.displayStatus)), Is.EqualTo(Reset.StatusNoVehicles), "0 台で完了を出した");
+        }
     }
 }

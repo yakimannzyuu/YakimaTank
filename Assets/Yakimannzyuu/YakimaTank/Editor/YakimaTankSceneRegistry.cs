@@ -24,31 +24,30 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>シーンのすべての車両の同期の Udon。順番は階層の順（どのクライアントでも同じ番号になる）。</summary>
         public static List<YakimaTankVehicleSync> FindVehicles(Scene scene)
         {
-            var found = new List<YakimaTankVehicleSync>();
-            foreach (GameObject root in scene.GetRootGameObjects())
-            {
-                foreach (UdonBehaviour behaviour in root.GetComponentsInChildren<UdonBehaviour>(true))
-                {
-                    if (UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour) == typeof(YakimaTankVehicleSync))
-                    {
-                        found.Add((YakimaTankVehicleSync)UdonSharpEditorUtility.GetProxyBehaviour(behaviour));
-                    }
-                }
-            }
-
-            return found;
+            return Find<YakimaTankVehicleSync>(scene);
         }
 
         public static List<YakimaTankVehicleRegistry> FindRegistries(Scene scene)
         {
-            var found = new List<YakimaTankVehicleRegistry>();
+            return Find<YakimaTankVehicleRegistry>(scene);
+        }
+
+        /// <summary>全車両リセットの受付。開発ワールドのパネルに 1 個。製品の車両だけのシーンにはない。</summary>
+        public static List<YakimaTankResetController> FindResetControllers(Scene scene)
+        {
+            return Find<YakimaTankResetController>(scene);
+        }
+
+        private static List<T> Find<T>(Scene scene) where T : UdonSharpBehaviour
+        {
+            var found = new List<T>();
             foreach (GameObject root in scene.GetRootGameObjects())
             {
                 foreach (UdonBehaviour behaviour in root.GetComponentsInChildren<UdonBehaviour>(true))
                 {
-                    if (UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour) == typeof(YakimaTankVehicleRegistry))
+                    if (UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour) == typeof(T))
                     {
-                        found.Add((YakimaTankVehicleRegistry)UdonSharpEditorUtility.GetProxyBehaviour(behaviour));
+                        found.Add((T)UdonSharpEditorUtility.GetProxyBehaviour(behaviour));
                     }
                 }
             }
@@ -57,9 +56,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 一覧と車両の開始姿勢が実際の車両と合っていない所。空なら合っている。車両がなく一覧もなければ空。
+        /// 一覧と車両の開始姿勢と全車両リセットの受付が、実際の車両と合っていない所。空なら合っている。車両がなく一覧も受付もなければ空。
         /// 一覧が古いと、同じ人が持つ車両同士が当たる（すり抜けの組み合わせを一覧から作るため）。
         /// 開始姿勢がないと、途中参加した人が後でオーナーになったとき、その人が見た位置を開始姿勢にしてしまう（全車両リセット SPEC の 7 節）。
+        /// 受付の参照が欠けると、ボタンを押しても全車を数えられず、完了の表示が出ない。
         /// </summary>
         public static List<string> Check(Scene scene)
         {
@@ -79,7 +79,44 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             CheckSpawnPoses(vehicles, problems);
+            CheckResetControllers(registries, vehicles, FindResetControllers(scene), problems);
             return problems;
+        }
+
+        /// <summary>
+        /// 受付は 1 個で、シーンの一覧を指し、一覧に車両があり、表示の文字とボタンの面があり、押す当たり判定がボタンの面と同じ GameObject にある。
+        /// 受付のないシーン（製品の車両だけ）は確かめない。
+        /// </summary>
+        private static void CheckResetControllers(List<YakimaTankVehicleRegistry> registries, List<YakimaTankVehicleSync> vehicles,
+            List<YakimaTankResetController> controllers, List<string> problems)
+        {
+            if (controllers.Count > 1)
+            {
+                problems.Add($"全車両リセットの受付が {controllers.Count} 個あります（1 つにしてください）。");
+            }
+
+            foreach (YakimaTankResetController controller in controllers)
+            {
+                if (controller.registry == null || registries.Count == 0 || controller.registry != registries[0])
+                {
+                    problems.Add("全車両リセットの受付が、シーンの車両の一覧を指していません: " + PathOf(controller));
+                }
+
+                if (vehicles.Count == 0)
+                {
+                    problems.Add("全車両リセットの受付があるのに、シーンに車両がありません（0 台では完了しません）: " + PathOf(controller));
+                }
+
+                if (controller.statusText == null || controller.readyFace == null || controller.busyFace == null)
+                {
+                    problems.Add("全車両リセットの受付の表示（状態の文字かボタンの面）が欠けています: " + PathOf(controller));
+                }
+
+                if (controller.GetComponent<Collider>() == null)
+                {
+                    problems.Add("全車両リセットのボタンに、押す当たり判定がありません: " + PathOf(controller));
+                }
+            }
         }
 
         private static void CheckList(Scene scene, List<YakimaTankVehicleRegistry> registries, List<YakimaTankVehicleSync> vehicles, List<string> problems)
@@ -335,7 +372,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     }
 
     /// <summary>
-    /// VRChat SDK のビルドの前に、一覧と車両の開始姿勢が実際の車両と合っているかを確かめ、合わなければビルドを止める。
+    /// VRChat SDK のビルドの前に、一覧と車両の開始姿勢と全車両リセットの受付が実際の車両と合っているかを確かめ、合わなければビルドを止める。
     /// ダイアログは出さない（自動のビルドが止まったまま待つため）。理由と直し方はログに出す。
     /// </summary>
     public sealed class YakimaTankRegistryBuildCheck : IVRCSDKBuildRequestedCallback
@@ -362,8 +399,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return true;
             }
 
-            Debug.LogError("[YakimaTank] シーンの車両の一覧か車両の開始姿勢が実際の車両と合わないので、ビルドを止めました。" +
-                           "セットアップウィンドウの「シーンの車両一覧を更新」を押してから、もう一度ビルドしてください。\n" + string.Join("\n", problems));
+            Debug.LogError("[YakimaTank] シーンの車両の一覧か車両の開始姿勢か全車両リセットの受付が実際の車両と合わないので、ビルドを止めました。" +
+                           "セットアップウィンドウの「シーンの車両一覧を更新」を押してから（受付は、その参照と部品を直してから）、もう一度ビルドしてください。\n" +
+                           string.Join("\n", problems));
             return false;
         }
     }

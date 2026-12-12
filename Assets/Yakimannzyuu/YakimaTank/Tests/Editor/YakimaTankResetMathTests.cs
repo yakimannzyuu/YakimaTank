@@ -122,6 +122,59 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Reset.IsManualRenewal(Reset.Unknown, Reset.Unknown), Is.False, "Life の番号が未知");
         }
 
+        // ---- 表示（R5。SPEC §2 の RST-UI） ----
+
+        private static int Status(bool hasList = true, int total = 2, bool ready = true, int request = 1, bool pending = false, int applied = 2)
+        {
+            return Reset.DisplayStatus(hasList, total, ready, request, pending, applied);
+        }
+
+        [Test]
+        public void 表示は押した端末の受理待ちを要求中にし受けたRでは確かめた台数でリセット中にし全車の適用で完了にする()
+        {
+            Assert.That(Status(request: 0, pending: true), Is.EqualTo(Reset.StatusRequested), "押して受理を待つ");
+            Assert.That(Status(request: 1, applied: 1), Is.EqualTo(Reset.StatusResetting), "受理された R を 1 台だけ確かめた");
+            Assert.That(Status(request: 1, applied: 0), Is.EqualTo(Reset.StatusResetting), "受理された R をまだ 1 台も確かめていない");
+            Assert.That(Status(request: 1, applied: 2), Is.EqualTo(Reset.StatusDone), "全車が適用した");
+            Assert.That(Status(request: 0, applied: 2), Is.EqualTo(Reset.StatusReady), "手動リセット 0 件で全車がそろった（完了ではない）");
+            Assert.That(Reset.StatusText(Reset.StatusRequested, 2, 2, false), Does.Contain("REQUESTED"));
+            Assert.That(Reset.StatusText(Reset.StatusResetting, 1, 2, true), Does.Contain("RESETTING 1/2"));
+            Assert.That(Reset.StatusText(Reset.StatusDone, 6, 6, false), Does.Contain("RESET DONE 6/6"));
+        }
+
+        [Test]
+        public void 一覧がない0台欠けた車両Rを知らない状態を受けていない受理されない押下では理由を出し完了を出さない()
+        {
+            var cases = new (int status, int expected, string why)[]
+            {
+                (Status(hasList: false, total: 0, ready: false, applied: 0), Reset.StatusNoVehicles, "一覧がない"),
+                (Status(total: 0, ready: false, applied: 0), Reset.StatusNoVehicles, "0 台（0/0 を完了にしない）"),
+                (Status(ready: false, applied: 0), Reset.StatusMissing, "一覧の車両が欠けた"),
+                (Status(request: Reset.Unknown, applied: 0), Reset.StatusSyncing, "R を受けていない（初参加の直後）"),
+                (Status(request: 0, applied: 1), Reset.StatusWaitingStates, "状態を受けていない車両がある"),
+                (Status(request: 1, pending: true), Reset.StatusRequested, "受理されない押下（R が進まず要求中のまま）"),
+            };
+            foreach ((int status, int expected, string why) in cases)
+            {
+                Assert.That(status, Is.EqualTo(expected), why);
+                Assert.That(Reset.IsPressable(status), Is.False, why + "：ボタンの面を明るくした");
+                Assert.That(Reset.StatusText(status, 2, 2, false), Does.Not.Contain("DONE"), why + "：完了の文字");
+            }
+        }
+
+        [Test]
+        public void 入力を止めている間はその理由を出し押せる人は誰でもと出しボタンの面は押せるときだけ明るい()
+        {
+            Assert.That(Reset.StatusText(Reset.StatusResetting, 1, 2, true), Does.Contain("Seated input is paused"));
+            Assert.That(Reset.StatusText(Reset.StatusMissing, 0, 2, true), Does.Contain("Seated input is paused"), "欠けた車両で全車の適用を見届けられない間（R4）");
+            Assert.That(Reset.StatusText(Reset.StatusDone, 2, 2, false), Does.Not.Contain("paused"));
+            Assert.That(Reset.StatusText(Reset.StatusReady, 2, 2, false), Does.Contain("Anyone can press"), "D1-A");
+            Assert.That(Reset.StatusText(Reset.StatusMissing, 0, 2, false), Does.Contain("Anyone can press"), "D1-A");
+            Assert.That(Reset.IsPressable(Reset.StatusReady), Is.True);
+            Assert.That(Reset.IsPressable(Reset.StatusDone), Is.True, "完了の後にもう一度押せる");
+            Assert.That(Reset.IsPressable(Reset.StatusResetting), Is.False);
+        }
+
         [Test]
         public void 領域の適用済みの番号は0以上で受理済みより小さくないときだけ使う()
         {
