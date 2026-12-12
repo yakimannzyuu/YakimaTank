@@ -31,9 +31,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         private static string RegistryPrefabPath => new TestWorkspace(RegistryWorkspaceName).Folder + "/Registry.prefab";
 
+        private static string ResetPrefabPath => new TestWorkspace(RegistryWorkspaceName).Folder + "/ResetController.prefab";
+
         /// <summary>
-        /// シーンの車両の一覧の Prefab を、Play に入る前に作る（Play 中に U# の部品を足すと Udon に値が入らない）。
-        /// 一覧の中身は、Play 中に置いた車両で埋める。
+        /// シーンの車両の一覧と全車両リセットの受付の Prefab を、Play に入る前に作る（Play 中に U# の部品を足すと Udon に値が入らない）。
+        /// 一覧の中身は、Play 中に置いた車両で埋める。受付の一覧の参照も Play 中に入れる。
         /// </summary>
         public virtual void Setup()
         {
@@ -44,19 +46,28 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             UdonSharpEditorUtility.CopyProxyToUdon(registry);
             UdonSharpEditorUtility.GetBackingUdonBehaviour(registry).SyncMethod = Networking.SyncType.None;
             PrefabUtility.SaveAsPrefabAsset(root, RegistryPrefabPath);
+
+            GameObject resetRoot = YakimaTankSetupService.CreateInScene(preview, "ResetController");
+            var reset = UdonSharpUndo.AddComponent<YakimaTankResetController>(resetRoot);
+            UdonSharpEditorUtility.CopyProxyToUdon(reset);
+            UdonSharpEditorUtility.GetBackingUdonBehaviour(reset).SyncMethod = Networking.SyncType.Manual;
+            PrefabUtility.SaveAsPrefabAsset(resetRoot, ResetPrefabPath);
             YakimaTankSetupService.DeferCleanup(() =>
             {
                 Object.DestroyImmediate(root);
+                Object.DestroyImmediate(resetRoot);
                 EditorSceneManager.ClosePreviewScene(preview);
             });
 
             GenerateTrackVehicles();
+            GenerateFireVehicle();
         }
 
         public virtual void Cleanup()
         {
             new TestWorkspace(RegistryWorkspaceName).Dispose();
             DisposeTrackVehicles();
+            DisposeFireVehicle();
             TestWorkspace.DeleteRootIfEmpty();
         }
 
@@ -106,10 +117,12 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             InjectInto(SyncUdon, sender, epoch, sendTime, position, rotation, velocity, stopped, driver, angular);
         }
 
+        /// <summary>受ける車体の状態を入れる。applied は #7 の適用済みの番号（既定は初期基準の 0）、format は形式（既定は今の形式）。</summary>
         private static void InjectInto(UdonBehaviour sync, int sender, int epoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, bool stopped,
-            int driver = Sync.NoPlayer, Vector3 angular = default)
+            int driver = Sync.NoPlayer, Vector3 angular = default, int applied = 0, byte format = Sync.SyncFormat)
         {
-            sync.SetProgramVariable(nameof(Sync.syncFormat), Sync.SyncFormat);
+            sync.SetProgramVariable(nameof(Sync.syncFormat), format);
+            sync.SetProgramVariable(nameof(Sync.syncResetApplied), applied);
             sync.SetProgramVariable(nameof(Sync.syncEpoch), epoch);
             sync.SetProgramVariable(nameof(Sync.syncPosition), position);
             sync.SetProgramVariable(nameof(Sync.syncRotation), rotation);

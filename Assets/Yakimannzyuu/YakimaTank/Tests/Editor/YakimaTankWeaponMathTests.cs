@@ -81,9 +81,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         private static bool Valid(byte format = Weapon.SyncFormat, float yaw = 30f, float pitch = 5f, Vector3? position = null, Vector3? direction = null,
-            float sendTime = 10f, float lastUsed = 9f, int fireNumber = 4)
+            float sendTime = 10f, float lastUsed = 9f, int fireNumber = 4, int applied = 0, int accepted = 0)
         {
-            return Weapon.IsValidState(format, yaw, pitch, fireNumber, position ?? new Vector3(1f, 2f, 3f), direction ?? Vector3.forward, sendTime, lastUsed, PitchMin, PitchMax);
+            return Weapon.IsValidState(format, yaw, pitch, fireNumber, position ?? new Vector3(1f, 2f, 3f), direction ?? Vector3.forward, applied, accepted, sendTime, lastUsed,
+                PitchMin, PitchMax);
         }
 
         [Test]
@@ -91,7 +92,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             Assert.That(Valid(), Is.True);
             Assert.That(Valid(direction: Vector3.zero), Is.True, "まだ撃っていない（向きが 0）");
-            Assert.That(Valid(format: 2), Is.False, "形式");
+            Assert.That(Valid(format: 1), Is.False, "適用済みの番号のない前の形式");
             Assert.That(Valid(yaw: float.NaN), Is.False, "左右の NaN");
             Assert.That(Valid(yaw: 181f), Is.False, "左右の範囲");
             Assert.That(Valid(pitch: 25f), Is.False, "上下の範囲");
@@ -103,6 +104,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Valid(sendTime: 8f, lastUsed: 9f), Is.False, "古い時刻");
             Assert.That(Valid(fireNumber: -1), Is.False, "負の発射の番号");
             Assert.That(Valid(fireNumber: 0), Is.True, "まだ撃っていない");
+        }
+
+        [Test]
+        public void 受けた武器の状態の適用済みの番号は形式と一組で見て未送信の既定値と受理済みより古い番号を使わない()
+        {
+            const int unknown = YakimaTankResetController.Unknown;
+            Assert.That(Valid(applied: unknown, accepted: unknown), Is.False, "オーナーが一度も送っていない既定値（ほかの値は既定のままでも通る形）");
+            Assert.That(Valid(applied: 0, accepted: unknown), Is.True, "初めて受ける初期基準");
+            Assert.That(Valid(applied: 4, accepted: 3), Is.True, "R が届く前に届いた新しい番号");
+            Assert.That(Valid(applied: 2, accepted: 3, sendTime: 100f), Is.False, "送った時刻が新しくても受理済みより古い番号");
         }
 
         [Test]

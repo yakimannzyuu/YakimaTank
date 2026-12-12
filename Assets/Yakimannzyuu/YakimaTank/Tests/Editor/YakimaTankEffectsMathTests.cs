@@ -8,7 +8,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 {
     /// <summary>
     /// 走行の演出の計算と、演出 Udon が輪と履帯の位相を進める所（基本演出 SPEC の FX-DRV-01・FX-WHL-01・FX-TRK-01、#14 T4）と、
-    /// エンジン音と生存の状態の反映（FX-ENG-01・FX-LIF-01、#14 T6）。履帯の表示に位相を入れるか（FX-TRK-01、#14 T7）。
+    /// エンジン音と生存の状態の反映（FX-ENG-01・FX-LIF-01、#14 T6）。履帯の表示に位相を入れるか（FX-TRK-01、#14 T7）。破壊の表示（FX-DST-01・FX-DST-02、#15 S6）。
     /// </summary>
     public class YakimaTankEffectsMathTests
     {
@@ -819,6 +819,88 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_effects.leftTrackPhase, Is.EqualTo(0.3f).Within(Tolerance));
         }
 
+        // ---- 破壊の表示（#15 の FX-DST-01・FX-DST-02・FX-RST-01、SPEC 1.4 の表） ----
+
+        /// <summary>
+        /// 生存の状態の基準ができる前と後で、SPEC 1.4 の表の各行を順に入れる。撃破は、各段の前に無効にしておき、その段で有効になったかで出したかを見る
+        /// （EditMode では OnEnable が呼ばれないので、無効 → 有効の回数は数えられない）。煙は、段をまたいで有効のままかを見る。
+        /// </summary>
+        [Test]
+        public void 破壊の表示は生存の状態の基準の後で同じ世代の健在から破壊を読んだときだけ撃破を出し煙はHPが0の間だけ有効にする()
+        {
+            YakimaTankLife life = AttachLife(based: false);
+            GameObject smoke = EffectChild("DestroyedEffect");
+            GameObject burst = EffectChild("DestroyedBurst");
+            _effects.destroyedEffect = smoke;
+            _effects.destroyedBurst = burst;
+
+            void Expect(string step, int health, int generation, bool smokeOn, bool burstShown, int resets)
+            {
+                life.health = health;
+                life.respawnGeneration = generation;
+                burst.SetActive(false);
+                _effects._ApplyLife();
+                _effects._ApplyLife();
+                Assert.That(smoke.activeSelf, Is.EqualTo(smokeOn), step + "：煙");
+                Assert.That(burst.activeSelf, Is.EqualTo(burstShown), step + "：撃破");
+                Assert.That(_effects.driveResets, Is.EqualTo(resets), step + "：走行表示を初期化した回数（累計）");
+            }
+
+            // 基準の前（Start の前・非オーナーが受ける前）は、仮の HP も破壊も読まない。
+            Expect("基準の前に健在", 100, 0, false, false, 0);
+            Expect("基準の前に HP 0", 0, 0, false, false, 0);
+            Assert.That(_effects.lifeDestroyed, Is.False, "基準の前の破壊を読んだ");
+
+            life.presentationRequests = 1;
+            Expect("初回が世代 3 で HP 0", 0, 3, true, false, 1);
+            Expect("同じ世代で HP 0 → HP 0", 0, 3, true, false, 1);
+            Expect("新しい世代で健在", 100, 4, false, false, 2);
+            Expect("同じ世代で被弾", 40, 4, false, false, 2);
+            Expect("同じ世代で健在 → HP 0", 0, 4, true, true, 2);
+            Expect("破壊の間に読み直す", 0, 4, true, false, 2);
+            Expect("健在を見ずに次の世代を HP 0 で受ける", 0, 5, true, false, 3);
+            Expect("健在から健在へのリセット", 100, 6, false, false, 4);
+            Expect("健在から健在へのリセットの重複", 100, 6, false, false, 4);
+            Expect("リセットの後の同じ世代で健在 → HP 0", 0, 6, true, true, 4);
+        }
+
+        [Test]
+        public void 破壊の表示の素材がなくても破壊と復活で走行表示とエンジン音の扱いは変わらない()
+        {
+            AttachEngine();
+            YakimaTankLife life = AttachLife();
+            Begin();
+            Step(0.3f, true);
+            Assert.That(_effects.engineRunning, Is.True, "鳴っている（判定にならない）");
+
+            life.health = 0;
+            _effects._ApplyLife();
+            Assert.That(_effects.lifeDestroyed, Is.True);
+            Assert.That(_effects.engineRunning, Is.False, "破壊でエンジン音を止める");
+
+            life.health = 100;
+            life.respawnGeneration = 1;
+            _effects._ApplyLife();
+            Assert.That(_effects.lifeDestroyed, Is.False);
+            Assert.That(_effects.driveResets, Is.EqualTo(2), "最初と復活の 2 回");
+            Step(0.3f, true);
+            Assert.That(_effects.engineRunning, Is.True, "復活の後に運転手がいれば鳴らす");
+        }
+
+        // ---- 着弾の向き（#15 の FX-IMP-01） ----
+
+        [Test]
+        public void 着弾の上は法線の向きで法線が使えなければワールドの上()
+        {
+            Assert.That(Effects.ImpactUp(new Vector3(0f, 0f, -3f)), Is.EqualTo(new Vector3(0f, 0f, -1f)), "長さ 3 の法線は長さ 1 の同じ向き");
+            var slanted = new Vector3(1f, 1f, 0f);
+            Assert.That(Vector3.Distance(Effects.ImpactUp(slanted), slanted.normalized), Is.LessThan(1e-6f), "斜めの法線");
+            Assert.That(Effects.ImpactUp(Vector3.zero), Is.EqualTo(Vector3.up), "長さ 0");
+            Assert.That(Effects.ImpactUp(new Vector3(1e-7f, 0f, 0f)), Is.EqualTo(Vector3.up), "長さが 0 に近い");
+            Assert.That(Effects.ImpactUp(new Vector3(float.NaN, 1f, 0f)), Is.EqualTo(Vector3.up), "NaN");
+            Assert.That(Effects.ImpactUp(new Vector3(0f, float.PositiveInfinity, 0f)), Is.EqualTo(Vector3.up), "無限大");
+        }
+
         // ---- 同期しない（FX-DRV-01） ----
 
         [Test]
@@ -873,13 +955,26 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             _effects.engineSource = _source;
         }
 
-        /// <summary>健在（HP 100・世代 0）の生存の状態を置き、演出の Udon に渡す。</summary>
-        private YakimaTankLife AttachLife()
+        /// <summary>演出の Udon の下に、生成した複製と同じく初期は無効の子を置く（破壊の表示の素材の代わり）。</summary>
+        private GameObject EffectChild(string name)
+        {
+            var child = new GameObject(name);
+            child.transform.SetParent(_effects.transform, false);
+            child.SetActive(false);
+            return child;
+        }
+
+        /// <summary>
+        /// 健在（HP 100・世代 0）の生存の状態を置き、演出の Udon に渡す。based なら、有効な基準を持った後（オーナーの Start の後）と同じく、表示の初期化を 1 件求めた状態にする。
+        /// EditMode では Life の Start が走らないので、求めた数だけを入れる。
+        /// </summary>
+        private YakimaTankLife AttachLife(bool based = true)
         {
             var holder = new GameObject("Life");
             holder.transform.SetParent(_root.transform, false);
             YakimaTankLife life = holder.AddComponent<YakimaTankLife>();
             life.health = 100;
+            life.presentationRequests = based ? 1 : 0;
             _effects.life = life;
             return life;
         }

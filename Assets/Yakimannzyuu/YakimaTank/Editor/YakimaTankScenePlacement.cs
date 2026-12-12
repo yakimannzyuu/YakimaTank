@@ -42,8 +42,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>Spawn から車両の前端までの余白（m）。来た人の目の前で、重ならない距離。</summary>
         public const float SpawnMargin = 3f;
 
-        private const float PositionTolerance = 0.001f;
-        private const float AngleTolerance = 0.01f;
+        internal const float PositionTolerance = 0.001f;
+        internal const float AngleTolerance = 0.01f;
         private const float ScaleTolerance = 0.001f;
         private const int PlacementAttempts = 6;
 
@@ -187,7 +187,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return result;
         }
 
-        /// <summary>配置のたびにシーンの車両の一覧を作り直し（同じなら書かない。手で置いた車両も入る）、型の古い車両の Network ID を外す。</summary>
+        /// <summary>
+        /// 配置のたびにシーンの車両の一覧を作り直し（同じなら書かない。手で置いた車両も入る）、各車両に開始姿勢を記録し、型の古い車両の Network ID を外す。
+        /// 前からある車両にも、置き直さずに開始姿勢が付く。
+        /// </summary>
         private static void RebuildRegistry(Scene scene, PlacementResult result)
         {
             result.Changes.AddRange(YakimaTankSceneRegistry.Update(scene));
@@ -282,7 +285,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             PropertyModification[] modifications = PrefabUtility.GetPropertyModifications(instance) ?? new PropertyModification[0];
             foreach (var modification in PrefabUtility.GetObjectOverrides(instance, false))
             {
-                if (modification.instanceObject == instance.transform || IsUdonSharpOnly(modification.instanceObject, modifications))
+                if (modification.instanceObject == instance.transform || IsAutomaticOnly(modification.instanceObject, modifications))
                 {
                     continue;
                 }
@@ -336,19 +339,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// UdonSharp は、Prefab のインスタンスの U# の部品に、元の部品への参照（serializationData.Prefab）を自分で記録する。
-        /// 人の変更ではないので、それだけの差分は手の変更として数えない。ほかの差分が 1 つでもあれば数える。
-        /// </summary>
-        /// <summary>
-        /// UdonSharp が自分で書く上書きだけか。U# の Prefab の参照と、スクリプトの指定に合わせて直した同期方式は、手の変更ではない。
-        /// 版を上げてスクリプトの同期方式が変わると（0.3.0 で車両の Udon を Manual にした）、U# はコンパイルのときにシーンのインスタンスの側で直す。
+        /// 自動で書く上書きだけか。ほかの差分が 1 つでもあれば手の変更として数える。
+        /// U# は、Prefab のインスタンスの U# の部品に、元の部品への参照（serializationData.Prefab）を自分で記録する。
+        /// また、版を上げてスクリプトの同期方式が変わると（0.3.0 で車両の Udon を Manual にした）、U# はコンパイルのときにシーンのインスタンスの側で直す。
         /// これを手の変更とみなすと、利用者が版を上げた後の配置が止まる。
+        /// 車両の開始姿勢は、一覧の更新（<see cref="YakimaTankSceneRegistry.RecordSpawnPoses"/>）が車体の位置から記録する。
         /// </summary>
-        private static bool IsUdonSharpOnly(Object instanceObject, PropertyModification[] modifications)
+        private static bool IsAutomaticOnly(Object instanceObject, PropertyModification[] modifications)
         {
             Object source = PrefabUtility.GetCorrespondingObjectFromSource(instanceObject);
             List<PropertyModification> own = modifications.Where(m => m.target == source).ToList();
-            return own.Count > 0 && own.All(m => (m.propertyPath == UdonSharpPrefabLinkPath && m.objectReference == source) || IsScriptSyncMethod(instanceObject, m));
+            return own.Count > 0 && own.All(m => (m.propertyPath == UdonSharpPrefabLinkPath && m.objectReference == source)
+                                                 || IsScriptSyncMethod(instanceObject, m)
+                                                 || IsSpawnPose(instanceObject, m));
+        }
+
+        private static bool IsSpawnPose(Object instanceObject, PropertyModification modification)
+        {
+            string path = modification.propertyPath;
+            return instanceObject is YakimaTankVehicle
+                   && (path == nameof(YakimaTankVehicle.hasSpawnPose)
+                       || path.StartsWith(nameof(YakimaTankVehicle.spawnPosition) + ".", StringComparison.Ordinal)
+                       || path.StartsWith(nameof(YakimaTankVehicle.spawnRotation) + ".", StringComparison.Ordinal));
         }
 
         private static bool IsScriptSyncMethod(Object instanceObject, PropertyModification modification)
@@ -377,22 +389,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             position = Vector3.zero;
             rotation = Quaternion.identity;
-            error = null;
-
-            VRC_SceneDescriptor descriptor = scene.GetRootGameObjects()
-                .SelectMany(g => g.GetComponentsInChildren<VRC_SceneDescriptor>(true))
-                .FirstOrDefault();
-            if (descriptor == null)
+            if (!TryGetSpawn(scene, out Vector3 spawnPosition, out Vector3 forward, out error))
             {
-                error = "シーンに VRC_SceneDescriptor がないので、Spawn の位置が分かりません。";
                 return false;
             }
 
-            Transform spawn = descriptor.spawns != null && descriptor.spawns.Length > 0 && descriptor.spawns[0] != null
-                ? descriptor.spawns[0]
-                : descriptor.transform;
-            Vector3 forward = Vector3.ProjectOnPlane(spawn.forward, Vector3.up);
-            forward = forward.sqrMagnitude < 0.0001f ? Vector3.forward : forward.normalized;
             rotation = Quaternion.LookRotation(forward, Vector3.up);
 
             if (!YakimaTankBounds.TryGetLocalBounds(prefab.transform, prefab.transform, out Bounds bounds))
@@ -407,7 +408,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Physics.SyncTransforms();
             for (int attempt = 0; attempt < PlacementAttempts; attempt++)
             {
-                Vector3 candidate = spawn.position + forward * (length * 0.5f + SpawnMargin + attempt * length);
+                Vector3 candidate = spawnPosition + forward * (length * 0.5f + SpawnMargin + attempt * length);
                 if (!TryFindFloor(physics, candidate, out RaycastHit floor))
                 {
                     error = $"Spawn の前方（{candidate}）の下に床が見つかりません。";
@@ -427,6 +428,30 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             error = "Spawn の前方に、車両が重ならずに置ける場所が見つかりません。";
             return false;
+        }
+
+        /// <summary>最初の Spawn（なければ記述子）の位置と、水平にした前方。</summary>
+        internal static bool TryGetSpawn(Scene scene, out Vector3 position, out Vector3 forward, out string error)
+        {
+            position = Vector3.zero;
+            forward = Vector3.forward;
+            error = null;
+            VRC_SceneDescriptor descriptor = scene.GetRootGameObjects()
+                .SelectMany(g => g.GetComponentsInChildren<VRC_SceneDescriptor>(true))
+                .FirstOrDefault();
+            if (descriptor == null)
+            {
+                error = "シーンに VRC_SceneDescriptor がないので、Spawn の位置が分かりません。";
+                return false;
+            }
+
+            Transform spawn = descriptor.spawns != null && descriptor.spawns.Length > 0 && descriptor.spawns[0] != null
+                ? descriptor.spawns[0]
+                : descriptor.transform;
+            position = spawn.position;
+            Vector3 flat = Vector3.ProjectOnPlane(spawn.forward, Vector3.up);
+            forward = flat.sqrMagnitude < 0.0001f ? Vector3.forward : flat.normalized;
+            return true;
         }
 
         /// <summary>
