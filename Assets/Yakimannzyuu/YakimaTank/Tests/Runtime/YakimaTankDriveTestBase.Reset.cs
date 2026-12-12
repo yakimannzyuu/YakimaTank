@@ -1,11 +1,13 @@
 using System.Collections;
 using System.Linq;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using VRC.SDKBase;
 using VRC.Udon;
+using VRC.Udon.Common;
 using Yakimannzyuu.YakimaTank.Editor;
 using Life = Yakimannzyuu.YakimaTank.YakimaTankLife;
 using Reset = Yakimannzyuu.YakimaTank.YakimaTankResetController;
@@ -18,7 +20,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
     /// 全車両リセットの受付・適用済みの番号・引継ぎ（#7 SPEC §3・§5 の RST-REQ／RST-OWN／RST-JOIN の PlayMode）。
     /// ClientSim はオーナー宛てのイベントをいつも自分で実行し、送った人も自分になるので、受付が受ける要求は <see cref="YakimaTankResetController._AcceptRequest"/> に、
     /// 受ける R は <see cref="YakimaTankResetController._AcceptState"/> に、各領域の状態はそれぞれの _AcceptState に直接入れる。
-    /// 初期化の本体は R3（Life・車体）・R4（武器）で結線するので、ここでは初期化を終えたことを、R3・R4 が呼ぶ入口（_CompleteReset）で表す。
+    /// Life と車体は、適用を始めた呼出しの中で初期化を終えて適用済みにする（R3）。武器の初期化は R4 で結線するので、武器の完了は入口（_CompleteReset）で表す。
     /// 自分の車両は一覧の 0 番、相手は 1 番。
     /// </summary>
     public abstract partial class YakimaTankDriveTestBase
@@ -120,7 +122,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             region.SendCustomEvent(entry);
         }
 
-        /// <summary>R3・R4 が初期化を終えたときに呼ぶ入口で、初期化の完了を表す。</summary>
+        /// <summary>初期化を終えたときの入口で、初期化の完了を表す。Life と車体は R3 で初期化を終えて済んでいるので、呼んでも変わらない。</summary>
         private static void Complete(params UdonBehaviour[] regions)
         {
             foreach (UdonBehaviour region in regions)
@@ -142,6 +144,12 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         private static int[] Counts(GameObject root, string field)
         {
             return Regions(root).Select(r => Read<int>(r, field)).ToArray();
+        }
+
+        /// <summary>3 領域の値を、車体・Life・武器の順に比べる。</summary>
+        private static void AssertEach(GameObject root, string field, int vehicle, int life, int weapon, string message)
+        {
+            Assert.That(Counts(root, field), Is.EqualTo(new[] { vehicle, life, weapon }), $"{message}（車体・Life・武器の {field}）");
         }
 
         private static IEnumerator WaitRealtime(float seconds)
@@ -166,20 +174,19 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Read<int>(_reset, nameof(Reset.acceptedRequests)), Is.EqualTo(1), "受理した数");
             Assert.That(Read<int>(_reset, nameof(Reset.mergedRequests)), Is.EqualTo(1), "合流した数");
 
-            // 自分がオーナーの 6 領域に配られ、適用を 1 回ずつ始める。初期化は R3・R4 で結線するので、まだ適用済みにしない。
+            // 自分がオーナーの 6 領域に配られ、適用を 1 回ずつ始める。Life と車体は初期化を終えて適用済みにする。武器の初期化は R4 で結線するので、まだ適用済みにしない。
             foreach (GameObject root in new[] { _vehicleRoot, _other })
             {
                 AssertRegions(root, nameof(Sync.resetRequest), 1, "R が配られない");
                 AssertRegions(root, nameof(Sync.resetStarts), 1, "適用を 1 回だけ始めていない");
-                AssertRegions(root, nameof(Sync.resetApplied), 0, "初期化を終える前に適用済みにした");
+                AssertEach(root, nameof(Sync.resetApplied), 1, 1, 0, "Life と車体だけが初期化を終えて適用済みになっていない");
             }
 
-            Assert.That(AppliedVehicles, Is.EqualTo(0), "初期化を終える前に完了に数えた");
+            Assert.That(AppliedVehicles, Is.EqualTo(0), "武器が初期化を終える前に完了に数えた");
 
             UdonBehaviour[] own = Regions(_vehicleRoot);
             UdonBehaviour[] other = Regions(_other);
-            Complete(own);
-            Complete(other[0], other[1]);
+            Complete(own[2]);
             Assert.That(AppliedVehicles, Is.EqualTo(1), "武器だけ未完の 2 台目を完了に数えた");
             Assert.That(CallReturning<bool>(_reset, nameof(Reset._RequestReset)), Is.False, "1 領域が未完のまま次の押下を送った");
             Assert.That(RequestNumber, Is.EqualTo(1), "未完のまま R が進んだ");
@@ -314,7 +321,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             // A が適用済みを送る前に退出して、受けた番号 0 のまま所有権が来た（状態の送信前の引継ぎ）。
             yield return GiveVehicle(Networking.LocalPlayer, _other);
             AssertRegions(_other, nameof(Sync.resetStarts), 1, "所有権が来ても、受けた番号 0 から R=1 の適用を始めない");
-            AssertRegions(_other, nameof(Sync.resetApplied), 0, "初期化を終える前に適用済みにした");
+            AssertEach(_other, nameof(Sync.resetApplied), 1, 1, 0, "Life と車体が初期化を終えて適用済みにしないか、武器が初期化の前に適用済みにした");
 
             InjectReset(1);
             AssertRegions(_other, nameof(Sync.resetStarts), 1, "同じ R をもう一度受けて、初期化をもう一度始めた");
@@ -363,19 +370,21 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             InjectRequest(b.playerId, 0);
             AssertRegions(_vehicleRoot, nameof(Sync.resetStarts), 1, "適用を始めない（判定にならない）");
 
+            // Life と車体は適用を始めた呼出しの中で終える。初期化を遅れて終えうるのは、R4 で結線するまでの武器。
             yield return GiveVehicle(b, _vehicleRoot);
             UdonBehaviour life = Regions(_vehicleRoot)[1];
             int lifeRequests = Read<int>(life, nameof(Life.requestedCount));
             Complete(Regions(_vehicleRoot));
-            AssertRegions(_vehicleRoot, nameof(Sync.resetApplied), 0, "権限を失った領域が適用済みを書いた");
-            AssertRegions(_vehicleRoot, nameof(Sync.resetApplying), 0, "権限を失った領域が始めた適用を手放さない");
+            AssertEach(_vehicleRoot, nameof(Sync.resetApplied), 1, 1, 0, "権限を失った武器が適用済みを書いたか、権限があった間に終えた Life と車体の番号が戻った");
+            AssertEach(_vehicleRoot, nameof(Sync.resetApplying), 1, 1, 0, "権限を失った武器が始めた適用を手放さない");
             Assert.That(Read<int>(life, nameof(Life.requestedCount)), Is.EqualTo(lifeRequests), "権限を失った Life が送る要求をした");
 
             // 所有権の通知が届く前（オーナーの印と始めた適用が残っている間）に初期化を終えても、実際のオーナーでなければ書かない。
+            // 始めた適用は、どの領域でも適用済みより新しい R=2 にする。
             foreach (UdonBehaviour region in Regions(_vehicleRoot))
             {
                 region.SetProgramVariable(nameof(Sync.isOwnerMode), true);
-                region.SetProgramVariable(nameof(Sync.resetApplying), 1);
+                region.SetProgramVariable(nameof(Sync.resetApplying), 2);
             }
 
             Complete(Regions(_vehicleRoot));
@@ -388,7 +397,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 region.SetProgramVariable(nameof(Sync.isOwnerMode), false);
             }
 
-            Assert.That(applied, Is.EqualTo(new[] { 0, 0, 0 }), "所有権の通知の前に、実際のオーナーでない領域が適用済みを書いた（車体・Life・武器）");
+            Assert.That(applied, Is.EqualTo(new[] { 1, 1, 0 }), "所有権の通知の前に、実際のオーナーでない領域が適用済みを書いた（車体・Life・武器）");
             Assert.That(requests, Is.EqualTo(lifeRequests), "所有権の通知の前に、実際のオーナーでない Life が送る要求をした");
         }
 
@@ -493,7 +502,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             // 途中参加した端末が後からオーナーになると、引き継いだ番号 2 から R=3 を 1 回だけ始める。
             yield return GiveVehicle(Networking.LocalPlayer, clone);
             AssertRegions(clone, nameof(Sync.resetStarts), 1, "後からオーナーになった途中参加の端末が、未適用の R を始めない");
-            AssertRegions(clone, nameof(Sync.resetApplied), 2, "初期化を終える前に適用済みにした");
+            AssertEach(clone, nameof(Sync.resetApplied), 3, 3, 2, "Life と車体が初期化を終えて R=3 を適用済みにしないか、武器が初期化の前に適用済みにした");
         }
 
         [UnityTest]
@@ -509,8 +518,224 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             AssertRegions(clone, nameof(Sync.resetStarts), 0, "Start の前に適用を始めた");
             yield return StartClone();
-            AssertRegions(clone, nameof(Sync.resetApplied), 0, "初代のオーナーが初期基準の 0 から始めない");
+            AssertEach(clone, nameof(Sync.resetApplied), 1, 1, 0, "初代のオーナーが初期基準の 0 から R=1 を適用しない（武器は R4 まで初期基準のまま）");
             AssertRegions(clone, nameof(Sync.resetStarts), 1, "Start の後に 1 回だけ適用を始めない");
+        }
+
+        // ---- Life・車体の確定（R3。SPEC §4 の②③⑤・§5。RST-LIFE／RST-POSE／RST-RACE／FX-RST-01） ----
+
+        [UnityTest]
+        public IEnumerator 走行中で被弾した健在の車両は手動の1件で開始姿勢へ戻り速度と入力が0で最大HPになり世代と車体の初期化は1回ずつで適用済みの番号を同じ送信で送る()
+        {
+            yield return PlaceWithReset();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            var spawn = Read<Vector3>(_vehicle, nameof(YakimaTankVehicle.spawnPosition));
+            var spawnRotation = Read<Quaternion>(_vehicle, nameof(YakimaTankVehicle.spawnRotation));
+            InjectHit(LifeUdon, LocalId, ShooterIndex, 1, 0);
+            Assert.That(Health, Is.EqualTo(75), "被弾していない（判定にならない）");
+            SetInput(1f, 0.5f, 0f);
+            yield return PhysicsSeconds(2f);
+            Assert.That(Vector3.Distance(Body.position, spawn), Is.GreaterThan(0.3f), "走っていない（判定にならない）");
+            Assert.That(Body.velocity.magnitude, Is.GreaterThan(0.1f), "動いていない（判定にならない）");
+
+            int generation = RespawnGeneration;
+            int vehicleGeneration = Read<int>(_vehicle, nameof(YakimaTankVehicle.generation));
+            int epoch = Epoch;
+            int lifeRequests = Read<int>(LifeUdon, nameof(Life.requestedCount));
+            int presentations = Read<int>(LifeUdon, nameof(Life.presentationRequests));
+
+            InjectRequest(a.playerId, 0);
+            Assert.That(RequestNumber, Is.EqualTo(1), "手動の要求を受理しない（判定にならない）");
+
+            // 物理の更新を待たずに、要求を受けた呼出しの中で確定している。
+            Assert.That(Health, Is.EqualTo(100), "最大 HP に戻らない");
+            Assert.That(RespawnGeneration, Is.EqualTo(generation + 1), "手動の 1 件で世代がちょうど 1 つ進まない");
+            Assert.That(Read<float>(LifeUdon, nameof(Life.respawnTimer)), Is.EqualTo(0f), "復活の待ち時間が 0 に戻らない");
+            Assert.That(Read<int>(_vehicle, nameof(YakimaTankVehicle.generation)), Is.EqualTo(vehicleGeneration + 1), "車体の初期化が 1 回でない（Life と車体の同期の二重のワープ）");
+            Assert.That(Epoch, Is.EqualTo(epoch + 1), "車体の世代が 1 つ進まない（ほかの人の画面で補間せずに置かれない）");
+            Assert.That(Vector3.Distance(Body.position, spawn), Is.LessThan(0.01f), "開始の位置に戻らない");
+            Assert.That(Quaternion.Angle(Body.rotation, spawnRotation), Is.LessThan(0.1f), "開始の向きに戻らない");
+            Assert.That(Body.velocity.magnitude, Is.LessThan(0.01f), "速度が残っている");
+            Assert.That(Body.angularVelocity.magnitude, Is.LessThan(0.01f), "角速度が残っている");
+            foreach (string input in new[]
+                     {
+                         nameof(YakimaTankVehicle.throttleInput), nameof(YakimaTankVehicle.steerInput), nameof(YakimaTankVehicle.brakeInput),
+                         nameof(YakimaTankVehicle.turnRate),
+                     })
+            {
+                Assert.That(Read<float>(_vehicle, input), Is.EqualTo(0f), input + " が残っている");
+            }
+
+            AssertEach(_vehicleRoot, nameof(Sync.resetApplied), 1, 1, 0, "Life と車体が初期化を終えて適用済みにしない（武器は R4）");
+            Assert.That(Read<int>(LifeUdon, nameof(Life.requestedCount)), Is.EqualTo(lifeRequests + 1), "Life の確定で送る要求が 1 回でない");
+            AssertPresentation(LifeUdon, presentations + 1, generation + 1, "確定した新しい世代");
+
+            // 適用済みの番号は、Life は HP・世代と、車体は開始姿勢・新しい世代と同じ送信に載る。
+            SyncUdon.OnPreSerialization();
+            LifeUdon.OnPreSerialization();
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.syncResetApplied)), Is.EqualTo(1), "車体の送る状態に適用済みの番号が載らない");
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.syncEpoch)), Is.EqualTo(epoch + 1), "車体の送る状態の世代");
+            Assert.That(Vector3.Distance(Read<Vector3>(SyncUdon, nameof(Sync.syncPosition)), spawn), Is.LessThan(0.01f), "車体の送る状態の位置");
+            Assert.That(Read<int>(LifeUdon, nameof(Life.syncResetApplied)), Is.EqualTo(1), "Life の送る状態に適用済みの番号が載らない");
+            Assert.That(Read<int>(LifeUdon, nameof(Life.syncHealth)), Is.EqualTo(100), "Life の送る状態の HP");
+            Assert.That(Read<int>(LifeUdon, nameof(Life.syncRespawnGeneration)), Is.EqualTo(generation + 1), "Life の送る状態の世代");
+
+            // 同じ世代で表示の入口をもう一度通しても求めず、HP・世代・送る要求も変えない（表示経由の送信 0）。
+            CallResetPresentation(LifeUdon, _vehicleRoot);
+            AssertPresentation(LifeUdon, presentations + 1, generation + 1, "同じ世代の表示の入口");
+        }
+
+        [UnityTest]
+        public IEnumerator 破壊されて復活の直前に手動の1件を受けると最大HPで世代が1つ進み予定していた通常の復活は起きず車体の初期化も1回だけ()
+        {
+            yield return PlaceWithReset();
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(w => w.respawnDelay = 2f));
+            yield return PhysicsSeconds(0.2f);
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            DestroyByHits(1);
+            float deadline = Time.realtimeSinceStartup + 5f;
+            while (Read<float>(LifeUdon, nameof(Life.respawnTimer)) < 1.5f && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+            }
+
+            Assert.That(RespawnGeneration, Is.EqualTo(0), "手動の前に通常の復活が起きた（判定にならない）");
+            Assert.That(Read<float>(LifeUdon, nameof(Life.respawnTimer)), Is.GreaterThanOrEqualTo(1.5f), "復活の直前まで待てていない（判定にならない）");
+            int vehicleGeneration = Read<int>(_vehicle, nameof(YakimaTankVehicle.generation));
+
+            InjectRequest(a.playerId, 0);
+            Assert.That(Health, Is.EqualTo(100), "破壊中に手動の要求を受けて最大 HP に戻らない");
+            Assert.That(RespawnGeneration, Is.EqualTo(1), "手動の 1 件で世代がちょうど 1 つ進まない");
+            Assert.That(Read<float>(LifeUdon, nameof(Life.respawnTimer)), Is.EqualTo(0f), "前の復活の待ち時間が残っている");
+
+            // 前の待ち時間の期限（あと 0.5 秒ほど）を十分に過ぎても、通常の復活を上乗せしない。
+            yield return PhysicsSeconds(1.5f);
+            Assert.That(RespawnGeneration, Is.EqualTo(1), "前の待ち時間で通常の復活が重なった");
+            Assert.That(Health, Is.EqualTo(100));
+            Assert.That(Read<int>(_vehicle, nameof(YakimaTankVehicle.generation)), Is.EqualTo(vehicleGeneration + 1), "車体の初期化が 1 回でない");
+            AssertEach(_vehicleRoot, nameof(Sync.resetApplied), 1, 1, 0, "Life と車体が適用済みにしない（武器は R4）");
+        }
+
+        [UnityTest]
+        public IEnumerator 命中で破壊された後の手動は最大HPに戻し手動の後に届いた前の世代宛ての命中と処理済みの命中は使わず新しい世代の新しい弾はHPだけを減らす()
+        {
+            yield return PlaceWithReset();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+
+            // 命中が先：破壊されてから手動の要求を受理した。
+            DestroyByHits(1);
+            InjectRequest(a.playerId, 0);
+            Assert.That(Health, Is.EqualTo(100), "破壊の後の手動で最大 HP に戻らない");
+            Assert.That(RespawnGeneration, Is.EqualTo(1), "世代が 1 つ進まない");
+
+            // 手動が先：前の世代 0 を見て撃った申告は、手動の後に届いても使わない。
+            InjectHit(LifeUdon, LocalId, ShooterIndex, 5, 0);
+            Assert.That(LastHitResult, Is.EqualTo(Life.HitOldGeneration), "手動の前の世代に対する申告を使った");
+            Assert.That(Health, Is.EqualTo(100));
+
+            // 処理した命中はリセットしても残す（SPEC §3）。
+            InjectHit(LifeUdon, LocalId, ShooterIndex, 4, 1);
+            Assert.That(LastHitResult, Is.EqualTo(Life.HitDuplicate), "リセットの前に処理した命中を数え直した");
+
+            // 新しい世代の新しい弾は通常どおり使う。HP だけの更新では表示の初期化を求めない。
+            int presentations = Read<int>(LifeUdon, nameof(Life.presentationRequests));
+            InjectHit(LifeUdon, LocalId, ShooterIndex, 6, 1);
+            Assert.That(LastHitResult, Is.EqualTo(Life.HitUse), "新しい世代の新しい弾を使わない");
+            Assert.That(Health, Is.EqualTo(75));
+            AssertPresentation(LifeUdon, presentations, 1, "HP だけの更新");
+        }
+
+        [UnityTest]
+        public IEnumerator 手動の後に走り直した車両は同じRの再送や送れなかったときの照合で初期化し直さず開始姿勢へ巻き戻らない()
+        {
+            yield return PlaceWithReset();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            InjectRequest(a.playerId, 0);
+            AssertEach(_vehicleRoot, nameof(Sync.resetApplied), 1, 1, 0, "手動の 1 件を適用しない（判定にならない）");
+            var spawn = Read<Vector3>(_vehicle, nameof(YakimaTankVehicle.spawnPosition));
+            int generation = RespawnGeneration;
+            int vehicleGeneration = Read<int>(_vehicle, nameof(YakimaTankVehicle.generation));
+            int[] starts = Counts(_vehicleRoot, nameof(Sync.resetStarts));
+
+            SetInput(1f, 0f, 0f);
+            yield return PhysicsSeconds(2f);
+            Assert.That(Vector3.Distance(Body.position, spawn), Is.GreaterThan(0.3f), "走り直していない（判定にならない）");
+
+            // 遅れて届いた同じ基準の要求は合流し、受付の同じ R をもう一度受けて配られても、送れなかった状態の送り直しで照合し直しても、始め直さない。
+            // 受付の R は、オーナーでない端末が受けたときに、同じ値でも各領域へ配り直す。
+            InjectRequest(a.playerId, 0);
+            Assert.That(RequestNumber, Is.EqualTo(1), "遅れて届いた同じ基準の要求で R が進んだ");
+            yield return GiveReset(a);
+            InjectReset(1);
+            InjectReset(1);
+            Assert.That(RequestNumber, Is.EqualTo(1), "同じ R を受けて R が変わった（判定にならない）");
+
+            SyncUdon.OnPostSerialization(new SerializationResult(false, 0));
+            LifeUdon.OnPostSerialization(new SerializationResult(false, 0));
+            yield return WaitRealtime(Life.RetryDelay + 0.3f);
+
+            Assert.That(Counts(_vehicleRoot, nameof(Sync.resetStarts)), Is.EqualTo(starts), "同じ R で適用をもう一度始めた（車体・Life・武器）");
+            Assert.That(RespawnGeneration, Is.EqualTo(generation), "同じ R で世代がもう一度進んだ");
+            Assert.That(Read<int>(_vehicle, nameof(YakimaTankVehicle.generation)), Is.EqualTo(vehicleGeneration), "同じ R で車体をもう一度初期化した");
+            Assert.That(Vector3.Distance(Body.position, spawn), Is.GreaterThan(0.3f), "走り直した車両が開始姿勢へ巻き戻った");
+            AssertEach(_vehicleRoot, nameof(Sync.resetApplied), 1, 1, 0, "適用済みの番号が変わった");
+        }
+
+        [UnityTest]
+        public IEnumerator 車体を開始姿勢に置けない間は車体の適用済みの番号を進めず置けるようになった後の照合で1回だけ適用する()
+        {
+            yield return PlaceWithReset();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            var spawn = Read<Vector3>(_vehicle, nameof(YakimaTankVehicle.spawnPosition));
+            LogAssert.Expect(LogType.Error, new Regex(@"\[YakimaTank\].*mass"));
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(w => w.mass = 0f));
+            Assert.That(Flag(_vehicle, nameof(YakimaTankVehicle.isReady)), Is.False, "設定が不正になっていない（判定にならない）");
+            int epoch = Epoch;
+
+            LogAssert.Expect(LogType.Error, new Regex(@"\[YakimaTank\].*mass"));
+            InjectRequest(a.playerId, 0);
+            AssertEach(_vehicleRoot, nameof(Sync.resetApplied), 0, 1, 0, "置けなかった車体を適用済みにしたか、Life が適用しない");
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.resetApplying)), Is.EqualTo(0), "置けなかった車体が始めた適用を手放さない");
+            Assert.That(Epoch, Is.EqualTo(epoch), "置けなかった車体の世代が進んだ");
+
+            // 設定を直して入れ直すだけでは、要求を適用したことにしない。
+            YakimaTankPlayTuning.Reapply(_vehicle, Working(_ => { }));
+            Assert.That(Flag(_vehicle, nameof(YakimaTankVehicle.isReady)), Is.True, "設定が直っていない（判定にならない）");
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.resetApplied)), Is.EqualTo(0), "設定の入れ直しで適用済みにした");
+            SetInput(1f, 0f, 0f);
+            yield return PhysicsSeconds(1f);
+            Assert.That(Vector3.Distance(Body.position, spawn), Is.GreaterThan(0.1f), "走っていない（判定にならない）");
+
+            // 送れなかった状態の送り直しで照合し直すと、始め直して開始姿勢へ 1 回だけ戻し、適用済みにする。
+            int vehicleGeneration = Read<int>(_vehicle, nameof(YakimaTankVehicle.generation));
+            SyncUdon.OnPostSerialization(new SerializationResult(false, 0));
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.resetApplied)), Is.EqualTo(1), "置けるようになった後の照合で適用しない");
+            Assert.That(Vector3.Distance(Body.position, spawn), Is.LessThan(0.01f), "置けるようになった後の照合で開始の位置へ戻さない");
+            SyncUdon.OnPostSerialization(new SerializationResult(false, 0));
+            Assert.That(Read<int>(_vehicle, nameof(YakimaTankVehicle.generation)), Is.EqualTo(vehicleGeneration + 1), "車体の初期化が 1 回でない");
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に2つのRを知ったオーナーはStartで1回だけ初期化し表示の初期化は最新の世代の1件だけ求めて表示先がなければ残す()
+        {
+            yield return Place(withPlayer: true);
+            UdonBehaviour life = CloneLifeWithoutEffects(Networking.LocalPlayer);
+            foreach (UdonBehaviour region in Regions(_other))
+            {
+                RequestOn(region, 1);
+                RequestOn(region, 2);
+            }
+
+            AssertRegions(_other, nameof(Sync.resetStarts), 0, "Start の前に適用を始めた");
+            AssertPresentation(life, 0, 0, "Start の前（準備前）");
+
+            yield return StartClone();
+            AssertRegions(_other, nameof(Sync.resetStarts), 1, "Start の後に 1 回だけ適用を始めない");
+            AssertEach(_other, nameof(Sync.resetApplied), 2, 2, 0, "Life と車体が 2 つの R を 1 回の初期化で適用しない（武器は R4）");
+            Assert.That(Read<int>(life, nameof(Life.respawnGeneration)), Is.EqualTo(1), "Start の前に知った 2 つの R で、世代が 1 つだけ進まない");
+            Assert.That(Read<int>(life, nameof(Life.health)), Is.EqualTo(100));
+            AssertPresentation(life, 1, 1, "Start の後は、適用後の最新の世代の 1 件だけ");
+            Assert.That(Flag(life, nameof(Life.presentationPending)), Is.True, "表示先がないのに、初期化を渡し済みにした");
         }
     }
 }

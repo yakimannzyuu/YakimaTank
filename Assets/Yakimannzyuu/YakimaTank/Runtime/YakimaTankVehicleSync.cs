@@ -524,8 +524,9 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>
         /// 要求を照合し直す（受付の知らせ・Start・所有権の確定・送れなかったときに呼ぶ）。適用の直前にも実際のオーナーかを確かめる。
-        /// 初期化の本体（開始姿勢への移動・速度と入力の消去・送信）は R3 で、ここから呼んで、終えたら _CompleteReset を呼ぶ。
-        /// それまではここで適用済みにしない。適用済みの番号は、実際の初期化を終えた印にするため。
+        /// 初期化の本体は通常の復活と共用する（車両の _Respawn：開始姿勢への移動、速度・角速度・旋回・入力の消去、転輪の解放、_OnVehicleReset で世代を進めてすぐに送る）。
+        /// 開始姿勢に置けたときだけ適用済みにする。置けなければ始めた適用を手放し、次の照合で始め直す。
+        /// 通常の復活では Life が車体も戻すが、全体リセットでは Life は車体を戻さず、ここで 1 回だけ戻す（SPEC §4 の二重のワープを避ける）。
         /// </summary>
         public void _CheckReset()
         {
@@ -536,9 +537,20 @@ namespace Yakimannzyuu.YakimaTank
 
             resetApplying = resetRequest;
             resetStarts++;
+            if (Utilities.IsValid(vehicle) && vehicle._Respawn())
+            {
+                _CompleteReset();
+            }
+            else
+            {
+                resetApplying = resetApplied;
+            }
         }
 
-        /// <summary>初期化を終えたときに呼ぶ。始めた R を適用済みにして、姿勢と同じ送信で送る。所有権を失っていたら書かない。</summary>
+        /// <summary>
+        /// 初期化を終えたときに呼ぶ（_CheckReset が車体を開始姿勢に置いた直後）。始めた R を適用済みにして、姿勢・新しい世代と同じ送信で送る。
+        /// 所有権を失っていたら書かない。
+        /// </summary>
         public void _CompleteReset()
         {
             if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
