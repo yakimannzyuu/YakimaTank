@@ -91,6 +91,38 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 砲弾と武器の状態は番号が知っているRより小さいときだけ前のRに属する()
+        {
+            Assert.That(Reset.IsBeforeReset(0, 1), Is.True, "手動リセットの前に撃った弾・前の R の状態");
+            Assert.That(Reset.IsBeforeReset(1, 1), Is.False, "今の R の弾");
+            Assert.That(Reset.IsBeforeReset(2, 1), Is.False, "R より先に届いた状態の新しい R の弾（遅い R で止めない）");
+            Assert.That(Reset.IsBeforeReset(0, 0), Is.False, "手動リセット 0 件");
+        }
+
+        [Test]
+        public void 撃った側は弾のRと知っているRと相手のLifeの適用済みの番号がそろうときだけ申告し相手を受けていなければRが0の間だけ申告する()
+        {
+            Assert.That(Reset.ShouldReportHit(1, 1, 1), Is.True, "そろっている");
+            Assert.That(Reset.ShouldReportHit(0, 0, 0), Is.True, "手動リセット 0 件");
+            Assert.That(Reset.ShouldReportHit(0, 0, Reset.Unknown), Is.True, "相手の Life を受けていない（R が 0 の間は #7 の前と同じ）");
+            Assert.That(Reset.ShouldReportHit(1, 1, Reset.Unknown), Is.False, "相手の Life を受けていない（R が 1 以上）");
+            Assert.That(Reset.ShouldReportHit(0, 0, 1), Is.False, "相手の新しい Life が先に届いた（前の R の弾を新しい世代宛てに申告しない）");
+            Assert.That(Reset.ShouldReportHit(1, 1, 0), Is.False, "相手の新しい Life をまだ見ていない");
+            Assert.That(Reset.ShouldReportHit(0, 1, 0), Is.False, "境界の前の弾（止め損ねた弾）");
+        }
+
+        [Test]
+        public void Lifeの世代の変化は適用済みの番号が前に見た値と初期基準より進んだときだけ手動リセットとみなす()
+        {
+            Assert.That(Reset.IsManualRenewal(1, 0), Is.True, "手動リセットで世代が進んだ");
+            Assert.That(Reset.IsManualRenewal(3, 1), Is.True, "通常の復活と手動リセットが 1 回の通知にまとまった");
+            Assert.That(Reset.IsManualRenewal(1, 1), Is.False, "手動リセットの後の通常の復活");
+            Assert.That(Reset.IsManualRenewal(0, Reset.Unknown), Is.False, "初めて見た初期基準（通常の復活）");
+            Assert.That(Reset.IsManualRenewal(2, Reset.Unknown), Is.True, "初めて見た番号が初期基準より進んでいる");
+            Assert.That(Reset.IsManualRenewal(Reset.Unknown, Reset.Unknown), Is.False, "Life の番号が未知");
+        }
+
+        [Test]
         public void 領域の適用済みの番号は0以上で受理済みより小さくないときだけ使う()
         {
             Assert.That(Reset.IsAppliedValid(0, Reset.Unknown), Is.True);

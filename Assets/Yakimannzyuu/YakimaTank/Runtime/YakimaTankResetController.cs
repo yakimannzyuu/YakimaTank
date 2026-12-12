@@ -9,8 +9,9 @@ namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
     /// 全車両リセットの受付（#7 SPEC §3、D4-B）。ワールドに 1 個置き、シーンの車両の一覧を参照する。
-    /// 受付のオーナーだけが全体の要求番号 R を進めて送る。各端末は受けた R を一覧の車両の 3 領域（車体の同期・生存の状態・武器の同期）へ知らせ、
+    /// 受付のオーナーだけが全体の要求番号 R を進めて送る。各端末は受けた R を一覧の車両の 3 領域（車体の同期・生存の状態・武器の同期）と座席へ知らせ、
     /// 各領域は自分がオーナーのときだけ適用する。完了は、各領域が状態と同じ送信で送る適用済みの番号を、端末ごとに数えて決める（完了の通知は送らない）。
+    /// 端末ごとに全車の適用を見届けたら、座席へ知らせて止めていた入力を戻させる（SPEC §4 の⑤）。
     /// 押す入口は <see cref="_RequestReset"/>。ボタン（Interact）は R5 で付ける。計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
@@ -84,6 +85,9 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>オーナーが、前の R の完了を待たせている要求の基準。同じ基準の要求は 1 つにまとめる。</summary>
         public int heldBase = Unknown;
 
+        /// <summary>この端末が、一覧の全車の 3 領域で適用済みになったのを見届けた R。座席はこれを見て入力を戻す。0 は手動リセット 0 件。</summary>
+        public int settledRequest;
+
         public int lastRequestResult = RequestUse;
         public int acceptedRequests;
         public int mergedRequests;
@@ -111,6 +115,21 @@ namespace Yakimannzyuu.YakimaTank
 
             _Dispatch();
             _CheckPending();
+        }
+
+        /// <summary>
+        /// 今の R がまだ見届けていない R なら、この端末で全車の 3 領域が適用済みになったかを毎フレーム数え、なったら座席へ知らせる。
+        /// 完了の通知は送らず、各領域が状態と同じ送信で送る番号から数える（受けた状態の通知を受付へ戻す経路は作らない）。見届けた後は比べるだけ。
+        /// </summary>
+        private void Update()
+        {
+            if (!_started || request <= settledRequest || !_IsComplete())
+            {
+                return;
+            }
+
+            settledRequest = request;
+            _DispatchSettled();
         }
 
         private bool _IsLocalOwner()
@@ -390,7 +409,10 @@ namespace Yakimannzyuu.YakimaTank
             }
         }
 
-        /// <summary>一覧の各車両の 3 領域へ、今の R を知らせる。各領域は自分がオーナーのときだけ適用し、ほかは覚えて待つ。</summary>
+        /// <summary>
+        /// 一覧の各車両の 3 領域と座席へ、今の R を知らせる。各領域は自分がオーナーのときだけ適用し、ほかは覚えて待つ。
+        /// 座席は、この端末で座っている人の入力を、全車の適用を見届けるまで止める（<see cref="_DispatchSettled"/> で戻す）。
+        /// </summary>
         private void _Dispatch()
         {
             if (request <= 0 || !Utilities.IsValid(registry) || registry.vehicles == null)
@@ -415,6 +437,29 @@ namespace Yakimannzyuu.YakimaTank
                 if (Utilities.IsValid(vehicleSync.weapon))
                 {
                     vehicleSync.weapon._OnResetRequested(request);
+                }
+
+                if (Utilities.IsValid(vehicleSync.seat))
+                {
+                    vehicleSync.seat._OnResetRequested(request);
+                }
+            }
+        }
+
+        /// <summary>一覧の各車両の座席へ、この端末で全車の適用を見届けた R を知らせる。</summary>
+        private void _DispatchSettled()
+        {
+            if (!Utilities.IsValid(registry) || registry.vehicles == null)
+            {
+                return;
+            }
+
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                if (Utilities.IsValid(vehicleSync) && Utilities.IsValid(vehicleSync.seat))
+                {
+                    vehicleSync.seat._OnResetSettled(settledRequest);
                 }
             }
         }
@@ -658,6 +703,34 @@ namespace Yakimannzyuu.YakimaTank
         public static bool IsVehicleApplied(int value, int vehicleApplied, int lifeApplied, int weaponApplied)
         {
             return value >= 0 && vehicleApplied >= value && lifeApplied >= value && weaponApplied >= value;
+        }
+
+        /// <summary>
+        /// 番号（砲弾が撃たれたときの R・受けた武器の状態の適用済みの番号）が、この端末が知る R より前の R に属する（D2-A）。
+        /// 前の R の砲弾は手動リセットの境界で止め、前の R の武器の状態からは発射を出さない（SPEC §6）。
+        /// </summary>
+        public static bool IsBeforeReset(int number, int request)
+        {
+            return number < request;
+        }
+
+        /// <summary>
+        /// 撃った人のクライアントが、自分の砲弾の命中を申告するか（SPEC §6）。弾の R・この端末が知る R・相手の Life の適用済みの番号がそろうときだけ申告する。
+        /// 相手の新しい Life が先に届いていれば、前の R の弾を新しい世代宛てに申告しない。相手の Life を一度も受けていない（未知）なら初期基準の 0 とみなし、
+        /// R が 0 の間は #7 の前と同じく申告する（相手の世代が違えば、受ける側が前の世代宛てとして捨てる）。
+        /// </summary>
+        public static bool ShouldReportHit(int shellReset, int request, int targetApplied)
+        {
+            return shellReset == request && Mathf.Max(targetApplied, 0) == shellReset;
+        }
+
+        /// <summary>
+        /// Life の復活の世代の変化に、手動リセットが入っているか。Life の適用済みの番号が、前の通知で見た値（未知は初期基準の 0）より進んだ。
+        /// 手動リセットの武器の初期化は武器の領域が自分の R で 1 回だけ行うので、この通知では戻さない（二重の再装填・再照準を避ける。SPEC §4 の④）。
+        /// </summary>
+        public static bool IsManualRenewal(int lifeApplied, int seen)
+        {
+            return lifeApplied > Mathf.Max(seen, 0);
         }
     }
 }

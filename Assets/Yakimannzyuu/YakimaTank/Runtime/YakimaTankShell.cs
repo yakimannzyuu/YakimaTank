@@ -27,6 +27,12 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>撃ったときの発射の番号。命中の申告に付ける。</summary>
         public int fireNumber;
 
+        /// <summary>
+        /// 撃ったときの、発射元の武器の適用済みの R（#7。自分の発射は武器の番号、ほかの人の発射は受けた状態の番号）。
+        /// 手動リセットの境界でこれより新しい R を知ったら止め、命中の申告の前にも比べる（SPEC §6）。同期しない。
+        /// </summary>
+        public int resetNumber;
+
         private Vector3 _position;
         private Vector3 _velocity;
         private float[] _distances = new float[MaxHits];
@@ -39,12 +45,13 @@ namespace Yakimannzyuu.YakimaTank
             _SetVisible(active);
         }
 
-        /// <summary>撃つ。counting は、撃った人のクライアントの砲弾か（命中を数える）。number は発射の番号。</summary>
-        public void _Launch(Vector3 position, Vector3 velocity, bool count, int number)
+        /// <summary>撃つ。counting は、撃った人のクライアントの砲弾か（命中を数える）。number は発射の番号、reset は発射元の適用済みの R。</summary>
+        public void _Launch(Vector3 position, Vector3 velocity, bool count, int number, int reset)
         {
             active = true;
             counting = count;
             fireNumber = number;
+            resetNumber = reset;
             age = 0f;
             _position = position;
             _velocity = velocity;
@@ -98,7 +105,7 @@ namespace Yakimannzyuu.YakimaTank
                 {
                     if (counting && _targets[chosen])
                     {
-                        weapon._OnShellHit(_hitboxes[chosen], fireNumber);
+                        weapon._OnShellHit(_hitboxes[chosen], fireNumber, resetNumber);
                     }
 
                     Vector3 point = hits[chosen].point;
