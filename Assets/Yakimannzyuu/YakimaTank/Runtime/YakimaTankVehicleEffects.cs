@@ -9,6 +9,8 @@ namespace Yakimannzyuu.YakimaTank
     /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進めて表示用 Animator のその側の状態に入れ、エンジン音の負荷を決める。
     /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
+    /// 戦闘の演出（#15）の複製と発射音の音源も、生成がここへ結線する。発砲は武器の同期から <see cref="_PlayFire"/> で（S4）、着弾は砲弾から <see cref="_PlayImpact"/> で受ける（S5）。
+    /// 破壊の表示（破壊中の持続表示と撃破の瞬間）は、生存の状態を読む <see cref="_ApplyLife"/> で出す（S6）。生存の状態は確定した変化のたびに表示の初期化の入口からここを呼ぶ。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
     public class YakimaTankVehicleEffects : UdonSharpBehaviour
@@ -113,6 +115,33 @@ namespace Yakimannzyuu.YakimaTank
         public int rightTrackLayer = -1;
         public int rightTrackState;
 
+        /// <summary>
+        /// 発砲の演出の置き場所（ゲーム用の砲口の子の FireEffects。#15 SPEC 1.3・1.5）。閃光か発射音の素材があるときだけ生成し、なければ null。
+        /// 受けた発射の姿勢にはこれを合わせ、ゲーム用の砲口は動かさない。
+        /// </summary>
+        [Header("戦闘の演出（生成で決まる値。#15）")]
+        public Transform fireEffects;
+
+        /// <summary>砲口の閃光の複製（FireEffects の子。初期は無効）。素材がなければ null。</summary>
+        public GameObject muzzleFlash;
+
+        /// <summary>発射音の音源（FireEffects の子。3D・ループしない・自動で鳴らさない）。発射音の素材がなければ置かず null。</summary>
+        public AudioSource fireSource;
+
+        /// <summary>
+        /// 着弾の複製の親（生成では Effects の子）。素材がなければ null。Start で車両から外してワールドに固定し、車両の無効化で止め、破棄で消す。
+        /// </summary>
+        public Transform impactContainer;
+
+        /// <summary>着弾の複製（砲弾と同じ数。初期は無効）。素材がなければ空。</summary>
+        public GameObject[] impactSlots = new GameObject[0];
+
+        /// <summary>破壊中の持続表示の複製（Effects の子で車体の中心。初期は無効）。素材がなければ null。</summary>
+        public GameObject destroyedEffect;
+
+        /// <summary>破壊の瞬間の複製（Effects の子で車体の中心。初期は無効）。素材がなければ null。</summary>
+        public GameObject destroyedBurst;
+
         /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
         [Header("状態（実行中に変わる）")]
         public float leftSpeed;
@@ -134,11 +163,20 @@ namespace Yakimannzyuu.YakimaTank
         public int lifeGeneration;
         public bool lifeDestroyed;
 
+        /// <summary>走行表示を初期化した回数（新しい世代と Play 中の再適用）。毎フレームの監視と通知が、同じ世代を 2 回初期化していないかを試験で見る。</summary>
+        public int driveResets;
+
         private bool _prepared;
         private bool _skipDistance = true;
         private bool _wheelsTurned;
         private bool _lifeApplied;
         private bool _engineFading;
+
+        /// <summary>着弾の容器を車両から外した後か。外す前の容器は車両の子のままで、車両と一緒に無効になり消える。</summary>
+        private bool _impactsDetached;
+
+        /// <summary>次の着弾に使うスロットの番号。</summary>
+        private int _nextImpact;
 
         private Transform[] _leftWheels;
         private Quaternion[] _leftBases;
@@ -151,7 +189,68 @@ namespace Yakimannzyuu.YakimaTank
 
         private void Start()
         {
+            _DetachImpacts();
             _ApplyLife();
+        }
+
+        /// <summary>
+        /// 着弾の容器を車両から外し、ワールドに固定する（#15 SPEC 1.5）。撃った車両や当たった車両が動いても、粒と音を着弾点に残すため。
+        /// 有効・無効の切り替えの最中は Unity が付け替えを拒むので、Start で外す（S2）。
+        /// </summary>
+        private void _DetachImpacts()
+        {
+            if (!Utilities.IsValid(impactContainer))
+            {
+                return;
+            }
+
+            impactContainer.SetParent(null, true);
+            _impactsDetached = true;
+        }
+
+        private void OnEnable()
+        {
+            // 初回は Start の前で、容器はまだ車両の子。2 回目からは、無効化で止めた容器だけを戻す。
+            // スロットは次の着弾まで無効のまま。戻すと、使い終えたスロットが前の地点で鳴り直す。
+            if (_impactsDetached && Utilities.IsValid(impactContainer))
+            {
+                impactContainer.gameObject.SetActive(true);
+            }
+        }
+
+        /// <summary>
+        /// 車両を無効にしたら、着弾のスロットと容器を止め、参照は保つ（SPEC 1.5 の読み替え、2026-12-08）。元の親へは戻さない。
+        /// 無効化の最中の付け替えは Unity が拒むため（S2）。外す前なら容器は車両の子なので、車両と一緒に無効になる。
+        /// </summary>
+        private void OnDisable()
+        {
+            if (!_impactsDetached)
+            {
+                return;
+            }
+
+            for (int index = 0; index < impactSlots.Length; index++)
+            {
+                GameObject slot = impactSlots[index];
+                if (Utilities.IsValid(slot))
+                {
+                    slot.SetActive(false);
+                }
+            }
+
+            if (Utilities.IsValid(impactContainer))
+            {
+                impactContainer.gameObject.SetActive(false);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            // 外した容器は、車両と一緒には消えない。
+            if (_impactsDetached && Utilities.IsValid(impactContainer))
+            {
+                Destroy(impactContainer.gameObject);
+            }
         }
 
         private void Update()
@@ -184,6 +283,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 走行表示の初期化。輪を初期の向きに、履帯の位相を 0 に、エンジンの負荷をアイドルに戻し、次のフレームは距離を加えない。
         /// 新しい生存の世代と、Play 中の再適用の後に呼ぶ。鳴っているエンジン音は止めない（頭出ししない）。
+        /// 位相 0 はその場で履帯の Animator にも入れる。復活は生存の状態の Update から届き、この Udon の Update がそのフレームで先に済んでいれば、次のフレームまで前の位相が見えるため。
         /// </summary>
         public void _ResetDriveDisplay()
         {
@@ -195,25 +295,38 @@ namespace Yakimannzyuu.YakimaTank
             rightTrackPhase = 0f;
             engineLoad = 0f;
             _skipDistance = true;
+            _ShowTracks();
+            driveResets++;
         }
 
         /// <summary>
         /// 生存の状態を読む。初めてのときと、受けた世代が前と違うときだけ、走行表示を 1 回初期化する（同じ世代では初期化しない）。
         /// 破壊されていればエンジン音をすぐに止める。破壊から戻った最初のフレームは距離を加えない。
-        /// 毎フレームの監視が呼び、#15 の通知からも呼べる。どちらも同じ「初期化した世代」を見るので、同じ世代を 2 回は初期化しない。
+        /// 破壊中の持続表示は HP 0 の間だけ有効にし、撃破の瞬間は、同じ世代で健在を読んだ後に破壊を読んだときだけ出す（#15 SPEC 1.4）。
+        /// 毎フレームの監視が呼び、生存の状態の通知（#15）からも呼ぶ。どちらも同じ「初期化した世代」と「読んだ破壊の有無」を見るので、同じ世代を 2 回は初期化せず、同じ撃破を 2 回は出さない。
+        /// 生存の状態がまだ有効な基準を持たない（表示の初期化を 1 件も求めていない）間は読まない。Start の前や、非オーナーが受ける前の仮の HP を、見届けた健在にしないため。
         /// </summary>
         public void _ApplyLife()
         {
             bool hasLife = Utilities.IsValid(life);
+            if (hasLife && life.presentationRequests == 0)
+            {
+                return;
+            }
+
             int generation = hasLife ? life.respawnGeneration : 0;
-            if (!_lifeApplied || generation != lifeGeneration)
+            bool destroyed = hasLife && life._IsDestroyed();
+            bool sameGeneration = _lifeApplied && generation == lifeGeneration;
+
+            // 新しい世代は、中間の生死を見ていないので撃破を推定しない（復活の直後に破壊された世代を初めて受けた場合も 0 回）。
+            bool burst = sameGeneration && !lifeDestroyed && destroyed;
+            if (!sameGeneration)
             {
                 _lifeApplied = true;
                 lifeGeneration = generation;
                 _ResetDriveDisplay();
             }
 
-            bool destroyed = hasLife && life._IsDestroyed();
             if (destroyed)
             {
                 _StopEngine();
@@ -224,6 +337,36 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             lifeDestroyed = destroyed;
+            _ShowDestroyed(destroyed);
+            if (burst)
+            {
+                _PlayBurst();
+            }
+        }
+
+        /// <summary>
+        /// 破壊中の持続表示（#15 SPEC 1.5）。HP 0 の間だけ有効にし、今の状態と同じなら触らない（HP 0 を何度読んでもループを頭出ししない）。
+        /// 車体の子なので車体に付いて行く。素材がなければ（null）何もしない。
+        /// </summary>
+        private void _ShowDestroyed(bool destroyed)
+        {
+            if (Utilities.IsValid(destroyedEffect) && destroyedEffect.activeSelf != destroyed)
+            {
+                destroyedEffect.SetActive(destroyed);
+            }
+        }
+
+        /// <summary>
+        /// 撃破の瞬間（#15 SPEC 1.5）。無効にしてから有効にして頭から出す。復活では止めず、素材の寿命まで自然に終わらせる（D2）。次の撃破で使い直す。
+        /// 素材がなければ（null）何もしない。
+        /// </summary>
+        private void _PlayBurst()
+        {
+            if (Utilities.IsValid(destroyedBurst))
+            {
+                destroyedBurst.SetActive(false);
+                destroyedBurst.SetActive(true);
+            }
         }
 
         /// <summary>
@@ -289,6 +432,61 @@ namespace Yakimannzyuu.YakimaTank
             _engineFading = false;
             engineLoad = 0f;
             engineVolume = 0f;
+        }
+
+        /// <summary>
+        /// 発砲の表示（#15 SPEC 1.3・1.5、FX-FIR-01）。武器の同期が、砲弾を起動した発射ごとに、その発射の位置と向き（ワールド）で 1 回呼ぶ。
+        /// 発砲の演出の置き場所（FireEffects）だけをその姿勢に合わせ、閃光は無効にしてから有効にして頭から出し、発射音は 1 本の音源で頭から鳴らす。
+        /// 閃光と発射音は独立で、素材のない方（null）は何もしない。ゲーム用の砲口は動かさない。
+        /// </summary>
+        public void _PlayFire(Vector3 position, Vector3 direction)
+        {
+            if (Utilities.IsValid(fireEffects))
+            {
+                // 上の向きは砲口から取る。ワールドの上にすると、車体が横に傾いたときに閃光が砲身の軸まわりに回る。
+                Transform muzzle = fireEffects.parent;
+                Vector3 up = Utilities.IsValid(muzzle) ? muzzle.up : Vector3.up;
+                fireEffects.SetPositionAndRotation(position, Quaternion.LookRotation(direction, up));
+            }
+
+            if (Utilities.IsValid(muzzleFlash))
+            {
+                muzzleFlash.SetActive(false);
+                muzzleFlash.SetActive(true);
+            }
+
+            if (Utilities.IsValid(fireSource))
+            {
+                // 鳴っている途中でも頭から鳴らし直す。重ねて鳴らす（PlayOneShot）と、連射で同時に鳴る数に上限がなくなる。
+                fireSource.Play();
+            }
+        }
+
+        /// <summary>
+        /// 着弾の表示（#15 SPEC 1.3・1.5、FX-IMP-01）。この車両の砲弾が、既存の判定が採った当たりで止まった後に、その点と法線（ワールド）で 1 回呼ぶ。
+        /// 着弾のスロットを順に使い、無効にしてから点へ動かして上（+Y）を法線へ向け、有効にして頭から出す。N 個を使い切ったら先頭から使い直す。
+        /// 素材がなければ（スロットが空）何もしない。
+        /// </summary>
+        public void _PlayImpact(Vector3 point, Vector3 normal)
+        {
+            int count = impactSlots.Length;
+            if (count == 0)
+            {
+                return;
+            }
+
+            int index = _nextImpact % count;
+            _nextImpact = (index + 1) % count;
+            GameObject slot = impactSlots[index];
+            if (!Utilities.IsValid(slot))
+            {
+                return;
+            }
+
+            // 無効にしてから動かす。有効なまま動かすと、鳴っている音が新しい地点へ飛ぶ（S2）。
+            slot.SetActive(false);
+            slot.transform.SetPositionAndRotation(point, Quaternion.FromToRotation(Vector3.up, ImpactUp(normal)));
+            slot.SetActive(true);
         }
 
         /// <summary>表示用の速度（m/s）と角速度（rad/s。どちらもワールドの向き）で、1 フレーム分進める。</summary>
@@ -509,6 +707,18 @@ namespace Yakimannzyuu.YakimaTank
 
             // 0 のわずかに手前は、丸めで 1 になる。位相 0 と 1 は同じ姿勢なので 0 にする。
             return fraction >= 0f && fraction < 1f ? fraction : 0f;
+        }
+
+        /// <summary>着弾の上の向き。法線の向き（長さ 1）で、法線が使えない（長さが 0 に近い・有限でない）ときはワールドの上（#15 SPEC 1.3）。</summary>
+        public static Vector3 ImpactUp(Vector3 normal)
+        {
+            float length = normal.magnitude;
+            if (!(length > MinAxisLength) || !IsFinite(length))
+            {
+                return Vector3.up;
+            }
+
+            return normal / length;
         }
 
         /// <summary>その側の履帯に位相を入れるか。クリップを使えない側（レイヤーが負）と、0 以上 1 以下でない位相（NaN を含む）では入れない。</summary>

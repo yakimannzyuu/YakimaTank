@@ -269,6 +269,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(LeftPhase, Is.Not.EqualTo(0f), "位相が進んでいない（判定にならない）");
             Assert.That(LargestTurn(wheels, initial), Is.GreaterThan(1f), "輪が回っていない（判定にならない）");
             int generation = Read<int>(effects, nameof(Effects.lifeGeneration));
+            int resets = Read<int>(effects, nameof(Effects.driveResets));
 
             DestroyByHits(1);
             float deadline = Time.realtimeSinceStartup + 5f;
@@ -285,11 +286,15 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(LargestTurn(wheels, initial), Is.LessThan(0.01f), "輪を初期の向きに戻す");
             Assert.That(Flag(effects, nameof(Effects.lifeDestroyed)), Is.False);
 
+            // 生存の状態の通知（#15）と毎フレームの監視の両方が新しい世代を読んでも、初期化は 1 回。
+            Assert.That(Read<int>(effects, nameof(Effects.driveResets)), Is.EqualTo(resets + 1), "復活で走行表示を 2 回以上初期化した");
+
             // 同じ世代のまま走らせても、もう一度は初期化しない。
             yield return WaitReady(_vehicle);
             SetInput(1f, 0f, 0f);
             yield return PhysicsSeconds(1f);
             Assert.That(Read<int>(effects, nameof(Effects.lifeGeneration)), Is.EqualTo(generation + 1));
+            Assert.That(Read<int>(effects, nameof(Effects.driveResets)), Is.EqualTo(resets + 1), "復活の後の同じ世代で走行表示をもう一度初期化した");
             Assert.That(LeftPhase, Is.Not.EqualTo(0f), "復活の後に位相が進まない");
             Assert.That(LargestTurn(wheels, initial), Is.GreaterThan(1f), "復活の後に輪が回らない");
         }
