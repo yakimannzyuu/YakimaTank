@@ -1,0 +1,663 @@
+using UdonSharp;
+using UnityEngine;
+using VRC.SDK3.UdonNetworkCalling;
+using VRC.SDKBase;
+using VRC.Udon.Common;
+using VRC.Udon.Common.Interfaces;
+
+namespace Yakimannzyuu.YakimaTank
+{
+    /// <summary>
+    /// 全車両リセットの受付（#7 SPEC §3、D4-B）。ワールドに 1 個置き、シーンの車両の一覧を参照する。
+    /// 受付のオーナーだけが全体の要求番号 R を進めて送る。各端末は受けた R を一覧の車両の 3 領域（車体の同期・生存の状態・武器の同期）へ知らせ、
+    /// 各領域は自分がオーナーのときだけ適用する。完了は、各領域が状態と同じ送信で送る適用済みの番号を、端末ごとに数えて決める（完了の通知は送らない）。
+    /// 押す入口は <see cref="_RequestReset"/>。ボタン（Interact）は R5 で付ける。計算は静的な関数に分けて EditMode で確かめる。
+    /// </summary>
+    [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
+    public class YakimaTankResetController : UdonSharpBehaviour
+    {
+        public const byte SyncFormat = 1;
+        public const int NoPlayer = -1;
+
+        /// <summary>番号を知らない（受付の R を受けていない・領域の状態を受けていない）。0 は「手動リセット 0 件」で、知らないこととは別。</summary>
+        public const int Unknown = -1;
+
+        /// <summary>
+        /// R と適用済みの番号の上限。人が押す回数では届かない値で、壊れた値・書き換えられた大きな値で R が int の最大を越えて負に戻るのを防ぐ。
+        /// 状態が R より先に届く経路があるので、受けた番号を今の R で抑えることはできない。
+        /// </summary>
+        public const int MaxRequest = 1000000;
+
+        /// <summary>要求の 1 秒あたりの回数の上限。押すのは人で、送り直しは受付の所有権が移ったときと押し直したときだけ。</summary>
+        public const int MaxRequestsPerSecond = 5;
+
+        /// <summary>前の R の完了を待つ要求を確かめ直す間隔（秒）。送らずに、この端末の中だけで数え直す。</summary>
+        public const float HeldRecheckInterval = 0.5f;
+
+        /// <summary>送れなかった R を送り直すまでの間（秒）。</summary>
+        public const float RetryDelay = 0.5f;
+
+        // 要求を確かめた結果
+        public const int RequestUse = 0;
+        public const int RequestNotOwner = 1;
+        public const int RequestWrongSender = 2;
+        public const int RequestNotReady = 3;
+        public const int RequestBadBase = 4;
+
+        /// <summary>基準が今の R より古い。その基準からの R は受理済みなので、同じ押下として合流する。</summary>
+        public const int RequestMerged = 5;
+
+        /// <summary>基準が今の R より新しい。受付が最新の R を知らない（所有権が移った直後など）。</summary>
+        public const int RequestAhead = 6;
+
+        /// <summary>基準は今の R と同じだが、前の R がまだ全車で適用されていない。完了を見届けてから R を進める。</summary>
+        public const int RequestHold = 7;
+
+        /// <summary>R が上限に達していて、もう進められない。</summary>
+        public const int RequestLimit = 8;
+
+        [Header("シーンの参照（R5 の配置で入れる）")]
+        public YakimaTankVehicleRegistry registry;
+
+        [Header("同期変数")]
+        [UdonSynced] public byte syncFormat = SyncFormat;
+
+        /// <summary>全体の要求番号 R。オーナーが一度も送っていない既定値は Unknown で、受ける側の確かめで弾かれる。</summary>
+        [UdonSynced] public int syncRequest = Unknown;
+
+        /// <summary>最後に送れた状態の大きさ（バイト。VRChat が知らせる値）。</summary>
+        public int lastSentBytes;
+
+        /// <summary>受けた要求。ReceiveRequest が入れる。PlayMode のテストは、ここへ入れて _AcceptRequest を呼ぶ。</summary>
+        public int incomingRequestPlayer = NoPlayer;
+        public int incomingRequestBase = Unknown;
+
+        [Header("状態（実行中に変わる）")]
+        public bool isOwnerMode;
+
+        /// <summary>この端末が知る R。オーナーは自分が進めた値、ほかの人は受けた値。</summary>
+        public int request = Unknown;
+
+        /// <summary>この端末で押した要求の基準（押したときに知っていた R）。R がこれより進むまで残し、受付が代わったら同じ基準で送り直す。</summary>
+        public int pendingBase = Unknown;
+
+        /// <summary>オーナーが、前の R の完了を待たせている要求の基準。同じ基準の要求は 1 つにまとめる。</summary>
+        public int heldBase = Unknown;
+
+        public int lastRequestResult = RequestUse;
+        public int acceptedRequests;
+        public int mergedRequests;
+        public int heldRequests;
+        public int rejectedRequests;
+
+        /// <summary>この端末から送った要求の数（送り直しを含む）。</summary>
+        public int sentRequests;
+
+        public int requestedCount;
+        public int rejectedCount;
+
+        private bool _started;
+        private int _sentOwner = NoPlayer;
+        private bool _recheckScheduled;
+        private bool _retryScheduled;
+
+        private void Start()
+        {
+            _started = true;
+            if (_IsLocalOwner())
+            {
+                _BecomeOwner();
+            }
+
+            _Dispatch();
+            _CheckPending();
+        }
+
+        private bool _IsLocalOwner()
+        {
+            VRCPlayerApi local = Networking.LocalPlayer;
+            if (!Utilities.IsValid(local))
+            {
+                // ClientSim を始めない走行のテスト（Udon VM だけ）。プレイヤーがいないので、自分が計算する。
+                return true;
+            }
+
+            return Networking.IsOwner(local, gameObject);
+        }
+
+        private int _OwnerId()
+        {
+            if (!Utilities.IsValid(Networking.LocalPlayer))
+            {
+                return NoPlayer;
+            }
+
+            VRCPlayerApi owner = Networking.GetOwner(gameObject);
+            return Utilities.IsValid(owner) ? owner.playerId : NoPlayer;
+        }
+
+        private int _LocalId()
+        {
+            VRCPlayerApi local = Networking.LocalPlayer;
+            return Utilities.IsValid(local) ? local.playerId : NoPlayer;
+        }
+
+        public override void OnOwnershipTransferred(VRCPlayerApi player)
+        {
+            if (!_started)
+            {
+                return;
+            }
+
+            if (_IsLocalOwner())
+            {
+                if (!isOwnerMode)
+                {
+                    _BecomeOwner();
+                }
+            }
+            else
+            {
+                // 待たせていた要求は捨てる。押した人が、新しいオーナーへ同じ基準で送り直す。
+                isOwnerMode = false;
+                heldBase = Unknown;
+            }
+
+            _CheckPending();
+        }
+
+        /// <summary>
+        /// 受付のオーナーになった。R を受けていなければ 0（初代のオーナーの初期基準）から始め、領域が公開した番号のほうが新しければ引き継ぐ。
+        /// 引き継いだ R をすぐに送る（前のオーナーの送信が届かなかった人のため）。
+        /// </summary>
+        private void _BecomeOwner()
+        {
+            isOwnerMode = true;
+            if (request < 0)
+            {
+                request = 0;
+            }
+
+            if (!_Reconcile())
+            {
+                _RequestSend();
+            }
+        }
+
+        /// <summary>
+        /// オーナーだけ。どこかの領域が今の R より新しい番号を適用済みとして公開していれば、その R を引き継いで送り、残りへ配る。引き継いだら true。
+        /// </summary>
+        private bool _Reconcile()
+        {
+            int published = _MaxApplied();
+            if (published <= request)
+            {
+                return false;
+            }
+
+            request = published;
+            _RequestSend();
+            _Dispatch();
+            return true;
+        }
+
+        /// <summary>
+        /// 押す入口（R5 のボタンが呼ぶ）。今の R を基準にして、受付のオーナーへ 1 回要求する。押せたら true。
+        /// R を知らない・この端末から見て前の R が全車で完了していない・対象の一覧が欠けているときは送らない。
+        /// 前に押した要求がまだ受理されていなければ、同じ基準で送り直す（受付で 1 回に合流する）。
+        /// </summary>
+        public bool _RequestReset()
+        {
+            if (!_started)
+            {
+                return false;
+            }
+
+            if (pendingBase >= 0 && request > pendingBase)
+            {
+                pendingBase = Unknown;
+            }
+
+            if (pendingBase >= 0)
+            {
+                _SendRequest();
+                return true;
+            }
+
+            if (!_IsComplete())
+            {
+                return false;
+            }
+
+            pendingBase = request;
+            _SendRequest();
+            return true;
+        }
+
+        /// <summary>自分がオーナーなら、その場で受付の確かめを通す（自分宛てのネットワークのイベントの往復を待たない）。</summary>
+        private void _SendRequest()
+        {
+            sentRequests++;
+            _sentOwner = _OwnerId();
+            if (isOwnerMode)
+            {
+                incomingRequestPlayer = _LocalId();
+                incomingRequestBase = pendingBase;
+                _AcceptRequest();
+                return;
+            }
+
+            SendCustomNetworkEvent(NetworkEventTarget.Owner, nameof(ReceiveRequest), pendingBase);
+        }
+
+        /// <summary>
+        /// 要求の入口（オーナー宛ての引数つきのネットワークのイベント）。押した人が見ていた R を基準として受ける。
+        /// 送った人は NetworkCalling.CallingPlayer で知る（要求に入れない）。確かめは _AcceptRequest。
+        /// </summary>
+        [NetworkCallable(MaxRequestsPerSecond)]
+        public void ReceiveRequest(int baseRequest)
+        {
+            VRCPlayerApi caller = NetworkCalling.CallingPlayer;
+            incomingRequestPlayer = Utilities.IsValid(caller) ? caller.playerId : NoPlayer;
+            incomingRequestBase = baseRequest;
+            _AcceptRequest();
+        }
+
+        /// <summary>
+        /// 受けた要求（incomingRequest…）を確かめる。通れば R を 1 つ進めて送り、各領域へ配る。
+        /// ClientSim はオーナー宛てのイベントをいつも自分で実行し、送った人も自分になるので、PlayMode のテストはここへ直接入れる。
+        /// </summary>
+        public void _AcceptRequest()
+        {
+            bool owner = isOwnerMode && _IsLocalOwner();
+            if (owner)
+            {
+                _Reconcile();
+            }
+
+            bool sender = incomingRequestPlayer != NoPlayer && Utilities.IsValid(VRCPlayerApi.GetPlayerById(incomingRequestPlayer));
+            int result = ClassifyRequest(owner, sender, _TargetsReady(), incomingRequestBase, request, _IsComplete());
+            lastRequestResult = result;
+            if (result == RequestUse)
+            {
+                _Issue();
+                return;
+            }
+
+            if (result == RequestMerged)
+            {
+                mergedRequests++;
+                return;
+            }
+
+            if (result == RequestHold)
+            {
+                if (heldBase == incomingRequestBase)
+                {
+                    mergedRequests++;
+                }
+                else
+                {
+                    heldBase = incomingRequestBase;
+                    heldRequests++;
+                }
+
+                _ScheduleRecheck();
+                return;
+            }
+
+            rejectedRequests++;
+        }
+
+        /// <summary>R を 1 つ進めて送り、各領域へ配る。自分の押下ならここで受理済みにする（_CheckPending から来ることがあり、UdonSharp は再帰を許さないので呼び戻さない）。</summary>
+        private void _Issue()
+        {
+            request++;
+            heldBase = Unknown;
+            acceptedRequests++;
+            if (pendingBase >= 0 && request > pendingBase)
+            {
+                pendingBase = Unknown;
+            }
+
+            _RequestSend();
+            _Dispatch();
+        }
+
+        private void _ScheduleRecheck()
+        {
+            if (_recheckScheduled)
+            {
+                return;
+            }
+
+            _recheckScheduled = true;
+            SendCustomEventDelayedSeconds(nameof(_RecheckHeld), HeldRecheckInterval);
+        }
+
+        /// <summary>待たせた要求を確かめ直す。前の R が全車で完了していれば R を進め、ほかの経路で R が進んでいれば合流させる。</summary>
+        public void _RecheckHeld()
+        {
+            _recheckScheduled = false;
+            if (heldBase < 0)
+            {
+                return;
+            }
+
+            if (!isOwnerMode || !_IsLocalOwner())
+            {
+                heldBase = Unknown;
+                return;
+            }
+
+            _Reconcile();
+            if (heldBase < request)
+            {
+                heldBase = Unknown;
+                mergedRequests++;
+                return;
+            }
+
+            if (_IsComplete())
+            {
+                _Issue();
+                return;
+            }
+
+            _ScheduleRecheck();
+        }
+
+        /// <summary>
+        /// 押した要求の行方を確かめる（Start・R の受理・受付の所有権の確定で呼ぶ）。R が基準より進んでいれば受理済み。
+        /// 受付のオーナーが送ったときから代わっていれば、届かなかったとみなして同じ基準で送り直す。
+        /// </summary>
+        private void _CheckPending()
+        {
+            if (pendingBase < 0)
+            {
+                return;
+            }
+
+            if (request > pendingBase)
+            {
+                pendingBase = Unknown;
+                return;
+            }
+
+            if (_OwnerId() != _sentOwner)
+            {
+                _SendRequest();
+            }
+        }
+
+        /// <summary>一覧の各車両の 3 領域へ、今の R を知らせる。各領域は自分がオーナーのときだけ適用し、ほかは覚えて待つ。</summary>
+        private void _Dispatch()
+        {
+            if (request <= 0 || !Utilities.IsValid(registry) || registry.vehicles == null)
+            {
+                return;
+            }
+
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                if (!Utilities.IsValid(vehicleSync))
+                {
+                    continue;
+                }
+
+                vehicleSync._OnResetRequested(request);
+                if (Utilities.IsValid(vehicleSync.vehicle) && Utilities.IsValid(vehicleSync.vehicle.life))
+                {
+                    vehicleSync.vehicle.life._OnResetRequested(request);
+                }
+
+                if (Utilities.IsValid(vehicleSync.weapon))
+                {
+                    vehicleSync.weapon._OnResetRequested(request);
+                }
+            }
+        }
+
+        /// <summary>一覧があり、1 台以上で、どの車両にも 3 領域がそろっている。</summary>
+        public bool _TargetsReady()
+        {
+            if (!Utilities.IsValid(registry) || registry.vehicles == null || registry.vehicles.Length == 0)
+            {
+                return false;
+            }
+
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                if (!Utilities.IsValid(vehicleSync) || !Utilities.IsValid(vehicleSync.vehicle) || !Utilities.IsValid(vehicleSync.vehicle.life)
+                    || !Utilities.IsValid(vehicleSync.weapon))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>この端末から見て、今の R を 3 領域とも適用済みの車両の数。1 領域でも未適用・未知なら数えない。対象が欠けていれば 0。</summary>
+        public int _CountApplied()
+        {
+            if (!_TargetsReady())
+            {
+                return 0;
+            }
+
+            int count = 0;
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                if (IsVehicleApplied(request, vehicleSync.resetApplied, vehicleSync.vehicle.life.resetApplied, vehicleSync.weapon.resetApplied))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        /// <summary>
+        /// この端末から見て、今の R が全車で完了している。R が 0 でも、状態を受けていない（番号が未知の）領域が残れば完了でない。
+        /// 受付を引き継いだ直後に、R と領域の番号がそろう前の画面で次の R を出さないため（SPEC §3 の 4）。
+        /// </summary>
+        private bool _IsComplete()
+        {
+            return request >= 0 && _TargetsReady() && _CountApplied() == registry.vehicles.Length;
+        }
+
+        /// <summary>この端末が知る、領域が適用済みとして公開した番号の最大。知らなければ Unknown。</summary>
+        private int _MaxApplied()
+        {
+            int published = Unknown;
+            if (!Utilities.IsValid(registry) || registry.vehicles == null)
+            {
+                return published;
+            }
+
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                if (!Utilities.IsValid(vehicleSync))
+                {
+                    continue;
+                }
+
+                if (vehicleSync.resetApplied > published)
+                {
+                    published = vehicleSync.resetApplied;
+                }
+
+                if (Utilities.IsValid(vehicleSync.vehicle) && Utilities.IsValid(vehicleSync.vehicle.life) && vehicleSync.vehicle.life.resetApplied > published)
+                {
+                    published = vehicleSync.vehicle.life.resetApplied;
+                }
+
+                if (Utilities.IsValid(vehicleSync.weapon) && vehicleSync.weapon.resetApplied > published)
+                {
+                    published = vehicleSync.weapon.resetApplied;
+                }
+            }
+
+            return published;
+        }
+
+        private void _RequestSend()
+        {
+            if (!isOwnerMode)
+            {
+                return;
+            }
+
+            requestedCount++;
+            RequestSerialization();
+        }
+
+        public void _RetrySend()
+        {
+            _retryScheduled = false;
+            _RequestSend();
+        }
+
+        public override void OnPreSerialization()
+        {
+            if (!isOwnerMode)
+            {
+                return;
+            }
+
+            syncFormat = SyncFormat;
+            syncRequest = request;
+        }
+
+        /// <summary>送れなかった R は、少し置いて送り直す（受理した押下を落とさないため）。失敗が重なっても送り直しの予約は 1 つにまとめる。</summary>
+        public override void OnPostSerialization(SerializationResult result)
+        {
+            if (!result.success)
+            {
+                if (!_retryScheduled)
+                {
+                    _retryScheduled = true;
+                    SendCustomEventDelayedSeconds(nameof(_RetrySend), RetryDelay);
+                }
+
+                return;
+            }
+
+            lastSentBytes = result.byteCount;
+        }
+
+        public override void OnDeserialization(DeserializationResult result)
+        {
+            _AcceptState();
+        }
+
+        /// <summary>
+        /// 受けた R（同期変数）を確かめて使う。オーナーでは何もしない。R は戻さない（受けた値より小さい R は、送った人や時刻にかかわらず使わない）。
+        /// Start の前に届いても覚え、Start で各領域へ配る。PlayMode のテストはここへ直接入れる。
+        /// </summary>
+        public void _AcceptState()
+        {
+            if (_IsLocalOwner())
+            {
+                return;
+            }
+
+            isOwnerMode = false;
+            if (!IsValidState(syncFormat, syncRequest, request))
+            {
+                rejectedCount++;
+                return;
+            }
+
+            request = syncRequest;
+            if (!_started)
+            {
+                return;
+            }
+
+            _Dispatch();
+            _CheckPending();
+        }
+
+        // ---- 計算（EditMode で確かめる） ----
+
+        /// <summary>
+        /// 受付のオーナーが要求を使うか。返すのは RequestUse か、外れた理由。確かめる順は、オーナー・送った人・対象の一覧・基準の形・基準と今の R・前の R の完了。
+        /// 基準が今の R より古い要求は、その基準から進めた R に合流する（同時押し・遅れて届いた送り直しを 2 件にしない）。
+        /// </summary>
+        public static int ClassifyRequest(bool owner, bool validSender, bool targetsReady, int baseRequest, int current, bool complete)
+        {
+            if (!owner)
+            {
+                return RequestNotOwner;
+            }
+
+            if (!validSender)
+            {
+                return RequestWrongSender;
+            }
+
+            if (!targetsReady || current < 0)
+            {
+                return RequestNotReady;
+            }
+
+            if (baseRequest < 0)
+            {
+                return RequestBadBase;
+            }
+
+            if (baseRequest < current)
+            {
+                return RequestMerged;
+            }
+
+            if (baseRequest > current)
+            {
+                return RequestAhead;
+            }
+
+            if (current >= MaxRequest)
+            {
+                return RequestLimit;
+            }
+
+            return complete ? RequestUse : RequestHold;
+        }
+
+        /// <summary>受けた R を使うか。形式が同じ・送ったことのある値（0 以上）・上限以下・知っている R より小さくない。</summary>
+        public static bool IsValidState(byte format, int received, int known)
+        {
+            return format == SyncFormat && received >= 0 && received <= MaxRequest && received >= known;
+        }
+
+        /// <summary>
+        /// 領域の状態に載った適用済みの番号を使うか。0 以上（-1 はオーナーが一度も送っていない既定値）・上限以下で、受理済みの番号より小さくない。
+        /// 受理済みより古い番号の状態は、送った時刻が新しくても、送った人が新しいオーナーでも、新しい結果へ戻さない。
+        /// </summary>
+        public static bool IsAppliedValid(int applied, int accepted)
+        {
+            return applied >= 0 && applied <= MaxRequest && applied >= accepted;
+        }
+
+        /// <summary>
+        /// 領域が要求の適用を始めるか。始まっていて、今の実際のオーナーで、適用済みの番号を知っていて（未知のままのオーナーはいない。0 から始める）、
+        /// 知っている R が適用済みより新しく、同じ R の適用をまだ始めていない（初期化を 2 回呼ばない）。
+        /// </summary>
+        public static bool ShouldStartReset(bool started, bool owner, int request, int applied, int applying)
+        {
+            return started && owner && applied >= 0 && request > applied && request > applying;
+        }
+
+        /// <summary>1 台の 3 領域が、どれも R を適用済み。R を知らなければ数えない。未知（-1）の領域は、R が 0 でも適用済みにしない。</summary>
+        public static bool IsVehicleApplied(int value, int vehicleApplied, int lifeApplied, int weaponApplied)
+        {
+            return value >= 0 && vehicleApplied >= value && lifeApplied >= value && weaponApplied >= value;
+        }
+    }
+}

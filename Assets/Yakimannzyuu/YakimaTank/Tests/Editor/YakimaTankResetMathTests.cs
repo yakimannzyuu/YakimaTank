@@ -1,0 +1,103 @@
+using NUnit.Framework;
+using Reset = Yakimannzyuu.YakimaTank.YakimaTankResetController;
+
+namespace Yakimannzyuu.YakimaTank.Editor.Tests
+{
+    /// <summary>全車両リセットの受付と適用済みの番号の計算（#7 SPEC §3・§5 の RST-REQ／RST-OWN）。</summary>
+    public class YakimaTankResetMathTests
+    {
+        private static int Classify(bool owner = true, bool sender = true, bool ready = true, int baseRequest = 3, int current = 3, bool complete = true)
+        {
+            return Reset.ClassifyRequest(owner, sender, ready, baseRequest, current, complete);
+        }
+
+        [Test]
+        public void 受付のオーナーは基準が今のRと同じで前のRが全車で完了していれば要求を使う()
+        {
+            Assert.That(Classify(), Is.EqualTo(Reset.RequestUse));
+            Assert.That(Classify(baseRequest: 0, current: 0), Is.EqualTo(Reset.RequestUse), "最初の押下（R は 0）");
+        }
+
+        [Test]
+        public void 同じ基準からのRが受理済みなら同時押しや遅れて届いた送り直しは合流して2件にしない()
+        {
+            Assert.That(Classify(baseRequest: 2, current: 3), Is.EqualTo(Reset.RequestMerged));
+            Assert.That(Classify(baseRequest: 2, current: 3, complete: false), Is.EqualTo(Reset.RequestMerged), "進行中でも合流");
+        }
+
+        [Test]
+        public void 前のRが未完了なら基準が同じでもRを進めず待たせる()
+        {
+            Assert.That(Classify(complete: false), Is.EqualTo(Reset.RequestHold));
+        }
+
+        [Test]
+        public void オーナーでない送った人がいない対象がない基準が負や先の要求は使わない()
+        {
+            Assert.That(Classify(owner: false), Is.EqualTo(Reset.RequestNotOwner), "所有権が移った後に届いた");
+            Assert.That(Classify(sender: false), Is.EqualTo(Reset.RequestWrongSender), "送った人がインスタンスにいない");
+            Assert.That(Classify(ready: false), Is.EqualTo(Reset.RequestNotReady), "一覧がない・0 台・欠けた車両");
+            Assert.That(Classify(current: Reset.Unknown), Is.EqualTo(Reset.RequestNotReady), "受付が R を知らない");
+            Assert.That(Classify(baseRequest: -1), Is.EqualTo(Reset.RequestBadBase), "負の基準");
+            Assert.That(Classify(baseRequest: 4, current: 3), Is.EqualTo(Reset.RequestAhead), "受付より新しい R を見た人の要求");
+        }
+
+        [Test]
+        public void 受けたRは形式が同じで送ったことのある値で知っているRより小さくないときだけ使う()
+        {
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, 3, 2), Is.True, "進んだ R");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, 3, 3), Is.True, "同じ R（オーナーが代わって送り直した）");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, 0, Reset.Unknown), Is.True, "初めて受ける初期基準");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, 2, 3), Is.False, "戻った R");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, Reset.Unknown, Reset.Unknown), Is.False, "オーナーが一度も送っていない既定値");
+            Assert.That(Reset.IsValidState(2, 3, 2), Is.False, "形式");
+        }
+
+        [Test]
+        public void 領域はオーナーで始まっていて知っているRが適用済みより新しく同じRの適用をまだ始めていないときだけ適用を始める()
+        {
+            Assert.That(Reset.ShouldStartReset(true, true, 2, 1, 1), Is.True);
+            Assert.That(Reset.ShouldStartReset(false, true, 2, 1, 1), Is.False, "Start の前（R が先に届いた）");
+            Assert.That(Reset.ShouldStartReset(true, false, 2, 1, 1), Is.False, "オーナーでない（R が先に届いた）");
+            Assert.That(Reset.ShouldStartReset(true, true, 2, 2, 2), Is.False, "既に適用済み");
+            Assert.That(Reset.ShouldStartReset(true, true, 2, 3, 3), Is.False, "状態が先に届いて新しい番号を適用済み");
+            Assert.That(Reset.ShouldStartReset(true, true, 2, 1, 2), Is.False, "同じ R の適用を始めて終わっていない");
+            Assert.That(Reset.ShouldStartReset(true, true, 2, Reset.Unknown, Reset.Unknown), Is.False, "適用済みの番号が未知");
+            Assert.That(Reset.ShouldStartReset(true, true, 0, 0, 0), Is.False, "R は 0（手動リセット 0 件）");
+        }
+
+        [Test]
+        public void 一台は三つの領域がどれもRを適用済みのときだけ数え一つでも未完や未知なら数えない()
+        {
+            Assert.That(Reset.IsVehicleApplied(2, 2, 2, 2), Is.True);
+            Assert.That(Reset.IsVehicleApplied(2, 3, 2, 2), Is.True, "先に新しい番号を適用した領域がある");
+            Assert.That(Reset.IsVehicleApplied(2, 2, 2, 1), Is.False, "武器だけ未完");
+            Assert.That(Reset.IsVehicleApplied(2, 1, 2, 2), Is.False, "車体だけ未完");
+            Assert.That(Reset.IsVehicleApplied(2, 2, 1, 2), Is.False, "Life だけ未完");
+            Assert.That(Reset.IsVehicleApplied(0, 0, 0, Reset.Unknown), Is.False, "状態を受けていない領域は R が 0 でも数えない");
+            Assert.That(Reset.IsVehicleApplied(Reset.Unknown, 0, 0, 0), Is.False, "R を知らない");
+        }
+
+        [Test]
+        public void 上限を超えた番号とRは使わず受付は上限のRから先へ進めない()
+        {
+            Assert.That(Reset.IsAppliedValid(Reset.MaxRequest, 0), Is.True, "上限ちょうどの適用済みの番号");
+            Assert.That(Reset.IsAppliedValid(Reset.MaxRequest + 1, 0), Is.False, "上限を超えた適用済みの番号");
+            Assert.That(Reset.IsAppliedValid(int.MaxValue, 0), Is.False, "int の最大の適用済みの番号");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, Reset.MaxRequest, 0), Is.True, "上限ちょうどの R");
+            Assert.That(Reset.IsValidState(Reset.SyncFormat, Reset.MaxRequest + 1, 0), Is.False, "上限を超えた R");
+            Assert.That(Classify(baseRequest: Reset.MaxRequest, current: Reset.MaxRequest), Is.EqualTo(Reset.RequestLimit), "上限の R から先");
+            Assert.That(Classify(baseRequest: Reset.MaxRequest - 1, current: Reset.MaxRequest - 1), Is.EqualTo(Reset.RequestUse), "上限の 1 つ手前からは進める");
+        }
+
+        [Test]
+        public void 領域の適用済みの番号は0以上で受理済みより小さくないときだけ使う()
+        {
+            Assert.That(Reset.IsAppliedValid(0, Reset.Unknown), Is.True);
+            Assert.That(Reset.IsAppliedValid(3, 3), Is.True);
+            Assert.That(Reset.IsAppliedValid(Reset.Unknown, Reset.Unknown), Is.False, "既定値");
+            Assert.That(Reset.IsAppliedValid(-5, Reset.Unknown), Is.False, "負");
+            Assert.That(Reset.IsAppliedValid(2, 3), Is.False, "受理済みより古い");
+        }
+    }
+}

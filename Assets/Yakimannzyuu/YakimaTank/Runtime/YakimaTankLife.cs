@@ -8,15 +8,19 @@ namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
     /// 生存の状態（仕様書 0.6.0）。ルートに置き、車体のオーナーが書く（所有権の移動が車体と同時に済む）。
-    /// HP・復活の世代・撃った車両ごとに処理した命中を、変わったときだけ送る。車体の同期に混ぜないのは、送る頻度が違うため。
+    /// HP・復活の世代・撃った車両ごとに処理した命中・全車両リセットの適用済みの番号（#7）を、変わったときだけ送る。車体の同期に混ぜないのは、送る頻度が違うため。
     /// 撃った人のクライアントが命中の申告をオーナーへ送り、オーナーが確かめて HP を引く。0 で破壊、待ち時間の後に最初の位置で復活する。
     /// HP のバーは、各クライアントが同期変数の HP から長さを決める（同期しない見た目）。計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
     public class YakimaTankLife : UdonSharpBehaviour
     {
-        public const byte SyncFormat = 1;
+        /// <summary>2 は #7 の適用済みの番号（syncResetApplied）を足した形式。</summary>
+        public const byte SyncFormat = 2;
         public const int NoPlayer = -1;
+
+        /// <summary>送れなかった状態を送り直すまでの間（秒）。</summary>
+        public const float RetryDelay = 0.5f;
 
         /// <summary>シーンの車両の一覧をまだ知らない（一覧が始まる前）。受けた配列の長さを、シーンの車両の数と比べない。</summary>
         public const int UnknownCount = -1;
@@ -69,6 +73,9 @@ namespace Yakimannzyuu.YakimaTank
         [UdonSynced] public int[] syncHitPlayers = new int[0];
         [UdonSynced] public int[] syncHitNumbers = new int[0];
 
+        /// <summary>この領域が最後に適用した全体の要求番号（#7 の R）。HP・世代と同じ送信で送る。既定値の -1 は、オーナーが一度も送っていない。</summary>
+        [UdonSynced] public int syncResetApplied = YakimaTankResetController.Unknown;
+
         /// <summary>受けた状態の送った時刻（受ける側の Time.realtimeSinceStartup の軸）。OnDeserialization が入れる。</summary>
         public float incomingSendTime;
 
@@ -109,7 +116,21 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         public bool presentationPending;
 
+        /// <summary>受付から知らされた最新の R。同期しない（受付の R から各端末が知る）。</summary>
+        [Header("全体リセット（#7。実行中に変わる）")]
+        public int resetRequest;
+
+        /// <summary>この領域が適用を終えた R。ほかの人は受けた値。-1 は未知（状態を受けていない）で、完了に数えない。</summary>
+        public int resetApplied = YakimaTankResetController.Unknown;
+
+        /// <summary>適用を始めた R。同じ R で初期化を 2 回呼ばないために覚える。</summary>
+        public int resetApplying = YakimaTankResetController.Unknown;
+
+        /// <summary>適用を始めた数（テストと確かめ用）。</summary>
+        public int resetStarts;
+
         private bool _started;
+        private bool _retryScheduled;
         private bool _hasState;
         private float _lastUsedTime = float.NegativeInfinity;
 
@@ -124,11 +145,13 @@ namespace Yakimannzyuu.YakimaTank
             if (_IsLocalOwner())
             {
                 isOwnerMode = true;
+                _TakeResetBaseline();
                 _RequestSend();
             }
 
             _ResetPresentation();
             _UpdateBar();
+            _CheckReset();
         }
 
         private bool _IsLocalOwner()
@@ -154,15 +177,71 @@ namespace Yakimannzyuu.YakimaTank
             {
                 if (!isOwnerMode)
                 {
-                    // 同期変数の HP と処理した命中を引き継ぐ。復活の待ち時間は最初から数え直す。
+                    // 同期変数の HP と処理した命中を、適用済みの番号と一組で引き継ぐ。復活の待ち時間は最初から数え直す。
                     isOwnerMode = true;
                     respawnTimer = 0f;
+                    _TakeResetBaseline();
+                    _CheckReset();
                 }
             }
             else
             {
                 isOwnerMode = false;
+                resetApplying = resetApplied;
             }
+        }
+
+        /// <summary>
+        /// オーナーになったときの適用済みの番号。受けた状態があればその番号を引き継ぐ。受けずにオーナーになった（初代のオーナーを含む）なら、
+        /// 初期基準の 0 から始め、知っている R は未適用として適用する（初期化の回数は、同期で確かめた論理状態に対して数える）。
+        /// </summary>
+        private void _TakeResetBaseline()
+        {
+            if (resetApplied < 0)
+            {
+                resetApplied = 0;
+            }
+
+            resetApplying = resetApplied;
+        }
+
+        /// <summary>受付が、この端末が知った R を知らせる。オーナーでなくても覚えておき、オーナーになったときに適用する。</summary>
+        public void _OnResetRequested(int requestValue)
+        {
+            if (requestValue > resetRequest)
+            {
+                resetRequest = requestValue;
+            }
+
+            _CheckReset();
+        }
+
+        /// <summary>
+        /// 要求を照合し直す（受付の知らせ・Start・所有権の確定・送れなかったときに呼ぶ）。適用の直前にも実際のオーナーかを確かめる。
+        /// 初期化の本体（HP・世代・復活の待ち時間）は R3 で、ここから呼んで、終えたら _CompleteReset を呼ぶ。
+        /// それまではここで適用済みにしない。適用済みの番号は、実際の初期化を終えた印にするため。
+        /// </summary>
+        public void _CheckReset()
+        {
+            if (!YakimaTankResetController.ShouldStartReset(_started, isOwnerMode && _IsLocalOwner(), resetRequest, resetApplied, resetApplying))
+            {
+                return;
+            }
+
+            resetApplying = resetRequest;
+            resetStarts++;
+        }
+
+        /// <summary>初期化を終えたときに呼ぶ。始めた R を適用済みにして、HP・世代と同じ送信で送る。所有権を失っていたら書かない。</summary>
+        public void _CompleteReset()
+        {
+            if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
+            {
+                return;
+            }
+
+            resetApplied = resetApplying;
+            _RequestSend();
         }
 
         /// <summary>破壊されている（HP が 0 以下）。</summary>
@@ -397,6 +476,7 @@ namespace Yakimannzyuu.YakimaTank
             syncFormat = SyncFormat;
             syncHealth = health;
             syncRespawnGeneration = respawnGeneration;
+            syncResetApplied = resetApplied;
             if (syncHitPlayers == null || syncHitPlayers.Length != hitPlayers.Length)
             {
                 syncHitPlayers = new int[hitPlayers.Length];
@@ -410,12 +490,31 @@ namespace Yakimannzyuu.YakimaTank
             }
         }
 
+        /// <summary>
+        /// 送れなかった状態は、少し置いて送り直す（HP・世代と組の適用済みの番号を落とさないため）。そのときに要求も照合し直す。
+        /// 失敗が重なっても送り直しの予約は 1 つにまとめる。
+        /// </summary>
         public override void OnPostSerialization(SerializationResult result)
         {
-            if (result.success)
+            if (!result.success)
             {
-                lastSentBytes = result.byteCount;
+                if (!_retryScheduled)
+                {
+                    _retryScheduled = true;
+                    SendCustomEventDelayedSeconds(nameof(_RetrySend), RetryDelay);
+                }
+
+                return;
             }
+
+            lastSentBytes = result.byteCount;
+        }
+
+        public void _RetrySend()
+        {
+            _retryScheduled = false;
+            _RequestSend();
+            _CheckReset();
         }
 
         public override void OnDeserialization(DeserializationResult result)
@@ -438,7 +537,8 @@ namespace Yakimannzyuu.YakimaTank
             isOwnerMode = false;
             int players = syncHitPlayers == null ? -1 : syncHitPlayers.Length;
             int numbers = syncHitNumbers == null ? -1 : syncHitNumbers.Length;
-            if (!IsValidState(syncFormat, syncHealth, MaxHealthPoints(maxHealth), syncRespawnGeneration, players, numbers, _VehicleCount(), incomingSendTime, _lastUsedTime))
+            if (!IsValidState(syncFormat, syncHealth, MaxHealthPoints(maxHealth), syncRespawnGeneration, players, numbers, _VehicleCount(),
+                    syncResetApplied, resetApplied, incomingSendTime, _lastUsedTime))
             {
                 rejectedCount++;
                 return;
@@ -449,6 +549,8 @@ namespace Yakimannzyuu.YakimaTank
             bool respawned = syncRespawnGeneration != respawnGeneration;
             health = syncHealth;
             respawnGeneration = syncRespawnGeneration;
+            resetApplied = syncResetApplied;
+            resetApplying = resetApplied;
             hitPlayers = new int[players];
             hitNumbers = new int[numbers];
             for (int index = 0; index < players; index++)
@@ -531,13 +633,15 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// 受けた生存の状態を使うか。形式・HP の範囲（0〜最大）・世代が負でない・2 つの配列の長さがそろってシーンの車両の数と同じ・送った時刻が新しい。
+        /// 受けた生存の状態を使うか。形式・HP の範囲（0〜最大）・世代が負でない・2 つの配列の長さがそろってシーンの車両の数と同じ・
+        /// 適用済みの番号（形式と一組で見る。<see cref="YakimaTankResetController.IsAppliedValid"/>）・送った時刻が新しい。
         /// expectedLength が UnknownCount なら、シーンの車両の数とは比べない。長さが負は配列がない。
         /// </summary>
         public static bool IsValidState(byte format, int health, int maxHealth, int generation, int playersLength, int numbersLength, int expectedLength,
-            float sendTime, float lastUsedTime)
+            int resetApplied, int acceptedResetApplied, float sendTime, float lastUsedTime)
         {
             return format == SyncFormat
+                   && YakimaTankResetController.IsAppliedValid(resetApplied, acceptedResetApplied)
                    && health >= 0 && health <= maxHealth
                    && generation >= 0
                    && playersLength >= 0 && playersLength == numbersLength
