@@ -24,6 +24,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static readonly string[] EffectsFieldNames = YakimaTankRuntimeValues.EffectsNames.ToArray();
 
+        private const string PenginPrefabRoot = "Assets/PENGIN/PENGIN_ParticleFX/Prefabs";
+        private static readonly (string Field, string Label, string PrefabPath)[] CombatEffectFields =
+        {
+            (nameof(YakimaTankSetupSettings.muzzleFlashPrefab), "砲口の閃光", "OrdnanceVFX/FX_TankGunMuzzle.prefab"),
+            (nameof(YakimaTankSetupSettings.impactEffectPrefab), "着弾", "OrdnanceVFX/FX_TankShellImpact.prefab"),
+            (nameof(YakimaTankSetupSettings.destroyedEffectPrefab), "破壊されている間", "Fire/FX_SmolderingWreck.prefab"),
+            (nameof(YakimaTankSetupSettings.destroyedBurstPrefab), "破壊の瞬間", "Explosion/FX_GroundMedium.prefab")
+        };
+
         private static readonly string[] LifeFieldNames =
         {
             nameof(YakimaTankSetupSettings.maxHealth),
@@ -68,7 +77,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             scroll = EditorGUILayout.BeginScrollView(scroll);
-            EditorGUILayout.HelpBox("未実装：発射の閃光と音、破壊の見た目。いまできるのは、乗って走り、砲塔を回して撃ち、当たると相手の HP が減り、0 で破壊されて一定の時間の後に最初の位置で復活し、ほかの人の画面に同期し、車両同士がぶつかって止まることまで。", MessageType.Info);
             settings = (YakimaTankSetupSettings)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettings), false);
             if (settings == null)
             {
@@ -109,11 +117,42 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            settings = CreateInstance<YakimaTankSetupSettings>();
-            AssetDatabase.CreateAsset(settings, path);
+            settings = CreateSettingsAsset(path);
+        }
+
+        internal static YakimaTankSetupSettings CreateSettingsAsset(string path, string prefabRoot = PenginPrefabRoot)
+        {
+            var created = CreateInstance<YakimaTankSetupSettings>();
+            var serialized = new SerializedObject(created);
+            FillCombatEffectDefaults(serialized, prefabRoot);
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.CreateAsset(created, path);
 
             // SaveAssets は利用者のほかの未保存のアセットまで保存するので、作った設定だけを保存する。
-            AssetDatabase.SaveAssetIfDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(created);
+            return created;
+        }
+
+        internal static int FillCombatEffectDefaults(SerializedObject serialized, string prefabRoot = PenginPrefabRoot)
+        {
+            int filled = 0;
+            foreach (var field in CombatEffectFields)
+            {
+                SerializedProperty property = serialized.FindProperty(field.Field);
+                if (property.objectReferenceInstanceIDValue != 0)
+                {
+                    continue;
+                }
+
+                GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{prefabRoot}/{field.PrefabPath}");
+                if (prefab != null)
+                {
+                    property.objectReferenceValue = prefab;
+                    filled++;
+                }
+            }
+
+            return filled;
         }
 
         private void DrawSettings()
@@ -153,6 +192,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             serialized.Update();
             DrawRuntimeFields(serialized);
+            DrawCombatEffects(serialized);
 
             EditorGUILayout.LabelField("足回り（生成で反映）", EditorStyles.boldLabel);
             foreach (string name in SuspensionFieldNames)
@@ -168,6 +208,32 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Undo.RecordObject(settings, "YakimaTank の出力先");
                 settings.outputPrefabPath = $"Assets/YakimaTank Generated/{settings.modelPrefab.name}.prefab";
                 EditorUtility.SetDirty(settings);
+            }
+        }
+
+        private void DrawCombatEffects(SerializedObject serialized)
+        {
+            SerializedProperty fireClip = serialized.FindProperty(nameof(YakimaTankSetupSettings.fireClip));
+            EditorGUILayout.PropertyField(fireClip, new GUIContent("発射音", fireClip.tooltip));
+            foreach (var field in CombatEffectFields)
+            {
+                SerializedProperty property = serialized.FindProperty(field.Field);
+                EditorGUILayout.PropertyField(property, new GUIContent(field.Label, property.tooltip));
+            }
+
+            if (GUILayout.Button("PENGIN の既定エフェクトで空欄を埋める"))
+            {
+                int filled = FillCombatEffectDefaults(serialized);
+                if (filled > 0)
+                {
+                    serialized.ApplyModifiedProperties();
+                    AssetDatabase.SaveAssetIfDirty(settings);
+                }
+
+                _messages.Clear();
+                _messages.Add(filled > 0
+                    ? $"PENGIN の既定エフェクトを {filled} 件割り当てました。"
+                    : "PENGIN の既定エフェクトを割り当てられる空欄はありません。");
             }
         }
 
