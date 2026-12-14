@@ -93,6 +93,23 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 旧材質の地形を床と壁と坂で色分けし再更新で書き換えない()
+        {
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True);
+            foreach (var renderer in Field().GetComponentsInChildren<MeshRenderer>())
+                renderer.sharedMaterial = YakimaTankFieldPlacement.DefaultMaterial();
+            var result = YakimaTankFieldPlacement.Ensure(_scene);
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            Material Surface(string name) => Field().Find(name).GetComponent<MeshRenderer>().sharedMaterial;
+            Assert.That(Surface("TrialEast").color.grayscale, Is.LessThan(Surface("Hill_North").color.grayscale));
+            Assert.That(Surface("Hill_North").color.grayscale, Is.LessThan(Surface("TrialFloor").color.grayscale));
+            Assert.That(Surface("Berm_North"), Is.SameAs(Surface("Hill_North")));
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True);
+            Field().Find("TrialEast").GetComponent<MeshRenderer>().sharedMaterial = Surface("TrialFloor");
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.False);
+        }
+
+        [Test]
         public void 旧配置は試走先に障害物があれば保ち空けば東壁を開く()
         {
             var old = YakimaTankFieldPlacement.Ensure(_scene, YakimaTankFieldLayout.CreateLegacy());

@@ -63,6 +63,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
+            if (Surface(YakimaTankFieldPieceKind.Ramp) == null || Surface(YakimaTankFieldPieceKind.Wall) == null)
+            {
+                result.Error = "壁または坂のマテリアルが見つかりません。";
+                return result;
+            }
+
             List<string> problems = layout.Validate();
             if (problems.Count > 0)
             {
@@ -96,6 +102,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             Transform field = fields.FirstOrDefault();
             bool upgrade = false;
+            bool recolor = false;
             if (result.Conflicts.Count == 0)
             {
                 if (field != null)
@@ -103,7 +110,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     var differences = Compare(field, layout, result.Origin, result.Rotation);
                     upgrade = differences.Count > 0 && layout.Marks.Count > 0 &&
                               Compare(field, YakimaTankFieldLayout.CreateLegacy(), result.Origin, result.Rotation).Count == 0;
-                    if (!upgrade) result.Conflicts.AddRange(differences);
+                    recolor = differences.Count > 0 && layout.Marks.Count > 0 &&
+                              Compare(field, layout, result.Origin, result.Rotation, true).Count == 0;
+                    if (!upgrade && !recolor) result.Conflicts.AddRange(differences);
                 }
 
                 result.Conflicts.AddRange(FindOccupants(scene, managed, field, layout, result.Origin, result.Rotation));
@@ -123,6 +132,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     AddTrialArea(field, layout);
                     result.Changes.Add("東壁に出入口を設け、試走区画を追加した");
+                }
+                if (upgrade || recolor)
+                {
+                    foreach (var piece in layout.Pieces)
+                    {
+                        var renderer = field.Find(piece.Name).GetComponent<MeshRenderer>();
+                        Material expected = Surface(piece.Kind);
+                        if (renderer.sharedMaterial == expected) continue;
+                        Undo.RecordObject(renderer, UndoName);
+                        renderer.sharedMaterial = expected;
+                    }
+                    EditorSceneManager.MarkSceneDirty(scene);
+                    result.Changes.Add("壁と坂にグレーの材質を設定した");
                 }
                 else result.Changes.Add("変更なし（配置どおりのフィールドがある）");
                 result.Succeeded = true;
@@ -154,7 +176,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>今のフィールドと配置の違い。空なら配置どおり。</summary>
-        internal static List<string> Compare(Transform field, YakimaTankFieldLayout layout, Vector3 origin, Quaternion rotation)
+        internal static List<string> Compare(Transform field, YakimaTankFieldLayout layout, Vector3 origin, Quaternion rotation, bool plain = false)
         {
             var conflicts = new List<string>();
             if (Vector3.Distance(field.position, origin) > YakimaTankScenePlacement.PositionTolerance ||
@@ -193,7 +215,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
                 else
                 {
-                    ComparePiece(child, piece, conflicts);
+                    ComparePiece(child, piece, conflicts, plain || layout.Marks.Count == 0);
                 }
             }
 
@@ -201,7 +223,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return conflicts;
         }
 
-        private static void ComparePiece(Transform child, YakimaTankFieldPiece piece, List<string> conflicts)
+        private static void ComparePiece(Transform child, YakimaTankFieldPiece piece, List<string> conflicts, bool plain)
         {
             string name = child.name;
             if ((child.localPosition - piece.Center).sqrMagnitude > Square(YakimaTankScenePlacement.PositionTolerance) ||
@@ -230,7 +252,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 conflicts.Add($"{name} の形が Cube ではありません。");
             }
 
-            if (!renderer.enabled || renderer.sharedMaterials.Length != 1 || renderer.sharedMaterial != DefaultMaterial())
+            if (!renderer.enabled || renderer.sharedMaterials.Length != 1 || renderer.sharedMaterial != (plain ? DefaultMaterial() : Surface(piece.Kind)))
             {
                 conflicts.Add($"{name} の見た目（材質）が変わっています。");
             }
@@ -382,7 +404,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static void Populate(GameObject field, YakimaTankFieldLayout layout, Transform existing)
         {
             Mesh mesh = CubeMesh();
-            Material material = DefaultMaterial();
+            bool plain = layout.Marks.Count == 0;
             foreach (YakimaTankFieldPiece piece in layout.Pieces.Where(p => existing == null || existing.Find(p.Name) == null))
             {
                 var cube = new GameObject(piece.Name, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
@@ -391,7 +413,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 cube.transform.localRotation = piece.Rotation;
                 cube.transform.localScale = piece.Size;
                 cube.GetComponent<MeshFilter>().sharedMesh = mesh;
-                cube.GetComponent<MeshRenderer>().sharedMaterial = material;
+                cube.GetComponent<MeshRenderer>().sharedMaterial = plain ? DefaultMaterial() : Surface(piece.Kind);
                 var box = cube.GetComponent<BoxCollider>();
                 box.center = Vector3.zero;
                 box.size = Vector3.one;
@@ -418,6 +440,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
         internal static Mesh CubeMesh()
         {
             return Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+        }
+
+        private static Material Surface(YakimaTankFieldPieceKind kind)
+        {
+            if (kind == YakimaTankFieldPieceKind.Floor) return DefaultMaterial();
+            bool slope = kind == YakimaTankFieldPieceKind.Ramp || kind == YakimaTankFieldPieceKind.Plateau;
+            string folder = System.IO.Path.GetDirectoryName(YakimaTankDebugPanelPlacement.PrefabPath);
+            string file = slope ? "YakimaTankFieldSlope.mat" : "YakimaTankFieldWall.mat";
+            return AssetDatabase.LoadAssetAtPath<Material>($"{folder}/{file}");
         }
 
         internal static Material DefaultMaterial()
