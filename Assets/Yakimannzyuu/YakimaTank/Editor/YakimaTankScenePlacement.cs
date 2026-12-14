@@ -24,6 +24,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public Vector3 Position;
         public Vector3 Rotation;
         public GameObject Instance;
+
+        // シーンの検証・保存が失敗した場合に、設定だけが新しい位置になるのを防ぐ。
+        internal Action PendingFieldSettings;
+        public void CommitFieldSettings()
+        {
+            PendingFieldSettings?.Invoke();
+            PendingFieldSettings = null;
+        }
         public readonly List<string> Changes = new List<string>();
 
         /// <summary>手で変えた所など、自動で直さずに止めた理由。</summary>
@@ -42,8 +50,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>Spawn から車両の前端までの余白（m）。来た人の目の前で、重ならない距離。</summary>
         public const float SpawnMargin = 3f;
 
-        private const float PositionTolerance = 0.001f;
-        private const float AngleTolerance = 0.01f;
+        internal const float PositionTolerance = 0.001f;
+        internal const float AngleTolerance = 0.01f;
         private const float ScaleTolerance = 0.001f;
         private const int PlacementAttempts = 6;
 
@@ -111,7 +119,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (container != null)
             {
-                CheckExisting(container, prefab, settings, result.Conflicts);
+                CheckExisting(container, prefab, settings.hasPlacement, settings.placementPosition, settings.placementRotation, result.Conflicts);
             }
 
             if (result.Conflicts.Count > 0)
@@ -165,18 +173,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Changes.Add("管理用のルートを作った: " + RootName);
             }
 
-            GameObject holder = YakimaTankSetupService.CreateInScene(scene, ContainerName(settings.placementId));
-            Undo.RegisterCreatedObjectUndo(holder, "YakimaTank の配置");
-            holder.transform.SetParent(managed.transform, false);
-            holder.transform.SetPositionAndRotation(settings.placementPosition, Quaternion.Euler(settings.placementRotation));
-
-            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
-            Undo.RegisterCreatedObjectUndo(instance, "YakimaTank の配置");
-            instance.transform.SetParent(holder.transform, false);
-            instance.transform.localPosition = Vector3.zero;
-            instance.transform.localRotation = Quaternion.identity;
-            EditorSceneManager.MarkSceneDirty(scene);
-
+            var instance = InstantiateVehicle(scene, managed, prefab, settings.placementId, settings.placementPosition, Quaternion.Euler(settings.placementRotation));
+            Transform holder = instance.transform.parent;
             result.Changes.Add($"車両を置いた: {RootName}/{holder.name}/{instance.name}");
             result.Created = true;
             result.Instance = instance;
@@ -187,28 +185,183 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return result;
         }
 
-        /// <summary>配置のたびにシーンの車両の一覧を作り直し（同じなら書かない。手で置いた車両も入る）、型の古い車両の Network ID を外す。</summary>
+        /// <summary>
+        /// 配置のたびにシーンの車両の一覧を作り直し（同じなら書かない。手で置いた車両も入る）、各車両に開始姿勢を記録し、型の古い車両の Network ID を外す。
+        /// 前からある車両にも、置き直さずに開始姿勢が付く。
+        /// </summary>
         private static void RebuildRegistry(Scene scene, PlacementResult result)
         {
             result.Changes.AddRange(YakimaTankSceneRegistry.Update(scene));
         }
 
-        private static void CheckExisting(Transform container, GameObject prefab, YakimaTankSetupSettings settings, List<string> conflicts)
+        private static GameObject InstantiateVehicle(Scene scene, GameObject managed, GameObject prefab, string id,
+            Vector3 position, Quaternion rotation)
         {
-            if (!settings.hasPlacement)
+            GameObject holder = YakimaTankSetupService.CreateInScene(scene, ContainerName(id));
+            Undo.RegisterCreatedObjectUndo(holder, "YakimaTank の配置");
+            holder.transform.SetParent(managed.transform, false);
+            holder.transform.SetPositionAndRotation(position, rotation);
+
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
+            Undo.RegisterCreatedObjectUndo(instance, "YakimaTank の配置");
+            instance.transform.SetParent(holder.transform, false);
+            instance.transform.localPosition = Vector3.zero;
+            instance.transform.localRotation = Quaternion.identity;
+            EditorSceneManager.MarkSceneDirty(scene);
+
+            return instance;
+        }
+
+        private sealed class FieldVehicle
+        {
+            public YakimaTankSetupSettings Owner;
+            public GameObject Prefab;
+            public string Id;
+            public Transform Holder;
+            public Vector3 Position;
+            public Quaternion Rotation;
+        }
+
+        /// <summary>各チームの先頭車の配置 ID を維持して配置する。シーンの保存成功後に結果の CommitFieldSettings を呼ぶ。</summary>
+        public static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettings a, YakimaTankSetupSettings b, Scene scene)
+        {
+            var result = new PlacementResult();
+            var roots = scene.GetRootGameObjects().Where(g => g.name == RootName).ToArray();
+            Transform field = roots.Length == 1 ? roots[0].transform.Find(YakimaTankFieldPlacement.FieldName) : null;
+            if (field == null || a == null || b == null || a == b || YakimaTankDebugPanelPlacement.LoadPrefab() == null)
+            {
+                result.Error = "フィールド、異なる2つの設定、車両用パネルが必要です。";
+                return result;
+            }
+
+            var vehicles = new List<FieldVehicle>();
+            var owners = new HashSet<YakimaTankSetupSettings>();
+            var ids = new HashSet<string>();
+            var layout = YakimaTankFieldLayout.CreateDefault();
+            var bases = new Dictionary<YakimaTankSetupSettings, string>();
+            foreach (var slot in layout.Slots)
+            {
+                var source = slot.Team == YakimaTankFieldTeam.A ? a : b;
+                bool lead = owners.Add(source);
+                if (lead) bases[source] = string.IsNullOrEmpty(source.placementId) ? Guid.NewGuid().ToString("N") : source.placementId;
+                string id = lead ? bases[source] : bases[source] + "_" + slot.Name;
+                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(source.outputPrefabPath);
+                if (!ids.Add(id) || prefab == null || YakimaTankRuntimeValues.FindVehicle(prefab) == null ||
+                    prefab.GetComponentsInChildren<UdonBehaviour>(true).Count(u =>
+                        UdonSharpEditorUtility.GetUdonSharpBehaviourType(u) == typeof(YakimaTankVehicleSync)) != 1 ||
+                    !YakimaTankBounds.TryGetLocalBounds(prefab.transform, prefab.transform, out Bounds bounds))
+                {
+                    result.Error = slot.Name + " の配置 ID が重複しているか、生成 Prefab が不正です。";
+                    return result;
+                }
+
+                var pose = new FieldVehicle
+                {
+                    Owner = lead ? source : null,
+                    Prefab = prefab,
+                    Id = id,
+                    Position = field.TransformPoint(new Vector3(slot.Position.x, 0.05f - WheelBottom(prefab, bounds), slot.Position.y)),
+                    Rotation = field.rotation * Quaternion.Euler(0, slot.Yaw, 0)
+                };
+                var matches = field.parent.Cast<Transform>().Where(t => t.name == ContainerName(id)).ToArray();
+                if (matches.Length > 1) result.Conflicts.Add(slot.Name + " の配置が重複しています。");
+                pose.Holder = matches.FirstOrDefault();
+                if (pose.Holder != null)
+                {
+                    CheckExisting(pose.Holder, prefab, !lead || source.hasPlacement,
+                        lead ? source.placementPosition : pose.Position,
+                        lead ? source.placementRotation : pose.Rotation.eulerAngles, result.Conflicts);
+                }
+                vehicles.Add(pose);
+            }
+
+            foreach (Transform child in field.parent)
+                if (child.name.StartsWith(PlacementPrefix, StringComparison.Ordinal) && !vehicles.Any(v => v.Holder == child))
+                    result.Conflicts.Add("対応する開始枠がありません: " + child.name);
+            foreach (var sync in YakimaTankSceneRegistry.FindVehicles(scene))
+                if (!vehicles.Any(v => v.Holder != null && sync.transform.IsChildOf(v.Holder)))
+                    result.Conflicts.Add("管理外の車両があります: " + sync.name);
+            if (result.Conflicts.Count != 0)
+            {
+                result.Error = string.Join(" / ", result.Conflicts);
+                return result;
+            }
+
+            foreach (var pose in vehicles)
+            {
+                bool create = pose.Holder == null;
+                GameObject instance = create
+                    ? InstantiateVehicle(scene, roots[0], pose.Prefab, pose.Id, pose.Position, pose.Rotation)
+                    : FindVehicleInstance(pose.Holder, pose.Prefab);
+                Transform holder = instance.transform.parent;
+                if (!create && (Vector3.Distance(holder.position, pose.Position) > PositionTolerance ||
+                                Quaternion.Angle(holder.rotation, pose.Rotation) > AngleTolerance))
+                {
+                    Undo.RecordObject(holder, "YakimaTank の開始枠へ移動");
+                    holder.SetPositionAndRotation(pose.Position, pose.Rotation);
+                    EditorSceneManager.MarkSceneDirty(scene);
+                    result.Changes.Add("開始枠へ移動: " + holder.name);
+                }
+                if (create) result.Changes.Add("開始枠へ追加: " + holder.name);
+                var panel = YakimaTankDebugPanelPlacement.EnsurePanel(new PlacementResult { Succeeded = true, Instance = instance });
+                if (!panel.Succeeded)
+                {
+                    result.Error = panel.Error;
+                    return result;
+                }
+                if (pose.Owner == a)
+                {
+                    result.Instance = instance;
+                    result.PlacementId = pose.Id;
+                    result.Position = pose.Position;
+                    result.Rotation = pose.Rotation.eulerAngles;
+                    result.Created = create;
+                }
+            }
+            RebuildRegistry(scene, result);
+            if (YakimaTankSceneRegistry.FindVehicles(scene).Count != layout.Slots.Count)
+            {
+                result.Error = "登録台数が開始枠と一致しません。";
+                return result;
+            }
+            result.PendingFieldSettings = () => SaveFieldSettings(vehicles);
+            result.Succeeded = true;
+            return result;
+        }
+
+        private static void SaveFieldSettings(IEnumerable<FieldVehicle> vehicles)
+        {
+            foreach (var pose in vehicles.Where(v => v.Owner != null))
+            {
+                var owner = pose.Owner;
+                if (owner.hasPlacement && owner.placementId == pose.Id && owner.placementPosition == pose.Position &&
+                    Quaternion.Euler(owner.placementRotation) == pose.Rotation) continue;
+                Undo.RecordObject(owner, "YakimaTank の開始位置");
+                owner.hasPlacement = true;
+                owner.placementId = pose.Id;
+                owner.placementPosition = pose.Position;
+                owner.placementRotation = pose.Rotation.eulerAngles;
+                EditorUtility.SetDirty(owner);
+                AssetDatabase.SaveAssetIfDirty(owner);
+            }
+        }
+
+        private static void CheckExisting(Transform container, GameObject prefab, bool hasPlacement, Vector3 position, Vector3 rotation, List<string> conflicts)
+        {
+            if (!hasPlacement)
             {
                 conflicts.Add("シーンに車両があるのに、設定に配置の位置がありません。");
             }
             else
             {
-                if (Vector3.Distance(container.position, settings.placementPosition) > PositionTolerance)
+                if (Vector3.Distance(container.position, position) > PositionTolerance)
                 {
-                    conflicts.Add($"入れ物の位置 {container.position} が、設定の位置 {settings.placementPosition} と違います。");
+                    conflicts.Add($"入れ物の位置 {container.position} が、設定の位置 {position} と違います。");
                 }
 
-                if (Quaternion.Angle(container.rotation, Quaternion.Euler(settings.placementRotation)) > AngleTolerance)
+                if (Quaternion.Angle(container.rotation, Quaternion.Euler(rotation)) > AngleTolerance)
                 {
-                    conflicts.Add($"入れ物の向き {container.eulerAngles} が、設定の向き {settings.placementRotation} と違います。");
+                    conflicts.Add($"入れ物の向き {container.eulerAngles} が、設定の向き {rotation} と違います。");
                 }
             }
 
@@ -245,13 +398,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
                 else
                 {
-                    conflicts.Add($"{child.name} は、生成 Prefab（{settings.outputPrefabPath}）のインスタンスではありません（デバッグ UI でもありません）。");
+                    conflicts.Add($"{child.name} は、生成 Prefab（{AssetDatabase.GetAssetPath(prefab)}）のインスタンスではありません（デバッグ UI でもありません）。");
                 }
             }
 
             if (instance == null)
             {
-                conflicts.Add($"入れ物の中に、生成 Prefab（{settings.outputPrefabPath}）のインスタンスの車両がありません。");
+                conflicts.Add($"入れ物の中に、生成 Prefab（{AssetDatabase.GetAssetPath(prefab)}）のインスタンスの車両がありません。");
                 return;
             }
 
@@ -282,7 +435,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             PropertyModification[] modifications = PrefabUtility.GetPropertyModifications(instance) ?? new PropertyModification[0];
             foreach (var modification in PrefabUtility.GetObjectOverrides(instance, false))
             {
-                if (modification.instanceObject == instance.transform || IsUdonSharpOnly(modification.instanceObject, modifications))
+                if (modification.instanceObject == instance.transform || IsAutomaticOnly(modification.instanceObject, modifications))
                 {
                     continue;
                 }
@@ -336,19 +489,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// UdonSharp は、Prefab のインスタンスの U# の部品に、元の部品への参照（serializationData.Prefab）を自分で記録する。
-        /// 人の変更ではないので、それだけの差分は手の変更として数えない。ほかの差分が 1 つでもあれば数える。
-        /// </summary>
-        /// <summary>
-        /// UdonSharp が自分で書く上書きだけか。U# の Prefab の参照と、スクリプトの指定に合わせて直した同期方式は、手の変更ではない。
-        /// 版を上げてスクリプトの同期方式が変わると（0.3.0 で車両の Udon を Manual にした）、U# はコンパイルのときにシーンのインスタンスの側で直す。
+        /// 自動で書く上書きだけか。ほかの差分が 1 つでもあれば手の変更として数える。
+        /// U# は、Prefab のインスタンスの U# の部品に、元の部品への参照（serializationData.Prefab）を自分で記録する。
+        /// また、版を上げてスクリプトの同期方式が変わると（0.3.0 で車両の Udon を Manual にした）、U# はコンパイルのときにシーンのインスタンスの側で直す。
         /// これを手の変更とみなすと、利用者が版を上げた後の配置が止まる。
+        /// 車両の開始姿勢は、一覧の更新（<see cref="YakimaTankSceneRegistry.RecordSpawnPoses"/>）が車体の位置から記録する。
         /// </summary>
-        private static bool IsUdonSharpOnly(Object instanceObject, PropertyModification[] modifications)
+        private static bool IsAutomaticOnly(Object instanceObject, PropertyModification[] modifications)
         {
             Object source = PrefabUtility.GetCorrespondingObjectFromSource(instanceObject);
             List<PropertyModification> own = modifications.Where(m => m.target == source).ToList();
-            return own.Count > 0 && own.All(m => (m.propertyPath == UdonSharpPrefabLinkPath && m.objectReference == source) || IsScriptSyncMethod(instanceObject, m));
+            return own.Count > 0 && own.All(m => (m.propertyPath == UdonSharpPrefabLinkPath && m.objectReference == source)
+                                                 || IsScriptSyncMethod(instanceObject, m)
+                                                 || IsSpawnPose(instanceObject, m));
+        }
+
+        private static bool IsSpawnPose(Object instanceObject, PropertyModification modification)
+        {
+            string path = modification.propertyPath;
+            return instanceObject is YakimaTankVehicle
+                   && (path == nameof(YakimaTankVehicle.hasSpawnPose)
+                       || path.StartsWith(nameof(YakimaTankVehicle.spawnPosition) + ".", StringComparison.Ordinal)
+                       || path.StartsWith(nameof(YakimaTankVehicle.spawnRotation) + ".", StringComparison.Ordinal));
         }
 
         private static bool IsScriptSyncMethod(Object instanceObject, PropertyModification modification)
@@ -377,22 +539,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             position = Vector3.zero;
             rotation = Quaternion.identity;
-            error = null;
-
-            VRC_SceneDescriptor descriptor = scene.GetRootGameObjects()
-                .SelectMany(g => g.GetComponentsInChildren<VRC_SceneDescriptor>(true))
-                .FirstOrDefault();
-            if (descriptor == null)
+            if (!TryGetSpawn(scene, out Vector3 spawnPosition, out Vector3 forward, out error))
             {
-                error = "シーンに VRC_SceneDescriptor がないので、Spawn の位置が分かりません。";
                 return false;
             }
 
-            Transform spawn = descriptor.spawns != null && descriptor.spawns.Length > 0 && descriptor.spawns[0] != null
-                ? descriptor.spawns[0]
-                : descriptor.transform;
-            Vector3 forward = Vector3.ProjectOnPlane(spawn.forward, Vector3.up);
-            forward = forward.sqrMagnitude < 0.0001f ? Vector3.forward : forward.normalized;
             rotation = Quaternion.LookRotation(forward, Vector3.up);
 
             if (!YakimaTankBounds.TryGetLocalBounds(prefab.transform, prefab.transform, out Bounds bounds))
@@ -407,7 +558,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Physics.SyncTransforms();
             for (int attempt = 0; attempt < PlacementAttempts; attempt++)
             {
-                Vector3 candidate = spawn.position + forward * (length * 0.5f + SpawnMargin + attempt * length);
+                Vector3 candidate = spawnPosition + forward * (length * 0.5f + SpawnMargin + attempt * length);
                 if (!TryFindFloor(physics, candidate, out RaycastHit floor))
                 {
                     error = $"Spawn の前方（{candidate}）の下に床が見つかりません。";
@@ -427,6 +578,30 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             error = "Spawn の前方に、車両が重ならずに置ける場所が見つかりません。";
             return false;
+        }
+
+        /// <summary>最初の Spawn（なければ記述子）の位置と、水平にした前方。</summary>
+        internal static bool TryGetSpawn(Scene scene, out Vector3 position, out Vector3 forward, out string error)
+        {
+            position = Vector3.zero;
+            forward = Vector3.forward;
+            error = null;
+            VRC_SceneDescriptor descriptor = scene.GetRootGameObjects()
+                .SelectMany(g => g.GetComponentsInChildren<VRC_SceneDescriptor>(true))
+                .FirstOrDefault();
+            if (descriptor == null)
+            {
+                error = "シーンに VRC_SceneDescriptor がないので、Spawn の位置が分かりません。";
+                return false;
+            }
+
+            Transform spawn = descriptor.spawns != null && descriptor.spawns.Length > 0 && descriptor.spawns[0] != null
+                ? descriptor.spawns[0]
+                : descriptor.transform;
+            position = spawn.position;
+            Vector3 flat = Vector3.ProjectOnPlane(spawn.forward, Vector3.up);
+            forward = flat.sqrMagnitude < 0.0001f ? Vector3.forward : flat.normalized;
+            return true;
         }
 
         /// <summary>

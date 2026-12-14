@@ -25,9 +25,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             WriteAll(values, vehicle.gameObject);
             vehicle.SendCustomEvent(nameof(YakimaTankVehicle._ApplySettingsAndReset));
+
+            // 走行の演出は、新しい値を初期の向き・位相 0 から効かせる（基本演出 SPEC の FX-TUN-01）。
+            // 出し直し（Respawn）では送らない。新しい複製の演出の Udon は、Start で同じ初期化をする。
+            UdonBehaviour effects = YakimaTankRuntimeValues.FindBehaviour(vehicle.gameObject, typeof(YakimaTankVehicleEffects));
+            if (effects != null)
+            {
+                effects.SendCustomEvent(nameof(YakimaTankVehicleEffects._ResetDriveDisplay));
+            }
         }
 
-        /// <summary>車両と、その座席・VR の入力に値を書き、座席のずらしを入れ直す。</summary>
+        /// <summary>車両と、その座席・VR の入力・同期・武器・生存の状態・走行の演出に値を書き、座席のずらしを入れ直す。</summary>
         private static void WriteAll(YakimaTankSetupSettings values, GameObject root)
         {
             foreach (Type receiver in YakimaTankRuntimeValues.Receivers)

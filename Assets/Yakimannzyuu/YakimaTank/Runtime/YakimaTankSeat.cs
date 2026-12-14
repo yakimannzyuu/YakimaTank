@@ -12,6 +12,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 砲塔の子にしない。砲塔と一緒に回ると、車体から見た頭と手の入力に回転が返り、回り続けるため。
     /// 同期変数は持たない。NoVariableSync にするのは、座席の出入りを VRChat がほかの人へ伝えるために、
     /// VRCStation のある GameObject をネットワークの対象にしておくため。
+    /// 全体リセット（#7 D3-A）では、座っている人は座ったまま、全車の適用を見届けるまで入力を止める。所有権を待つ乗車は取り消す。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.NoVariableSync)]
     public class YakimaTankSeat : UdonSharpBehaviour
@@ -54,6 +55,16 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         public int ownershipWaits;
         public int ownershipChecks;
+
+        /// <summary>受付から知らされた最新の R（#7）。同期しない。</summary>
+        [Header("全体リセット（#7。実行中に変わる）")]
+        public int resetRequest;
+
+        /// <summary>受付が、この端末で全車の適用を見届けたと知らせた R。resetRequest より小さい間は、座った人の入力を止めておく。</summary>
+        public int resetSettled;
+
+        /// <summary>座っている自分の入力を、全体リセットのために止めている。</summary>
+        public bool inputHeld;
 
         private void Start()
         {
@@ -140,12 +151,24 @@ namespace Yakimannzyuu.YakimaTank
             SendCustomEventDelayedSeconds(nameof(_CheckOwnershipTimeout), OwnershipTimeout);
         }
 
+        /// <summary>
+        /// 所有権がそろったら運転手になる。全体リセットの適用を見届ける前なら、入力だけは止めたままにし、見届けたときに戻す
+        /// （遅れて届いた所有権の通知だけで入力を戻さない。SPEC §5）。
+        /// </summary>
         private void _ActivateDriver()
         {
             waitingOwnership = false;
             bool vr = Networking.LocalPlayer.IsUserInVR();
-            desktopInput._SetActive(!vr);
-            vrInput._SetActive(vr);
+            if (_IsResetPending())
+            {
+                _HoldInputs();
+            }
+            else
+            {
+                desktopInput._SetActive(!vr);
+                vrInput._SetActive(vr);
+            }
+
             if (Utilities.IsValid(weapon))
             {
                 weapon._SetAimByRate(vr);
@@ -192,6 +215,77 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             _UpdateBoarding();
+        }
+
+        /// <summary>
+        /// 受付が、この端末が知った R を知らせる（#7 D3-A）。新しい R なら、座っている自分は座ったまま（運転手と所有権も保つ）、
+        /// 共通操作値と入力元の押下を捨てて入力を止める（走行・旋回は中立、射撃なし）。全車の適用を見届けたら <see cref="_OnResetSettled"/> で戻す。
+        /// 所有権を待っている（乗車が成り立つ前の）自分は、その乗車を既存の降り方で取り消す。リセットで所有権は動かさない。
+        /// 破壊で降ろされた人は、座っていないので何もしない（座らせ直さない）。
+        /// </summary>
+        public void _OnResetRequested(int requestValue)
+        {
+            if (requestValue <= resetRequest)
+            {
+                return;
+            }
+
+            resetRequest = requestValue;
+            if (!localSeated)
+            {
+                return;
+            }
+
+            if (waitingOwnership)
+            {
+                _ForceExit();
+                return;
+            }
+
+            _HoldInputs();
+        }
+
+        /// <summary>
+        /// 受付が、この端末で全車の 3 領域が R を適用済みになったのを見届けたと知らせる。止めていた入力を戻す。
+        /// 押したままの射撃は離すまで撃たず（入力元が有効にしたときの決まり）、VR のグリップは離して握り直したときを新しい基準にする。
+        /// Desktop の照準は、戻した後の視線から決まる（止めている間は共通操作値が中立なので、前の目標へ向かない）。
+        /// </summary>
+        public void _OnResetSettled(int requestValue)
+        {
+            if (requestValue <= resetSettled)
+            {
+                return;
+            }
+
+            resetSettled = requestValue;
+            if (!inputHeld || _IsResetPending() || !localSeated || waitingOwnership)
+            {
+                return;
+            }
+
+            inputHeld = false;
+            bool vr = Networking.LocalPlayer.IsUserInVR();
+            desktopInput._SetActive(!vr);
+            vrInput._SetActive(vr);
+            if (vr)
+            {
+                vrInput._WaitGripRelease();
+            }
+        }
+
+        /// <summary>知っている R の適用を、この端末でまだ見届けていない。</summary>
+        private bool _IsResetPending()
+        {
+            return resetRequest > resetSettled;
+        }
+
+        /// <summary>入力元を止め、共通操作値を初期値に戻す。座ったまま、運転手と所有権は変えない。</summary>
+        private void _HoldInputs()
+        {
+            inputHeld = true;
+            desktopInput._SetActive(false);
+            vrInput._SetActive(false);
+            control._ResetToDefaults();
         }
 
         public void _CheckOwnershipTimeout()
@@ -271,6 +365,7 @@ namespace Yakimannzyuu.YakimaTank
             bool wasDriving = localSeated && !waitingOwnership;
             localSeated = false;
             waitingOwnership = false;
+            inputHeld = false;
             desktopInput._SetActive(false);
             vrInput._SetActive(false);
             control._ResetToDefaults();

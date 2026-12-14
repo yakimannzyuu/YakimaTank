@@ -68,6 +68,10 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>車体に与えている旋回の速さ（度/秒、右が正）。旋回の加速度で入力の目標へ近づける。</summary>
         public float turnRate;
 
+        /// <summary>
+        /// 開始姿勢（ワールドの開始の位置と向き）。シーンに置いた車両には、Editor の一覧の更新が記録する。
+        /// 記録がないとき（Play 中に複製した車両）だけ、最初の初期化でその場を記録する。記録があれば、走った後の初期化でも記録し直さない。
+        /// </summary>
         public bool hasSpawnPose;
         public Vector3 spawnPosition;
         public Quaternion spawnRotation;
@@ -134,15 +138,16 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// ゲームの中の復活（仕様書 0.6.0 の 1.3）。生存の状態のオーナー（車体のオーナー）が呼ぶ。
+        /// ゲームの中の復活（仕様書 0.6.0 の 1.3）と全車両リセット（#7）の車体の初期化。生存の状態のオーナーと、車体の同期のオーナーが呼ぶ。
         /// Editor の「最初の位置に戻す」と入口を分け、中の初期化だけを共用する（車体の世代が進み、ほかの人の画面で補間せずに置かれる）。
+        /// 開始姿勢に置けたら true。設定が不正なときと、物理を計算しない（オーナーでない）ときは false。
         /// </summary>
-        public void _Respawn()
+        public bool _Respawn()
         {
-            _Initialize();
+            return _Initialize();
         }
 
-        private void _Initialize()
+        private bool _Initialize()
         {
             isReady = false;
             generation++;
@@ -156,7 +161,7 @@ namespace Yakimannzyuu.YakimaTank
                 _StopBody();
                 _ReleaseWheels(leftWheels);
                 _ReleaseWheels(rightWheels);
-                return;
+                return false;
             }
 
             if (!hasSpawnPose)
@@ -174,7 +179,7 @@ namespace Yakimannzyuu.YakimaTank
             isReady = true;
             if (!hasAuthority)
             {
-                return;
+                return false;
             }
 
             _StopBody();
@@ -185,6 +190,8 @@ namespace Yakimannzyuu.YakimaTank
             {
                 sync._OnVehicleReset();
             }
+
+            return true;
         }
 
         private void FixedUpdate()

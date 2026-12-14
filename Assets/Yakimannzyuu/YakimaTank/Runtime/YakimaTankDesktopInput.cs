@@ -26,9 +26,16 @@ namespace Yakimannzyuu.YakimaTank
         [Header("状態（実行中に変わる）")]
         public bool isActive;
 
+        /// <summary>
+        /// 有効にしたときに押していた射撃のボタンを、離すまで射撃にしない。乗る操作（Interact）も左クリックなので、乗った後も押したままだと 1 発撃つため。
+        /// 押し始めだけを射撃にする形にはしない。押し続けると装填ごとに撃つ決まりが変わるため。
+        /// </summary>
+        private bool _waitFireRelease;
+
         public void _SetActive(bool active)
         {
             isActive = active;
+            _waitFireRelease = true;
         }
 
         private void Update()
@@ -64,7 +71,12 @@ namespace Yakimannzyuu.YakimaTank
             control.steering = Steering(left, right);
             control.turretYawInput = ViewYawInput(viewForward);
             control.gunPitchInput = ViewPitchInput(viewForward);
-            control.fire = fire;
+            if (!fire)
+            {
+                _waitFireRelease = false;
+            }
+
+            control.fire = fire && !_waitFireRelease;
         }
 
         /// <summary>W で 1、S で -1。両方・どちらもなしは 0。</summary>

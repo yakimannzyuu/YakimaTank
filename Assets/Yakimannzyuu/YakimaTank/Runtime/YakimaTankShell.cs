@@ -7,6 +7,7 @@ namespace Yakimannzyuu.YakimaTank
     /// <summary>
     /// 砲弾 1 つ（仕様書 0.5.0 の 1.6）。同期しない。武器の下にあらかじめ作り、使い回す。
     /// 前の位置から次の位置へ光線で当たりを見る。命中を数えるのは、撃った人のクライアントの砲弾（counting）だけ。
+    /// 当たりで止まったら、数えるかによらず、撃った車両の演出の Udon へ着弾の点と法線を渡す（#15）。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
     public class YakimaTankShell : UdonSharpBehaviour
@@ -26,6 +27,12 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>撃ったときの発射の番号。命中の申告に付ける。</summary>
         public int fireNumber;
 
+        /// <summary>
+        /// 撃ったときの、発射元の武器の適用済みの R（#7。自分の発射は武器の番号、ほかの人の発射は受けた状態の番号）。
+        /// 手動リセットの境界でこれより新しい R を知ったら止め、命中の申告の前にも比べる（SPEC §6）。同期しない。
+        /// </summary>
+        public int resetNumber;
+
         private Vector3 _position;
         private Vector3 _velocity;
         private float[] _distances = new float[MaxHits];
@@ -38,12 +45,13 @@ namespace Yakimannzyuu.YakimaTank
             _SetVisible(active);
         }
 
-        /// <summary>撃つ。counting は、撃った人のクライアントの砲弾か（命中を数える）。number は発射の番号。</summary>
-        public void _Launch(Vector3 position, Vector3 velocity, bool count, int number)
+        /// <summary>撃つ。counting は、撃った人のクライアントの砲弾か（命中を数える）。number は発射の番号、reset は発射元の適用済みの R。</summary>
+        public void _Launch(Vector3 position, Vector3 velocity, bool count, int number, int reset)
         {
             active = true;
             counting = count;
             fireNumber = number;
+            resetNumber = reset;
             age = 0f;
             _position = position;
             _velocity = velocity;
@@ -97,11 +105,22 @@ namespace Yakimannzyuu.YakimaTank
                 {
                     if (counting && _targets[chosen])
                     {
-                        weapon._OnShellHit(_hitboxes[chosen], fireNumber);
+                        weapon._OnShellHit(_hitboxes[chosen], fireNumber, resetNumber);
                     }
 
-                    transform.position = hits[chosen].point;
+                    Vector3 point = hits[chosen].point;
+                    Vector3 normal = hits[chosen].normal;
+                    transform.position = point;
                     _Stop();
+
+                    // 着弾の表示は、申告と停止の後に、採った当たりの点と法線で 1 回だけ出す（#15 SPEC 1.3）。表示が失敗しても、弾は飛び続けない。
+                    // 数えない弾（ほかの人の発射）でも出す。寿命切れ・所有権を失った停止（_Stop だけ）からは出さない。
+                    YakimaTankVehicleEffects effects = weapon.effects;
+                    if (Utilities.IsValid(effects))
+                    {
+                        effects._PlayImpact(point, normal);
+                    }
+
                     return;
                 }
             }

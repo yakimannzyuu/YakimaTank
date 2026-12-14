@@ -5,6 +5,7 @@
         "Yakimannzyuu.YakimaTank",
         "Yakimannzyuu.YakimaTank.Editor",
         "Yakimannzyuu.YakimaTank.Editor.Tests",
+        "Yakimannzyuu.YakimaTank.Tests.Udon",
         "UdonSharp.Editor",
         "UdonSharp.Runtime",
         "VRC.Udon",

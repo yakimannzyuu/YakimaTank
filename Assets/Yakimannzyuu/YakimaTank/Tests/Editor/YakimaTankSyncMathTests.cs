@@ -12,10 +12,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private const float Interval = 0.1f;
 
         private static int Classify(float sendTime = 10f, float lastUsed = 9f, int sender = Owner, byte format = Sync.SyncFormat,
-            Vector3? position = null, Quaternion? rotation = null, Vector3? velocity = null, Vector3? angular = null)
+            Vector3? position = null, Quaternion? rotation = null, Vector3? velocity = null, Vector3? angular = null, int applied = 0, int accepted = 0)
         {
             return Sync.ClassifyState(format, position ?? new Vector3(1f, 2f, 3f), rotation ?? Quaternion.Euler(0f, 30f, 0f),
-                velocity ?? new Vector3(0f, 0f, 2f), angular ?? new Vector3(0f, 0.5f, 0f), sendTime, lastUsed, sender, Owner);
+                velocity ?? new Vector3(0f, 0f, 2f), angular ?? new Vector3(0f, 0.5f, 0f), sendTime, lastUsed, sender, Owner, applied, accepted);
         }
 
         [Test]
@@ -34,14 +34,26 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 送った人がいない状態はオーナーが分からなくても使わない()
         {
             int kind = Sync.ClassifyState(Sync.SyncFormat, new Vector3(1f, 2f, 3f), Quaternion.identity, Vector3.zero, Vector3.zero,
-                10f, 9f, Sync.NoPlayer, Sync.NoPlayer);
+                10f, 9f, Sync.NoPlayer, Sync.NoPlayer, 0, 0);
             Assert.That(kind, Is.EqualTo(Sync.StateReject));
         }
 
         [Test]
         public void 形式が違う状態は使わない()
         {
-            Assert.That(Classify(format: 2), Is.EqualTo(Sync.StateReject));
+            Assert.That(Classify(format: 1), Is.EqualTo(Sync.StateReject), "適用済みの番号のない前の形式");
+            Assert.That(Classify(format: 3), Is.EqualTo(Sync.StateReject), "知らない形式");
+        }
+
+        [Test]
+        public void 適用済みの番号は形式と一組で見て未送信の既定値と受理済みより古い番号を使わず保留にもしない()
+        {
+            const int unknown = YakimaTankResetController.Unknown;
+            Assert.That(Classify(applied: unknown, accepted: unknown), Is.EqualTo(Sync.StateReject), "オーナーが一度も送っていない既定値");
+            Assert.That(Classify(applied: 0, accepted: unknown), Is.EqualTo(Sync.StateUse), "初めて受ける初期基準");
+            Assert.That(Classify(applied: 4, accepted: 3), Is.EqualTo(Sync.StateUse), "R が届く前に届いた新しい番号");
+            Assert.That(Classify(applied: 2, accepted: 3, sendTime: 100f), Is.EqualTo(Sync.StateReject), "送った時刻が新しくても受理済みより古い番号");
+            Assert.That(Classify(applied: 2, accepted: 3, sender: Other), Is.EqualTo(Sync.StateReject), "ほかの人が送った古い番号は保留にもしない");
         }
 
         [Test]
@@ -258,16 +270,23 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Sync.FindHold(senders, 1, b), Is.EqualTo(-1), "B への通知では C の状態を使わない");
             int index = Sync.FindHold(senders, 1, c);
             Assert.That(index, Is.EqualTo(0), "C の保留は残っている");
-            Assert.That(Sync.HoldUsable(times[index], received[index], 100.5f, 40f), Is.True, "C への通知で使う");
+            Assert.That(Sync.HoldUsable(times[index], received[index], 100.5f, 40f, 0, 0), Is.True, "C への通知で使う");
         }
 
         [Test]
         public void 使った最新の状態より新しくない保留と期限を過ぎた保留は使わない()
         {
-            Assert.That(Sync.HoldUsable(50f, 100f, 100.5f, 50f), Is.False, "使った状態と同じ時刻");
-            Assert.That(Sync.HoldUsable(49f, 100f, 100.5f, 50f), Is.False, "使った状態より古い");
-            Assert.That(Sync.HoldUsable(51f, 100f, 100f + Sync.HoldLifetime + 0.01f, 50f), Is.False, "受けてから期限を過ぎた");
-            Assert.That(Sync.HoldUsable(51f, 100f, 100f + Sync.HoldLifetime, 50f), Is.True, "期限ちょうど");
+            Assert.That(Sync.HoldUsable(50f, 100f, 100.5f, 50f, 0, 0), Is.False, "使った状態と同じ時刻");
+            Assert.That(Sync.HoldUsable(49f, 100f, 100.5f, 50f, 0, 0), Is.False, "使った状態より古い");
+            Assert.That(Sync.HoldUsable(51f, 100f, 100f + Sync.HoldLifetime + 0.01f, 50f, 0, 0), Is.False, "受けてから期限を過ぎた");
+            Assert.That(Sync.HoldUsable(51f, 100f, 100f + Sync.HoldLifetime, 50f, 0, 0), Is.True, "期限ちょうど");
+        }
+
+        [Test]
+        public void 保留した後により新しい適用済みの番号を受けていれば所有権が移ってもその保留を使わない()
+        {
+            Assert.That(Sync.HoldUsable(51f, 100f, 100.5f, 50f, 2, 3), Is.False, "保留した番号が受理済みより古い");
+            Assert.That(Sync.HoldUsable(51f, 100f, 100.5f, 50f, 3, 3), Is.True, "受理済みと同じ番号");
         }
 
         [Test]

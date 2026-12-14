@@ -3,6 +3,8 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
+using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -47,11 +49,20 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         public string OutputPath => Folder + "/Generated/Vehicle.prefab";
 
+        /// <summary>演出の部位のあるモデル（<see cref="CreateModel"/> の withEffectParts）の、左右の履帯の SkinnedMeshRenderer。</summary>
+        public const string LeftTrackPath = "LeftTrack";
+        public const string RightTrackPath = "RightTrack";
+
+        /// <summary>生成車両のルートから見た、左右の履帯の SkinnedMeshRenderer のパス（クリップのバインドのパス）。</summary>
+        public const string GeneratedLeftTrackPath = "Model/" + LeftTrackPath;
+        public const string GeneratedRightTrackPath = "Model/" + RightTrackPath;
+
         /// <summary>
         /// rootRotation は、FBX の軸の変換のようにモデルのルート自身が持つ回転。
         /// withColliders なら、車体にトリガーでない BoxCollider、砲塔にトリガーの SphereCollider を残す（コライダー付きのモデル）。
+        /// withEffectParts なら、左右の履帯（メッシュのない SkinnedMeshRenderer）と、回すだけの輪（LeftExtra に 2 つ・RightExtra に 1 つ）を足す。
         /// </summary>
-        public GameObject CreateModel(string name = "TestTank", Quaternion? rootRotation = null, bool withColliders = false)
+        public GameObject CreateModel(string name = "TestTank", Quaternion? rootRotation = null, bool withColliders = false, bool withEffectParts = false)
         {
             Scene preview = EditorSceneManager.NewPreviewScene();
             try
@@ -69,6 +80,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                     turret.AddComponent<SphereCollider>().isTrigger = true;
                 }
                 AddWheels(preview, root.transform);
+                if (withEffectParts)
+                {
+                    AddEffectParts(preview, root.transform);
+                }
 
                 string path = Folder + "/" + name + ".prefab";
                 GameObject prefab = PrefabUtility.SaveAsPrefabAsset(root, path);
@@ -153,8 +168,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public YakimaTankSetupSettings CreateRiggedSettings(GameObject model, string name = "RiggedSettings")
         {
             YakimaTankSetupSettings settings = CreateSettings(model, name);
-            settings.turret = model.transform.Find("Armature/TurretPivot");
-            settings.barrel = model.transform.Find("Armature/TurretPivot/GunPivot");
+            settings.turrets = Turret(model.transform.Find("Armature/TurretPivot"), model.transform.Find("Armature/TurretPivot/GunPivot"));
             EditorUtility.SetDirty(settings);
             return settings;
         }
@@ -164,8 +178,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             YakimaTankSetupSettings settings = CreateSettings(model, name);
             settings.body = model.transform.Find("Body");
-            settings.turret = model.transform.Find("Body/Turret");
-            settings.barrel = model.transform.Find("Body/Turret/Barrel");
+            settings.turrets = Turret(model.transform.Find("Body/Turret"), model.transform.Find("Body/Turret/Barrel"));
             EditorUtility.SetDirty(settings);
             return settings;
         }
@@ -178,6 +191,159 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 Wheel(scene, left.transform, new Vector3(-1.15f, WheelRadius, z));
                 Wheel(scene, right.transform, new Vector3(1.15f, WheelRadius, z));
+            }
+        }
+
+        private static void AddEffectParts(Scene scene, Transform root)
+        {
+            Node(scene, LeftTrackPath, root, new Vector3(-1.15f, WheelRadius, 0f)).AddComponent<SkinnedMeshRenderer>();
+            Node(scene, RightTrackPath, root, new Vector3(1.15f, WheelRadius, 0f)).AddComponent<SkinnedMeshRenderer>();
+            GameObject leftExtra = Node(scene, "LeftExtra", root, Vector3.zero);
+            GameObject rightExtra = Node(scene, "RightExtra", root, Vector3.zero);
+            Wheel(scene, leftExtra.transform, new Vector3(-1.15f, 0.6f, -2f));
+            Wheel(scene, leftExtra.transform, new Vector3(-1.15f, 0.6f, 2f));
+            Wheel(scene, rightExtra.transform, new Vector3(1.15f, 0.6f, 2f));
+        }
+
+        /// <summary>無音の WAV（既定は 0.1 秒）を置き、AudioClip として読み込む。</summary>
+        public AudioClip CreateAudioClip(string name, float seconds = 0.1f)
+        {
+            const int sampleRate = 8000;
+            int samples = Mathf.RoundToInt(sampleRate * seconds);
+            string path = Folder + "/" + name + ".wav";
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+                writer.Write(36 + samples * 2);
+                writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+                writer.Write(Encoding.ASCII.GetBytes("fmt "));
+                writer.Write(16);
+                writer.Write((short)1);
+                writer.Write((short)1);
+                writer.Write(sampleRate);
+                writer.Write(sampleRate * 2);
+                writer.Write((short)2);
+                writer.Write((short)16);
+                writer.Write(Encoding.ASCII.GetBytes("data"));
+                writer.Write(samples * 2);
+                writer.Write(new byte[samples * 2]);
+                writer.Flush();
+                File.WriteAllBytes(path, stream.ToArray());
+            }
+
+            AssetDatabase.ImportAsset(path);
+            return AssetDatabase.LoadAssetAtPath<AudioClip>(path);
+        }
+
+        /// <summary>
+        /// 1 つのファイルに AnimationClip を並べる（FBX の中の複数のクリップの代わり）。主のアセットはファイル名のクリップで、
+        /// names のクリップはその下のサブアセット。返すのは names のクリップ（同じ順）。
+        /// </summary>
+        public AnimationClip[] CreateClips(string fileName, params string[] names)
+        {
+            var main = new AnimationClip { name = fileName };
+            AssetDatabase.CreateAsset(main, Folder + "/" + fileName + ".anim");
+            AnimationClip[] clips = names.Select(clipName => new AnimationClip { name = clipName }).ToArray();
+            foreach (AnimationClip clip in clips)
+            {
+                AssetDatabase.AddObjectToAsset(clip, main);
+            }
+
+            AssetDatabase.SaveAssetIfDirty(main);
+            return clips;
+        }
+
+        /// <summary>履帯のクリップ（<see cref="CreateTrackClip"/>）が位相 0 と 1 で入れる重み。位相 0 でも 0 にしないのは、既定の状態が評価されたことも重みで分かるようにするため（T1 と同じ）。</summary>
+        public const float TrackBaseWeight = 10f;
+        public const float TrackSpanWeight = 80f;
+
+        /// <summary><see cref="CreateTrackModel"/> の左右の履帯のメッシュのシェイプキー。</summary>
+        public const string LeftTrackShape = "LeftTrack";
+        public const string RightTrackShape = "RightTrack";
+
+        /// <summary>
+        /// 演出の部位のあるモデル（<see cref="CreateModel"/> の withEffectParts）の左右の履帯に、シェイプキーを持つメッシュを入れたモデル。
+        /// 左の履帯は <see cref="LeftTrackShape"/>、右の履帯は <see cref="RightTrackShape"/> を持つ。sharedTrack なら、左の履帯の Renderer だけで両方のシェイプキーを持つ。
+        /// </summary>
+        public GameObject CreateTrackModel(string name = "TrackTank", bool sharedTrack = false)
+        {
+            Mesh left = sharedTrack ? CreateShapeMesh(name + "Shared", LeftTrackShape, RightTrackShape) : CreateShapeMesh(name + "Left", LeftTrackShape);
+            Mesh right = CreateShapeMesh(name + "Right", RightTrackShape);
+            return EditModel(CreateModel(name, withEffectParts: true), root =>
+            {
+                root.Find(LeftTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = left;
+                root.Find(RightTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = right;
+            });
+        }
+
+        /// <summary>三角形 1 枚に、名前の違うシェイプキーを並べたメッシュ。どのシェイプキーも重み 100 で同じ形にずらす。</summary>
+        public Mesh CreateShapeMesh(string name, params string[] shapes)
+        {
+            var mesh = new Mesh { name = name };
+            mesh.vertices = new[] { Vector3.zero, Vector3.right * 0.1f, Vector3.up * 0.1f };
+            mesh.triangles = new[] { 0, 1, 2 };
+            Vector3[] delta = { Vector3.forward * 0.01f, Vector3.forward * 0.01f, Vector3.forward * 0.01f };
+            foreach (string shape in shapes)
+            {
+                mesh.AddBlendShapeFrame(shape, 100f, delta, null, null);
+            }
+
+            mesh.RecalculateBounds();
+            AssetDatabase.CreateAsset(mesh, Folder + "/" + name + ".asset");
+            return mesh;
+        }
+
+        /// <summary>生成車両のルートから rendererPath にある SkinnedMeshRenderer の、シェイプキー shape のバインド。</summary>
+        public static EditorCurveBinding TrackShape(string rendererPath, string shape)
+        {
+            return EditorCurveBinding.FloatCurve(rendererPath, typeof(SkinnedMeshRenderer), "blendShape." + shape);
+        }
+
+        /// <summary>
+        /// 履帯のクリップの代わり（手で作ったクリップ）。各バインドを、0 秒から length 秒（位相 0 から 1）で <see cref="TrackBaseWeight"/> から
+        /// <see cref="TrackBaseWeight"/> + <see cref="TrackSpanWeight"/> へ直線で動かす、ループのクリップ。
+        /// </summary>
+        public AnimationClip CreateTrackClip(string name, float length, params EditorCurveBinding[] bindings)
+        {
+            var clip = new AnimationClip { name = name };
+            foreach (EditorCurveBinding binding in bindings)
+            {
+                AnimationUtility.SetEditorCurve(clip, binding, AnimationCurve.Linear(0f, TrackBaseWeight, length, TrackBaseWeight + TrackSpanWeight));
+            }
+
+            AnimationClipSettings clipSettings = AnimationUtility.GetAnimationClipSettings(clip);
+            clipSettings.loopTime = true;
+            AnimationUtility.SetAnimationClipSettings(clip, clipSettings);
+            AssetDatabase.CreateAsset(clip, Folder + "/" + name + ".anim");
+            return clip;
+        }
+
+        /// <summary>
+        /// 空の GameObject 1 つの Prefab（演出の Prefab の代わり）。withSound なら、子の Sound に Play On Awake の 3D の AudioSource を置く（着弾音などの代わり）。
+        /// edit で、保存の前にルートを変えられる。
+        /// </summary>
+        public GameObject CreateEffectPrefab(string name, bool withSound = false, Action<Transform> edit = null)
+        {
+            Scene preview = EditorSceneManager.NewPreviewScene();
+            try
+            {
+                GameObject root = Node(preview, name, null, Vector3.zero);
+                if (withSound)
+                {
+                    AudioSource sound = Node(preview, "Sound", root.transform, Vector3.zero).AddComponent<AudioSource>();
+                    sound.playOnAwake = true;
+                    sound.spatialBlend = 1f;
+                }
+
+                edit?.Invoke(root.transform);
+                GameObject prefab = PrefabUtility.SaveAsPrefabAsset(root, Folder + "/" + name + ".prefab");
+                Object.DestroyImmediate(root);
+                return prefab;
+            }
+            finally
+            {
+                EditorSceneManager.ClosePreviewScene(preview);
             }
         }
 
@@ -215,16 +381,134 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             settings.body = model.transform.Find("Hull");
             settings.leftWheels = Children(model.transform.Find("Left"));
             settings.rightWheels = Children(model.transform.Find("Right"));
-            settings.turret = model.transform.Find(TurretPath);
-            settings.barrel = model.transform.Find(BarrelPath);
+            settings.turrets = Turret(model.transform.Find(TurretPath), model.transform.Find(BarrelPath));
             settings.outputPrefabPath = OutputPath;
             AssetDatabase.CreateAsset(settings, Folder + "/" + name + ".asset");
             return settings;
         }
 
-        private static Transform[] Children(Transform parent)
+        /// <summary>砲塔 1 組（砲口は空）の砲塔のリスト。</summary>
+        public static YakimaTankTurretEntry[] Turret(Transform turret, Transform barrel)
+        {
+            return new[] { new YakimaTankTurretEntry { turret = turret, barrel = barrel } };
+        }
+
+        /// <summary>
+        /// 砲塔のリストの要素 0 を、版 6 までの turret・barrel に戻し、砲塔のリストを空にする（保存すると版 6 の形の行になる）。
+        /// </summary>
+        public static void ToLegacyTurret(YakimaTankSetupSettings settings)
+        {
+            YakimaTankTurretEntry first = settings.FirstTurret;
+            settings.turret = first?.turret;
+            settings.barrel = first?.barrel;
+            settings.turrets = new YakimaTankTurretEntry[0];
+            EditorUtility.SetDirty(settings);
+        }
+
+        /// <summary>版 7 で足した演出の 25 項目（基本演出 SPEC 第 2 節）。</summary>
+        public static readonly string[] AddedEffectsInVersion7 =
+        {
+            "animateRoadWheels", "leftExtraWheels", "rightExtraWheels", "leftWheelAxis", "rightWheelAxis", "invertLeftWheels", "invertRightWheels",
+            "engineLoopClip", "engineFullLoadSpeed", "engineIdlePitch", "engineFullPitch", "engineIdleVolume", "engineFullVolume", "engineResponseSeconds",
+            "fireClip", "muzzleFlashPrefab", "impactEffectPrefab", "destroyedEffectPrefab", "destroyedBurstPrefab",
+            "leftTrackTarget", "rightTrackTarget", "leftTrackClip", "rightTrackClip", "leftTrackCycleMeters", "rightTrackCycleMeters"
+        };
+
+        /// <summary>版 7 で足した車両構成の 4 項目（FX-STR-01）。</summary>
+        public static readonly string[] AddedStructureInVersion7 = { "driveType", "turrets", "seatRoles", "armorZones" };
+
+        /// <summary>版ごとに足した項目（添字が版）。版を上げたら、足した項目をここに足す。</summary>
+        public static readonly string[][] AddedInVersion =
+        {
+            new string[0],
+            new string[0],
+            new[] { "seatOffset", "gripThreshold", "maxTwistAngle", "maxPushDistance", "reverseThreshold", "deadzone" },
+            new[] { "sendInterval", "maxExtrapolation" },
+            new[] { "contactStopRate", "contactPushStrength", "contactMaxPushAcceleration" },
+            new[] { "turretTurnRate", "gunTurnRate", "gunPitchMin", "gunPitchMax", "shellSpeed", "shellGravity", "shellLifetime", "reloadTime" },
+            new[] { "maxHealth", "damage", "respawnDelay" },
+            AddedEffectsInVersion7.Concat(AddedStructureInVersion7).ToArray()
+        };
+
+        /// <summary>
+        /// 古い版のアセットを再現して読み直す。砲塔と砲身を版 6 までの行に戻し、その版より後に足した行を消し、版の番号を書き換える。
+        /// </summary>
+        public static YakimaTankSetupSettings ReloadAsLegacyVersion(YakimaTankSetupSettings settings, int version)
+        {
+            ToLegacyTurret(settings);
+            return ReloadAsVersion(settings, version, AddedInVersion.Skip(version + 1).SelectMany(names => names).ToArray());
+        }
+
+        /// <summary>保存した設定のアセットから added の行を消し、版の番号を書き換えて、読み直す。</summary>
+        public static YakimaTankSetupSettings ReloadAsVersion(YakimaTankSetupSettings settings, int version, params string[] added)
+        {
+            string path = Save(settings);
+            RewriteAsVersion(path, version, added);
+            return Reload(settings);
+        }
+
+        /// <summary>設定のアセットのファイルだけを書き換える（読み直さない）。</summary>
+        public static void RewriteAsVersion(string path, int version, params string[] added)
+        {
+            string[] original = File.ReadAllLines(path);
+            Assert.That(added.Where(name => !original.Any(line => IsField(line, name))), Is.Empty, "消す行が保存したアセットにない（判定にならない）");
+            string[] lines = original
+                .Where(line => !added.Any(name => IsField(line, name)))
+                .Select(line => IsField(line, "schemaVersion") ? "  schemaVersion: " + version : line)
+                .ToArray();
+            File.WriteAllLines(path, lines);
+        }
+
+        /// <summary>利用者が保存したときと同じく、設定のアセットを書き出す。</summary>
+        public static string Save(YakimaTankSetupSettings settings)
+        {
+            EditorUtility.SetDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(settings);
+            return AssetDatabase.GetAssetPath(settings);
+        }
+
+        /// <summary>メモリの設定を捨て、ファイルから読み直す（保存はしない）。</summary>
+        public static YakimaTankSetupSettings Reload(YakimaTankSetupSettings settings)
+        {
+            string path = AssetDatabase.GetAssetPath(settings);
+            Resources.UnloadAsset(settings);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            return AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+        }
+
+        /// <summary>設定のアセットの、その項目の行か（配列の要素の中の行は含めない）。</summary>
+        public static bool IsField(string line, string name)
+        {
+            return line.StartsWith("  " + name + ":");
+        }
+
+        public static Transform[] Children(Transform parent)
         {
             return Enumerable.Range(0, parent.childCount).Select(parent.GetChild).ToArray();
+        }
+
+        /// <summary>保存したモデルを開いて変え、保存し直す。中のオブジェクトを保つので、モデルの中を指す設定の参照はそのまま使える。</summary>
+        public static GameObject EditModel(GameObject model, Action<Transform> edit)
+        {
+            string path = AssetDatabase.GetAssetPath(model);
+            GameObject contents = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                edit(contents.transform);
+                PrefabUtility.SaveAsPrefabAsset(contents, path);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+
+            return AssetDatabase.LoadAssetAtPath<GameObject>(path);
+        }
+
+        /// <summary>転輪の円柱（<see cref="Wheel"/>）の半径を変える。</summary>
+        public static void ResizeWheel(Transform wheel, float radius)
+        {
+            wheel.localScale = new Vector3(radius * 2f, wheel.localScale.y, radius * 2f);
         }
 
         /// <summary>

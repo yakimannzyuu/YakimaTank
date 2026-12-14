@@ -6,7 +6,7 @@ using VRC.Udon.Common;
 namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
-    /// 車体の同期（ADR 0009）。オーナーだけが物理を計算し、送る直前に Rigidbody の状態を同期変数に入れる。
+    /// 車体の同期（ADR 0009）。オーナーだけが物理を計算し、送る直前に Rigidbody の状態を同期変数に入れる。全車両リセットの適用済みの番号（#7）も同じ送信で送る。
     /// オーナー以外は、受けた状態を送った時刻つきの履歴にため、表示する時刻の前後から補間して車体を置く（物理の形は無効）。
     /// 車両同士の簡易衝突（仕様書 0.4.0）も受け持つ。相手の履歴を持つのがここなので、接触用の姿勢と速度の変化をここで求め、車両が速度に足す。
     /// 計算は静的な関数に分けて EditMode で確かめる。
@@ -14,7 +14,8 @@ namespace Yakimannzyuu.YakimaTank
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
     public class YakimaTankVehicleSync : UdonSharpBehaviour
     {
-        public const byte SyncFormat = 1;
+        /// <summary>2 は #7 の適用済みの番号（syncResetApplied）を足した形式。</summary>
+        public const byte SyncFormat = 2;
         public const int NoPlayer = -1;
         public const int HistorySize = 8;
         public const int HoldSize = 4;
@@ -101,6 +102,9 @@ namespace Yakimannzyuu.YakimaTank
         [UdonSynced] public int syncDriver = NoPlayer;
         [UdonSynced] public int syncSender = NoPlayer;
 
+        /// <summary>この領域が最後に適用した全体の要求番号（#7 の R）。姿勢と同じ送信で送る。既定値の -1 は、オーナーが一度も送っていない。</summary>
+        [UdonSynced] public int syncResetApplied = YakimaTankResetController.Unknown;
+
         /// <summary>受けた状態の送った時刻（受ける側の Time.realtimeSinceStartup の軸）。OnDeserialization が入れる。</summary>
         public float incomingSendTime;
 
@@ -126,6 +130,19 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>直前の物理の更新で押し返された加速（上限で切った後、m/s²）。車両が、押されている間に車輪の張り付きを外すのに読む。</summary>
         public Vector3 contactPush;
+
+        /// <summary>受付から知らされた最新の R。同期しない（受付の R から各端末が知る）。</summary>
+        [Header("全体リセット（#7。実行中に変わる）")]
+        public int resetRequest;
+
+        /// <summary>この領域が適用を終えた R。ほかの人は受けた値。-1 は未知（状態を受けていない）で、完了に数えない。</summary>
+        public int resetApplied = YakimaTankResetController.Unknown;
+
+        /// <summary>適用を始めた R。同じ R で初期化を 2 回呼ばないために覚える。</summary>
+        public int resetApplying = YakimaTankResetController.Unknown;
+
+        /// <summary>適用を始めた数（テストと確かめ用）。</summary>
+        public int resetStarts;
 
         [Header("接触用の姿勢（実行中に変わる。相手が読む）")]
         public Vector3 contactBoxCenter;
@@ -176,6 +193,22 @@ namespace Yakimannzyuu.YakimaTank
         private Vector3[] _holdAngulars = new Vector3[HoldSize];
         private bool[] _holdStops = new bool[HoldSize];
         private int[] _holdDrivers = new int[HoldSize];
+        private int[] _holdResetApplied = new int[HoldSize];
+
+        // Start の前に届いた状態（仕様書 0.6.2 の 1.3）。印と、受けた時点のオーナーの最新の候補 1 つ。ほかの人の状態は保留に置く。
+        private bool _earlyReceived;
+        private bool _hasEarlyState;
+        private int _earlySender = NoPlayer;
+        private float _earlyReceivedTime;
+        private float _earlyTime;
+        private int _earlyEpoch;
+        private Vector3 _earlyPosition;
+        private Quaternion _earlyRotation = Quaternion.identity;
+        private Vector3 _earlyVelocity;
+        private Vector3 _earlyAngular;
+        private bool _earlyStopped;
+        private int _earlyDriver = NoPlayer;
+        private int _earlyResetApplied = YakimaTankResetController.Unknown;
 
         private void Start()
         {
@@ -189,11 +222,22 @@ namespace Yakimannzyuu.YakimaTank
             _RefreshOwner();
             if (_IsLocalOwner())
             {
+                if (_hasEarlyState)
+                {
+                    rejectedCount++;
+                }
+
+                _hasEarlyState = false;
+                _earlyReceived = false;
                 _BecomeOwner(false);
             }
             else
             {
                 _BecomeRemote();
+                if (_earlyReceived)
+                {
+                    _AcceptState();
+                }
             }
 
             SendCustomEventDelayedSeconds(nameof(_WarnIfNoRegistry), 2f);
@@ -385,6 +429,8 @@ namespace Yakimannzyuu.YakimaTank
             _stopSent = false;
             _pendingSend = true;
             _ApplyIgnores();
+            _TakeResetBaseline();
+            _CheckReset();
         }
 
         private void _BecomeRemote()
@@ -395,6 +441,9 @@ namespace Yakimannzyuu.YakimaTank
             contactPush = Vector3.zero;
             _pendingSend = false;
             _awaitingSerialization = false;
+
+            // 始めた適用は新しいオーナーに任せる（権限を失った領域を書かない）。
+            resetApplying = resetApplied;
             if (Utilities.IsValid(vehicle))
             {
                 vehicle._SetAuthority(false);
@@ -446,6 +495,71 @@ namespace Yakimannzyuu.YakimaTank
         public bool _HasDriver()
         {
             return driverId != NoPlayer && Utilities.IsValid(VRCPlayerApi.GetPlayerById(driverId));
+        }
+
+        /// <summary>
+        /// オーナーになったときの適用済みの番号。受けた状態があればその番号を姿勢と一組で引き継ぐ。受けずにオーナーになった（初代のオーナーと、
+        /// Start で Start の前に届いた状態を捨てたオーナーを含む）なら、初期基準の 0 から始め、知っている R は未適用として適用する。
+        /// </summary>
+        private void _TakeResetBaseline()
+        {
+            if (resetApplied < 0)
+            {
+                resetApplied = 0;
+            }
+
+            resetApplying = resetApplied;
+        }
+
+        /// <summary>受付が、この端末が知った R を知らせる。オーナーでなくても覚えておき、オーナーになったときに適用する。</summary>
+        public void _OnResetRequested(int requestValue)
+        {
+            if (requestValue > resetRequest)
+            {
+                resetRequest = requestValue;
+            }
+
+            _CheckReset();
+        }
+
+        /// <summary>
+        /// 要求を照合し直す（受付の知らせ・Start・所有権の確定・送れなかったときに呼ぶ）。適用の直前にも実際のオーナーかを確かめる。
+        /// 初期化の本体は通常の復活と共用する（車両の _Respawn：開始姿勢への移動、速度・角速度・旋回・入力の消去、転輪の解放、_OnVehicleReset で世代を進めてすぐに送る）。
+        /// 開始姿勢に置けたときだけ適用済みにする。置けなければ始めた適用を手放し、次の照合で始め直す。
+        /// 通常の復活では Life が車体も戻すが、全体リセットでは Life は車体を戻さず、ここで 1 回だけ戻す（SPEC §4 の二重のワープを避ける）。
+        /// </summary>
+        public void _CheckReset()
+        {
+            if (!YakimaTankResetController.ShouldStartReset(_started, isOwnerMode && _IsLocalOwner(), resetRequest, resetApplied, resetApplying))
+            {
+                return;
+            }
+
+            resetApplying = resetRequest;
+            resetStarts++;
+            if (Utilities.IsValid(vehicle) && vehicle._Respawn())
+            {
+                _CompleteReset();
+            }
+            else
+            {
+                resetApplying = resetApplied;
+            }
+        }
+
+        /// <summary>
+        /// 初期化を終えたときに呼ぶ（_CheckReset が車体を開始姿勢に置いた直後）。始めた R を適用済みにして、姿勢・新しい世代と同じ送信で送る。
+        /// 所有権を失っていたら書かない。
+        /// </summary>
+        public void _CompleteReset()
+        {
+            if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
+            {
+                return;
+            }
+
+            resetApplied = resetApplying;
+            _pendingSend = true;
         }
 
         /// <summary>車両が最初の位置に戻したときに呼ぶ。オーナーなら世代を進めてすぐに送る。</summary>
@@ -545,15 +659,17 @@ namespace Yakimannzyuu.YakimaTank
             syncStopped = _sendingStop;
             syncDriver = driverId;
             syncSender = _LocalPlayerId();
+            syncResetApplied = resetApplied;
         }
 
-        /// <summary>送れなかった状態は、次に送り直す（停止の印の状態を落とさないため）。</summary>
+        /// <summary>送れなかった状態は、次に送り直す（停止の印の状態と、姿勢と組の適用済みの番号を落とさないため）。そのときに要求も照合し直す。</summary>
         public override void OnPostSerialization(SerializationResult result)
         {
             _awaitingSerialization = false;
             if (!result.success)
             {
                 _pendingSend = true;
+                _CheckReset();
                 return;
             }
 
@@ -573,10 +689,17 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 受けた状態（同期変数と incomingSendTime）を確かめて履歴に入れる。オーナーでは何もしない。
         /// OnDeserialization から呼ぶ。ClientSim は別のクライアントからの受信を再現できないので、PlayMode のテストはここへ直接入れる。
+        /// Start の前に届いた状態は、車体に触らずに覚えておき、Start の終わりにここを通して 1 回だけ使う（仕様書 0.6.2 の 1.3）。
         /// </summary>
         public void _AcceptState()
         {
-            if (!_started || _IsLocalOwner())
+            if (!_started)
+            {
+                _KeepEarlyState();
+                return;
+            }
+
+            if (_IsLocalOwner())
             {
                 return;
             }
@@ -586,10 +709,16 @@ namespace Yakimannzyuu.YakimaTank
                 _BecomeRemote();
             }
 
+            if (_earlyReceived)
+            {
+                _UseEarlyState();
+                return;
+            }
+
             _RefreshOwner();
             _DropExpiredHolds();
             int kind = ClassifyState(syncFormat, syncPosition, syncRotation, syncVelocity, syncAngularVelocity,
-                incomingSendTime, _lastUsedTime, syncSender, ownerId);
+                incomingSendTime, _lastUsedTime, syncSender, ownerId, syncResetApplied, resetApplied);
             if (kind == StateReject)
             {
                 rejectedCount++;
@@ -599,15 +728,106 @@ namespace Yakimannzyuu.YakimaTank
             Quaternion rotation = syncRotation.normalized;
             if (kind == StateHold)
             {
-                _Hold(syncSender, incomingSendTime, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver);
+                _Hold(syncSender, incomingSendTime, Time.realtimeSinceStartup, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver,
+                    syncResetApplied);
                 return;
             }
 
-            _UseState(syncEpoch, incomingSendTime, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver);
+            _UseState(syncEpoch, incomingSendTime, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied);
         }
 
-        private void _UseState(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver)
+        /// <summary>
+        /// Start の前に届いた状態を、位置・物理・履歴に触らずに覚える。確かめ方は通常の受信と同じ（ClassifyState）。
+        /// 受けた時点のオーナーの状態は候補に、オーナーが分からない・ほかの人の状態は保留に置く。
+        /// </summary>
+        private void _KeepEarlyState()
         {
+            // _IsLocalOwner はローカルのプレイヤーがいないと自分をオーナーとみなす。Start の前はまだ決められないので、ここでは捨てない。
+            VRCPlayerApi local = Networking.LocalPlayer;
+            if (Utilities.IsValid(local) && Networking.IsOwner(local, gameObject))
+            {
+                return;
+            }
+
+            _RefreshOwner();
+            if (_hasEarlyState && _earlySender != ownerId)
+            {
+                _hasEarlyState = false;
+                _HoldEarlyState();
+            }
+
+            _DropExpiredHolds();
+            float lastUsed = _hasEarlyState ? _earlyTime : _lastUsedTime;
+            int accepted = _hasEarlyState ? _earlyResetApplied : resetApplied;
+            int kind = ClassifyState(syncFormat, syncPosition, syncRotation, syncVelocity, syncAngularVelocity,
+                incomingSendTime, lastUsed, syncSender, ownerId, syncResetApplied, accepted);
+            if (kind == StateReject)
+            {
+                rejectedCount++;
+                return;
+            }
+
+            _earlyReceived = true;
+            Quaternion rotation = syncRotation.normalized;
+            float now = Time.realtimeSinceStartup;
+            if (kind == StateHold)
+            {
+                _Hold(syncSender, incomingSendTime, now, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied);
+                return;
+            }
+
+            _hasEarlyState = true;
+            _earlySender = syncSender;
+            _earlyReceivedTime = now;
+            _earlyTime = incomingSendTime;
+            _earlyEpoch = syncEpoch;
+            _earlyPosition = syncPosition;
+            _earlyRotation = rotation;
+            _earlyVelocity = syncVelocity;
+            _earlyAngular = syncAngularVelocity;
+            _earlyStopped = syncStopped;
+            _earlyDriver = syncDriver;
+            _earlyResetApplied = syncResetApplied;
+        }
+
+        /// <summary>
+        /// Start の終わり（履歴を捨てた後）に、Start の前に届いた状態を使う。今のオーナーの候補を通常と同じ経路で履歴に入れ、
+        /// そのオーナーの保留のほうが新しく、まだ使えるなら、それに置き換える（どちらでも履歴は 1 件）。ほかの人の保留は、所有権が移ったときのために残す。
+        /// 停止の印の状態は 1 回しか届かないので、今のオーナーの候補には保留の期限を当てない。
+        /// </summary>
+        private void _UseEarlyState()
+        {
+            _earlyReceived = false;
+            _RefreshOwner();
+            if (_hasEarlyState)
+            {
+                _hasEarlyState = false;
+                if (_earlySender == ownerId)
+                {
+                    _UseState(_earlyEpoch, _earlyTime, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver, _earlyResetApplied);
+                }
+                else
+                {
+                    _HoldEarlyState();
+                }
+            }
+
+            _UseHoldFor(ownerId);
+            _DropExpiredHolds();
+        }
+
+        /// <summary>オーナーが代わって候補でなくなった状態を、保留へ移す。保留の期限は、移した時刻でなく受けた時刻から数える。</summary>
+        private void _HoldEarlyState()
+        {
+            _Hold(_earlySender, _earlyTime, _earlyReceivedTime, _earlyEpoch, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver,
+                _earlyResetApplied);
+        }
+
+        private void _UseState(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver,
+            int applied)
+        {
+            resetApplied = applied;
+            resetApplying = applied;
             int kept = KeepHistory(stateEpoch, _historyEpoch, _historyCount);
             if (kept != _historyCount)
             {
@@ -623,10 +843,10 @@ namespace Yakimannzyuu.YakimaTank
             _NotifyBoarding();
         }
 
-        private void _Hold(int sender, float sendTime, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver)
+        private void _Hold(int sender, float sendTime, float received, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped,
+            int driver, int applied)
         {
-            float now = Time.realtimeSinceStartup;
-            int index = StoreHold(_holdSenders, _holdReceived, _holdTimes, _holdCount, sender, sendTime, now);
+            int index = StoreHold(_holdSenders, _holdReceived, _holdTimes, _holdCount, sender, sendTime, received);
             if (index < 0)
             {
                 rejectedCount++;
@@ -640,7 +860,7 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             _holdSenders[index] = sender;
-            _holdReceived[index] = now;
+            _holdReceived[index] = received;
             _holdTimes[index] = sendTime;
             _holdEpochs[index] = stateEpoch;
             _holdPositions[index] = position;
@@ -649,10 +869,14 @@ namespace Yakimannzyuu.YakimaTank
             _holdAngulars[index] = angularVelocity;
             _holdStops[index] = stopped;
             _holdDrivers[index] = driver;
+            _holdResetApplied[index] = applied;
             _holdCount = Mathf.Max(_holdCount, index + 1);
         }
 
-        /// <summary>所有権が移った相手の保留があれば、使えるときは履歴を捨ててすぐに置き、使っても使わなくても消す。ほかの人の保留は残す。</summary>
+        /// <summary>
+        /// 所有権が移った相手の保留があれば、使えるときは履歴を捨ててすぐに置き、使っても使わなくても消す。ほかの人の保留は残す。
+        /// 保留した後に、より新しい適用済みの番号を受けていれば使わない（所有者の変更だけを根拠に古い結果へ戻さない）。
+        /// </summary>
         private void _UseHoldFor(int owner)
         {
             int index = FindHold(_holdSenders, _holdCount, owner);
@@ -661,11 +885,11 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            if (HoldUsable(_holdTimes[index], _holdReceived[index], Time.realtimeSinceStartup, _lastUsedTime))
+            if (HoldUsable(_holdTimes[index], _holdReceived[index], Time.realtimeSinceStartup, _lastUsedTime, _holdResetApplied[index], resetApplied))
             {
                 _ResetHistory();
                 _UseState(_holdEpochs[index], _holdTimes[index], _holdPositions[index], _holdRotations[index],
-                    _holdVelocities[index], _holdAngulars[index], _holdStops[index], _holdDrivers[index]);
+                    _holdVelocities[index], _holdAngulars[index], _holdStops[index], _holdDrivers[index], _holdResetApplied[index]);
             }
             else
             {
@@ -704,6 +928,7 @@ namespace Yakimannzyuu.YakimaTank
                 _holdAngulars[index] = _holdAngulars[last];
                 _holdStops[index] = _holdStops[last];
                 _holdDrivers[index] = _holdDrivers[last];
+                _holdResetApplied[index] = _holdResetApplied[last];
             }
 
             _holdCount = last;
@@ -891,11 +1116,16 @@ namespace Yakimannzyuu.YakimaTank
 
         // ---- 計算（EditMode で確かめる） ----
 
+        /// <summary>
+        /// 受けた状態を使う（StateUse）・送った人が今のオーナーでないので保留する（StateHold）・使わない（StateReject）。
+        /// 適用済みの番号は形式と一組で見る（<see cref="YakimaTankResetController.IsAppliedValid"/>）。保留する状態にも同じ確かめを掛ける。
+        /// </summary>
         public static int ClassifyState(byte format, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity,
-            float sendTime, float lastUsedTime, int sender, int owner)
+            float sendTime, float lastUsedTime, int sender, int owner, int resetApplied, int acceptedResetApplied)
         {
             // 比べ方を「範囲の内なら通す」にして、NaN（どの比べ方も false）と無限大を同じ所で弾く。
             bool valid = format == SyncFormat
+                         && YakimaTankResetController.IsAppliedValid(resetApplied, acceptedResetApplied)
                          && Mathf.Abs(position.x) <= MaxPosition && Mathf.Abs(position.y) <= MaxPosition && Mathf.Abs(position.z) <= MaxPosition
                          && Mathf.Abs(Mathf.Sqrt(rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w) - 1f) <= RotationTolerance
                          && velocity.magnitude <= MaxSpeed
@@ -1101,9 +1331,11 @@ namespace Yakimannzyuu.YakimaTank
             return -1;
         }
 
-        public static bool HoldUsable(float holdSendTime, float holdReceived, float now, float lastUsedTime)
+        /// <summary>保留を使うか。受けてから期限の内・使った状態より新しい・適用済みの番号が受理済みより小さくない。</summary>
+        public static bool HoldUsable(float holdSendTime, float holdReceived, float now, float lastUsedTime, int holdResetApplied, int acceptedResetApplied)
         {
-            return now - holdReceived <= HoldLifetime && holdSendTime > lastUsedTime;
+            return now - holdReceived <= HoldLifetime && holdSendTime > lastUsedTime
+                   && YakimaTankResetController.IsAppliedValid(holdResetApplied, acceptedResetApplied);
         }
 
         /// <summary>相手の状態から接触を計算するか。停止の印の状態は古くても使う（止まった車両は 1 回しか送らない）。</summary>

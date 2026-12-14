@@ -12,7 +12,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// <summary>
     /// セットアップウィンドウ。検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
-    public sealed class YakimaTankSetupWindow : EditorWindow
+    public sealed partial class YakimaTankSetupWindow : EditorWindow
     {
         private static readonly string[] RuntimeFieldNames = YakimaTankRuntimeValues.Names.ToArray();
         private static readonly string[] SeatFieldNames = YakimaTankRuntimeValues.SeatNames.ToArray();
@@ -21,6 +21,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static readonly string[] ContactFieldNames = YakimaTankRuntimeValues.ContactNames.ToArray();
         // 1 発のダメージは武器の Udon が受けるが、ウィンドウでは「HP・復活」に並べる（仕様書 0.6.0 の 1.5）。
         private static readonly string[] WeaponFieldNames = YakimaTankRuntimeValues.WeaponNames.Where(name => name != nameof(YakimaTankSetupSettings.damage)).ToArray();
+
+        private static readonly string[] EffectsFieldNames = YakimaTankRuntimeValues.EffectsNames.ToArray();
+
+        private const string PenginPrefabRoot = "Assets/PENGIN/PENGIN_ParticleFX/Prefabs";
+        private static readonly (string Field, string Label, string PrefabPath)[] CombatEffectFields =
+        {
+            (nameof(YakimaTankSetupSettings.muzzleFlashPrefab), "砲口の閃光", "OrdnanceVFX/FX_TankGunMuzzle.prefab"),
+            (nameof(YakimaTankSetupSettings.impactEffectPrefab), "着弾", "OrdnanceVFX/FX_TankShellImpact.prefab"),
+            (nameof(YakimaTankSetupSettings.destroyedEffectPrefab), "破壊されている間", "Fire/FX_SmolderingWreck.prefab"),
+            (nameof(YakimaTankSetupSettings.destroyedBurstPrefab), "破壊の瞬間", "Explosion/FX_GroundMedium.prefab")
+        };
 
         private static readonly string[] LifeFieldNames =
         {
@@ -66,7 +77,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             scroll = EditorGUILayout.BeginScrollView(scroll);
-            EditorGUILayout.HelpBox("未実装：発射の閃光と音、破壊の見た目。いまできるのは、乗って走り、砲塔を回して撃ち、当たると相手の HP が減り、0 で破壊されて一定の時間の後に最初の位置で復活し、ほかの人の画面に同期し、車両同士がぶつかって止まることまで。", MessageType.Info);
             settings = (YakimaTankSetupSettings)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettings), false);
             if (settings == null)
             {
@@ -82,6 +92,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
             {
                 DrawSettings();
+                DrawTrackClips();
                 DrawActions();
             }
 
@@ -106,11 +117,42 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            settings = CreateInstance<YakimaTankSetupSettings>();
-            AssetDatabase.CreateAsset(settings, path);
+            settings = CreateSettingsAsset(path);
+        }
+
+        internal static YakimaTankSetupSettings CreateSettingsAsset(string path, string prefabRoot = PenginPrefabRoot)
+        {
+            var created = CreateInstance<YakimaTankSetupSettings>();
+            var serialized = new SerializedObject(created);
+            FillCombatEffectDefaults(serialized, prefabRoot);
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.CreateAsset(created, path);
 
             // SaveAssets は利用者のほかの未保存のアセットまで保存するので、作った設定だけを保存する。
-            AssetDatabase.SaveAssetIfDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(created);
+            return created;
+        }
+
+        internal static int FillCombatEffectDefaults(SerializedObject serialized, string prefabRoot = PenginPrefabRoot)
+        {
+            int filled = 0;
+            foreach (var field in CombatEffectFields)
+            {
+                SerializedProperty property = serialized.FindProperty(field.Field);
+                if (property.objectReferenceInstanceIDValue != 0)
+                {
+                    continue;
+                }
+
+                GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{prefabRoot}/{field.PrefabPath}");
+                if (prefab != null)
+                {
+                    property.objectReferenceValue = prefab;
+                    filled++;
+                }
+            }
+
+            return filled;
         }
 
         private void DrawSettings()
@@ -130,12 +172,27 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 settings.body = TransformPopup("車体", settings.body, nodes, paths, true);
                 settings.leftWheels = TransformList("左の転輪", settings.leftWheels, nodes, paths);
                 settings.rightWheels = TransformList("右の転輪", settings.rightWheels, nodes, paths);
-                settings.turret = TransformPopup("砲塔", settings.turret, nodes, paths, true);
-                settings.barrel = TransformPopup("砲身（砲塔の下）", settings.barrel, nodes, paths, true);
+
+                // モデルを入れたときには拾わず、押したときだけ拾う。セットアップ画面 SPEC の「候補は押したときだけ入る」
+                // （0.1.0 からの「対応を自動で推測しない」）を守るため。
+                if (GUILayout.Button($"左右の転輪を {YakimaTankWheelPicker.RootName} の階層から拾う"))
+                {
+                    PickWheels();
+                }
+
+                // 今の版の画面は固定 1 組（砲塔のリストの要素 0）だけを編集する。2 組目以降は Inspector で整理する。
+                YakimaTankTurretEntry first = settings.FirstTurret;
+                Transform turret = TransformPopup("砲塔", first?.turret, nodes, paths, true);
+                Transform barrel = TransformPopup("砲身（砲塔の下）", first?.barrel, nodes, paths, true);
+                if (turret != first?.turret || barrel != first?.barrel)
+                {
+                    settings.SetFirstTurret(turret, barrel);
+                }
             }
 
             serialized.Update();
             DrawRuntimeFields(serialized);
+            DrawCombatEffects(serialized);
 
             EditorGUILayout.LabelField("足回り（生成で反映）", EditorStyles.boldLabel);
             foreach (string name in SuspensionFieldNames)
@@ -152,6 +209,40 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 settings.outputPrefabPath = $"Assets/YakimaTank Generated/{settings.modelPrefab.name}.prefab";
                 EditorUtility.SetDirty(settings);
             }
+        }
+
+        private void DrawCombatEffects(SerializedObject serialized)
+        {
+            SerializedProperty fireClip = serialized.FindProperty(nameof(YakimaTankSetupSettings.fireClip));
+            EditorGUILayout.PropertyField(fireClip, new GUIContent("発射音", fireClip.tooltip));
+            foreach (var field in CombatEffectFields)
+            {
+                SerializedProperty property = serialized.FindProperty(field.Field);
+                EditorGUILayout.PropertyField(property, new GUIContent(field.Label, property.tooltip));
+            }
+
+            if (GUILayout.Button("PENGIN の既定エフェクトで空欄を埋める"))
+            {
+                int filled = FillCombatEffectDefaults(serialized);
+                if (filled > 0)
+                {
+                    serialized.ApplyModifiedProperties();
+                    AssetDatabase.SaveAssetIfDirty(settings);
+                }
+
+                _messages.Clear();
+                _messages.Add(filled > 0
+                    ? $"PENGIN の既定エフェクトを {filled} 件割り当てました。"
+                    : "PENGIN の既定エフェクトを割り当てられる空欄はありません。");
+            }
+        }
+
+        private void PickWheels()
+        {
+            SettingsWriteResult result = YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), new SettingsRequest { PickWheels = true });
+            _messages.Clear();
+            _messages.AddRange(result.Errors.Select(error => "Error " + error));
+            _messages.AddRange(result.Notes);
         }
 
         private static void DrawRuntimeFields(SerializedObject serialized)
@@ -172,6 +263,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Section("接触（Play 中に再適用できる）", ContactFieldNames);
             Section("砲塔・武器（Play 中に再適用できる）", WeaponFieldNames);
             Section("HP・復活（Play 中に再適用できる）", LifeFieldNames);
+
+            // 画面の作り直し（セットアップ画面 SPEC）の前なので、演出の 13 項目はここに 1 区分で足す。手順 1・6 への振り分けは作り直しのとき。
+            Section("走行の演出（Play 中に再適用できる）", EffectsFieldNames);
         }
 
         private Transform TransformPopup(string label, Transform current, Transform[] nodes, string[] paths, bool allowNone)
@@ -233,9 +327,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (GUILayout.Button("生成"))
             {
-                AssetDatabase.SaveAssetIfDirty(settings);
-                SetupResult result = YakimaTankSetupService.Generate(settings);
+                SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, _leftTrackSelection,
+                    _rightTrackSelection, out List<string> trackMessages);
                 Show(result.Diagnostics, result);
+                _messages.AddRange(trackMessages);
             }
 
             if (GUILayout.Button("今のシーンに配置・更新"))
@@ -263,7 +358,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
             else
             {
-                EditorGUILayout.HelpBox("一覧が実際の車両と合いません。このままでは同じ人が持つ車両同士が当たり、VRChat SDK のビルドも止まります。\n" + string.Join("\n", problems), MessageType.Warning);
+                EditorGUILayout.HelpBox("一覧か車両の開始姿勢が実際の車両と合いません。このままでは同じ人が持つ車両同士が当たるか、復活で開始の位置に戻れないことがあり、VRChat SDK のビルドも止まります。\n" + string.Join("\n", problems), MessageType.Warning);
             }
 
             using (new EditorGUI.DisabledScope(EditorApplication.isPlaying))

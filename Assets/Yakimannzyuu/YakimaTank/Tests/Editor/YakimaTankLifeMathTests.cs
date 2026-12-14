@@ -105,21 +105,37 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Life.FillRatio(50, 0), Is.EqualTo(0f));
         }
 
-        [Test]
-        public void 受けた生存の状態は形式とHPの範囲と世代と配列の長さと時刻を確かめる()
+        private static bool Valid(byte format = Life.SyncFormat, int health = 50, int generation = 2, int players = 4, int numbers = 4, int expected = 4,
+            int applied = 0, int accepted = 0, float sendTime = 10f)
         {
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, 2, 4, 4, 4, 10f, 9f), Is.True);
-            Assert.That(Life.IsValidState(2, 50, 100, 2, 4, 4, 4, 10f, 9f), Is.False, "形式");
-            Assert.That(Life.IsValidState(Life.SyncFormat, -1, 100, 2, 4, 4, 4, 10f, 9f), Is.False, "負の HP");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 0, 100, 2, 4, 4, 4, 10f, 9f), Is.True, "破壊");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 101, 100, 2, 4, 4, 4, 10f, 9f), Is.False, "最大より大きい HP");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, -1, 4, 4, 4, 10f, 9f), Is.False, "負の世代");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, 2, 4, 3, 4, 10f, 9f), Is.False, "2 つの配列の長さが違う");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, 2, 3, 3, 4, 10f, 9f), Is.False, "シーンの車両の数と違う");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, 2, 3, 3, Life.UnknownCount, 10f, 9f), Is.True, "一覧をまだ知らない");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, 2, -1, -1, Life.UnknownCount, 10f, 9f), Is.False, "配列がない");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, 2, 4, 4, 4, 9f, 9f), Is.False, "古い時刻");
-            Assert.That(Life.IsValidState(Life.SyncFormat, 50, 100, 2, 4, 4, 4, float.NaN, 9f), Is.False, "時刻の NaN");
+            return Life.IsValidState(format, health, 100, generation, players, numbers, expected, applied, accepted, sendTime, 9f);
+        }
+
+        [Test]
+        public void 受けた生存の状態は形式とHPの範囲と世代と配列の長さと適用済みの番号と時刻を確かめる()
+        {
+            Assert.That(Valid(), Is.True);
+            Assert.That(Valid(format: 1), Is.False, "適用済みの番号のない前の形式");
+            Assert.That(Valid(health: -1), Is.False, "負の HP");
+            Assert.That(Valid(health: 0), Is.True, "破壊");
+            Assert.That(Valid(health: 101), Is.False, "最大より大きい HP");
+            Assert.That(Valid(generation: -1), Is.False, "負の世代");
+            Assert.That(Valid(numbers: 3), Is.False, "2 つの配列の長さが違う");
+            Assert.That(Valid(players: 3, numbers: 3), Is.False, "シーンの車両の数と違う");
+            Assert.That(Valid(players: 3, numbers: 3, expected: Life.UnknownCount), Is.True, "一覧をまだ知らない");
+            Assert.That(Valid(players: -1, numbers: -1, expected: Life.UnknownCount), Is.False, "配列がない");
+            Assert.That(Valid(sendTime: 9f), Is.False, "古い時刻");
+            Assert.That(Valid(sendTime: float.NaN), Is.False, "時刻の NaN");
+        }
+
+        [Test]
+        public void 受けた生存の状態の適用済みの番号は形式と一組で見て未送信の既定値と受理済みより古い番号を使わない()
+        {
+            Assert.That(Valid(applied: YakimaTankResetController.Unknown, accepted: YakimaTankResetController.Unknown), Is.False, "オーナーが一度も送っていない既定値");
+            Assert.That(Valid(applied: 0, accepted: YakimaTankResetController.Unknown), Is.True, "初めて受ける初期基準");
+            Assert.That(Valid(applied: 3, accepted: 3), Is.True, "受理済みと同じ番号");
+            Assert.That(Valid(applied: 4, accepted: 3), Is.True, "R が届く前に届いた新しい番号");
+            Assert.That(Valid(applied: 2, accepted: 3, sendTime: 100f), Is.False, "送った時刻が新しくても受理済みより古い番号");
         }
     }
 }
