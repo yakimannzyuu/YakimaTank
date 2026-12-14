@@ -37,6 +37,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     public static class YakimaTankFieldPlacement
     {
         public const string FieldName = "YakimaTankField";
+        public const string OriginName = "YakimaTankFieldOrigin";
 
         /// <summary>
         /// フィールドの場所にある物を探す空間の、床の上面からの下端（m）。既存の床（Spawn の高さ。フィールドの床の 2 cm 下）を拾わない。
@@ -158,13 +159,29 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// フィールドの座標の原点と向き。最初の Spawn（なければ記述子）の右へ <see cref="YakimaTankFieldLayout.SpawnDistance"/>、
+        /// フィールドの座標の原点と向き。専用の基準点がない場合は最初の Spawn（なければ記述子）の右へ <see cref="YakimaTankFieldLayout.SpawnDistance"/>、
         /// 上へ <see cref="YakimaTankFieldLayout.FloorLift"/> の所が原点で、Spawn の水平な前方がフィールドの +Z。
         /// </summary>
         public static bool TryGetPose(Scene scene, out Vector3 origin, out Quaternion rotation, out string error)
         {
             origin = Vector3.zero;
             rotation = Quaternion.identity;
+            // プレイヤーの Spawn を展望台へ移すシーンでは、旧フィールドの床面と向きを固定する。
+            var anchors = scene.GetRootGameObjects().Where(g => g.name == YakimaTankScenePlacement.RootName)
+                .SelectMany(g => g.transform.Cast<Transform>()).Where(t => t.name == OriginName).ToArray();
+            if (anchors.Length > 0)
+            {
+                if (anchors.Length != 1 || !IsOne(anchors[0].lossyScale) || anchors[0].up != Vector3.up)
+                {
+                    error = $"{OriginName} は水平で等倍の基準点を1個だけ置いてください。";
+                    return false;
+                }
+                origin = anchors[0].position;
+                rotation = anchors[0].rotation;
+                error = null;
+                return true;
+            }
+
             if (!YakimaTankScenePlacement.TryGetSpawn(scene, out Vector3 spawn, out Vector3 forward, out error))
             {
                 return false;
@@ -182,7 +199,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (Vector3.Distance(field.position, origin) > YakimaTankScenePlacement.PositionTolerance ||
                 Quaternion.Angle(field.rotation, rotation) > YakimaTankScenePlacement.AngleTolerance)
             {
-                conflicts.Add($"{FieldName} の位置 {field.position} か向き {field.eulerAngles} が、最初の Spawn から決まる位置 {origin}・向き {rotation.eulerAngles} と違います。");
+                conflicts.Add($"{FieldName} の位置 {field.position} か向き {field.eulerAngles} が、基準点または最初の Spawn から決まる位置 {origin}・向き {rotation.eulerAngles} と違います。");
             }
 
             if (!IsOne(field.lossyScale))

@@ -93,6 +93,28 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 基準点があればSpawnを展望台へ移しても地形と手置きの設備を維持する()
+        {
+            var original = YakimaTankFieldPlacement.Ensure(_scene);
+            Assert.That(original.Succeeded, Is.True, original.Error);
+            string before = Snapshot(Field());
+            Transform anchor = new GameObject(YakimaTankFieldPlacement.OriginName).transform;
+            anchor.SetParent(Managed(), false);
+            anchor.SetPositionAndRotation(original.Origin, original.Rotation);
+            var deck = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            deck.transform.position = original.Origin + Vector3.up * 11;
+            deck.transform.localScale = new Vector3(20, 0.3f, 16);
+            _spawn.SetPositionAndRotation(deck.transform.position + Vector3.up, Quaternion.Euler(0, 150, 0));
+            var updated = YakimaTankFieldPlacement.Ensure(_scene);
+            Assert.That(updated.Succeeded, Is.True, updated.Error + Joined(updated.Conflicts));
+            Assert.That(Snapshot(Field()), Is.EqualTo(before));
+            Assert.That(deck.transform.position, Is.EqualTo(original.Origin + Vector3.up * 11));
+            var duplicate = new GameObject(YakimaTankFieldPlacement.OriginName);
+            duplicate.transform.SetParent(Managed(), false);
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.False);
+        }
+
+        [Test]
         public void 旧材質の地形を床と壁と坂で色分けし再更新で書き換えない()
         {
             Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True);
