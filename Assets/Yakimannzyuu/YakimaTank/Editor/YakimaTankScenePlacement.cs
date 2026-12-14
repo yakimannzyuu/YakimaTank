@@ -43,6 +43,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public const float SpawnMargin = 3f;
 
         internal const float PositionTolerance = 0.001f;
+
+        /// <summary>転輪の下端と床の上面の隙間（m）。フィールド配置も同じ値を使う。</summary>
+        internal const float FloorGap = 0.05f;
         internal const float AngleTolerance = 0.01f;
         private const float ScaleTolerance = 0.001f;
         private const int PlacementAttempts = 6;
@@ -215,6 +218,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
+            CheckContainer(container, prefab, settings.outputPrefabPath, conflicts);
+        }
+
+        /// <summary>
+        /// 入れ物の中身の確かめ（姿勢は見ない）。車両 1 台と、その車両を指すデバッグ UI 1 枚までを許し、
+        /// 車両インスタンスの手の変更・追加物・大きさの変更を見つける。フィールド配置（F2）は姿勢を配置から
+        /// 決めるので、姿勢の確かめと分けてここを共有する。
+        /// </summary>
+        internal static void CheckContainer(Transform container, GameObject prefab, string outputPrefabPath, List<string> conflicts)
+        {
             if (!IsSameScale(container.lossyScale, Vector3.one))
             {
                 conflicts.Add($"入れ物の大きさ {container.lossyScale} が 1 倍ではありません。");
@@ -248,13 +261,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
                 else
                 {
-                    conflicts.Add($"{child.name} は、生成 Prefab（{settings.outputPrefabPath}）のインスタンスではありません（デバッグ UI でもありません）。");
+                    conflicts.Add($"{child.name} は、生成 Prefab（{outputPrefabPath}）のインスタンスではありません（デバッグ UI でもありません）。");
                 }
             }
 
             if (instance == null)
             {
-                conflicts.Add($"入れ物の中に、生成 Prefab（{settings.outputPrefabPath}）のインスタンスの車両がありません。");
+                conflicts.Add($"入れ物の中に、生成 Prefab（{outputPrefabPath}）のインスタンスの車両がありません。");
                 return;
             }
 
@@ -415,7 +428,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     return false;
                 }
 
-                position = new Vector3(candidate.x, floor.point.y - wheelBottom + 0.05f, candidate.z);
+                position = new Vector3(candidate.x, floor.point.y - wheelBottom + FloorGap, candidate.z);
                 Vector3 center = position + rotation * bounds.center + Vector3.up * 0.1f;
                 var hits = new Collider[16];
                 int count = physics.OverlapBox(center, bounds.extents * 0.95f, hits, rotation, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
@@ -486,7 +499,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>サスペンションが伸びきったときの、転輪のいちばん下の高さ（Prefab の座標）。</summary>
-        private static float WheelBottom(GameObject prefab, Bounds bounds)
+        internal static float WheelBottom(GameObject prefab, Bounds bounds)
         {
             WheelCollider[] wheels = prefab.GetComponentsInChildren<WheelCollider>(true);
             if (wheels.Length == 0)
