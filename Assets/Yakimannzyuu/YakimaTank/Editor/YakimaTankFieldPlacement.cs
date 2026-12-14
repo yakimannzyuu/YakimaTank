@@ -95,11 +95,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Transform field = fields.FirstOrDefault();
+            bool upgrade = false;
             if (result.Conflicts.Count == 0)
             {
                 if (field != null)
                 {
-                    result.Conflicts.AddRange(Compare(field, layout, result.Origin, result.Rotation));
+                    var differences = Compare(field, layout, result.Origin, result.Rotation);
+                    upgrade = differences.Count > 0 && layout.Marks.Count > 0 &&
+                              Compare(field, YakimaTankFieldLayout.CreateLegacy(), result.Origin, result.Rotation).Count == 0;
+                    if (!upgrade) result.Conflicts.AddRange(differences);
                 }
 
                 result.Conflicts.AddRange(FindOccupants(scene, managed, field, layout, result.Origin, result.Rotation));
@@ -115,7 +119,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (field != null)
             {
                 result.Field = field.gameObject;
-                result.Changes.Add("変更なし（配置どおりのフィールドがある）");
+                if (upgrade)
+                {
+                    AddTrialArea(field, layout);
+                    result.Changes.Add("東壁に出入口を設け、試走区画を追加した");
+                }
+                else result.Changes.Add("変更なし（配置どおりのフィールドがある）");
                 result.Succeeded = true;
                 return result;
             }
@@ -165,10 +174,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Dictionary<string, YakimaTankFieldPiece> expected = layout.Pieces.ToDictionary(p => p.Name);
+            var marks = layout.Marks.ToDictionary(m => m.Name);
             var seen = new HashSet<string>();
             foreach (Transform child in field)
             {
-                if (!expected.TryGetValue(child.name, out YakimaTankFieldPiece piece))
+                if (marks.TryGetValue(child.name, out var mark))
+                {
+                    if (!seen.Add(child.name) || !Matches(child, mark))
+                        conflicts.Add(child.name + " の目印が変更されたか重複しています。");
+                }
+                else if (!expected.TryGetValue(child.name, out YakimaTankFieldPiece piece))
                 {
                     conflicts.Add($"{child.name} は、フィールドの配置にない物です。");
                 }
@@ -182,7 +197,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
-            conflicts.AddRange(expected.Keys.Where(name => !seen.Contains(name)).Select(name => $"{name} がありません。"));
+            conflicts.AddRange(expected.Keys.Concat(marks.Keys).Where(name => !seen.Contains(name)).Select(name => $"{name} がありません。"));
             return conflicts;
         }
 
@@ -236,13 +251,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Physics.SyncTransforms();
             PhysicsScene physics = scene.GetPhysicsScene();
 
-            Rect floor = layout.FloorArea;
             float top = layout.Pieces.Max(p => p.Bounds.max.y);
-            Vector3 center = origin + rotation * new Vector3(floor.center.x, (Clearance + top) * 0.5f, floor.center.y);
-            var half = new Vector3(floor.width, top - Clearance, floor.height) * 0.5f;
-            foreach (Collider hit in Overlap(physics, scene, center, half, rotation).Where(hit => !IsUnder(hit, managed)))
+            foreach (var floor in layout.Pieces.Where(p => p.Kind == YakimaTankFieldPieceKind.Floor))
             {
-                conflicts.Add($"管理の外の {Describe(hit)} が、フィールドの床の上にあります。");
+                Rect area = floor.Footprint;
+                Vector3 center = origin + rotation * new Vector3(area.center.x, (Clearance + top) * 0.5f, area.center.y);
+                var half = new Vector3(area.width, top - Clearance, area.height) * 0.5f;
+                foreach (Collider hit in Overlap(physics, scene, center, half, rotation).Where(hit => !IsUnder(hit, managed)))
+                    conflicts.Add($"管理の外の {Describe(hit)} が、フィールドの床の上にあります。");
             }
 
             foreach (YakimaTankFieldPiece piece in layout.Pieces.Where(p => p.Kind != YakimaTankFieldPieceKind.Floor))
@@ -257,7 +273,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
                 Vector3 pieceCenter = origin + rotation * new Vector3(bounds.center.x, (bottom + bounds.max.y) * 0.5f, bounds.center.z);
                 Vector3 pieceHalf = Vector3.Max(new Vector3(bounds.extents.x, (bounds.max.y - bottom) * 0.5f, bounds.extents.z) - Vector3.one * OverlapInset, Vector3.zero);
-                foreach (Collider hit in Overlap(physics, scene, pieceCenter, pieceHalf, rotation).Where(hit => IsUnder(hit, managed) && !IsUnder(hit, field)))
+                foreach (Collider hit in Overlap(physics, scene, pieceCenter, pieceHalf, rotation).Where(hit => !IsUnder(hit, field)))
                 {
                     conflicts.Add($"{Describe(hit)} が、{piece.Name} の置き場所と重なっています。");
                 }
@@ -269,7 +285,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static IEnumerable<Collider> Overlap(PhysicsScene physics, Scene scene, Vector3 center, Vector3 half, Quaternion orientation)
         {
             var hits = new Collider[OverlapBuffer];
-            int count = physics.OverlapBox(center, half, hits, orientation, Physics.AllLayers, QueryTriggerInteraction.Ignore);
+            int count;
+            while ((count = physics.OverlapBox(center, half, hits, orientation, Physics.AllLayers, QueryTriggerInteraction.Ignore)) == hits.Length)
+                hits = new Collider[hits.Length * 2];
             return hits.Take(count).Where(hit => hit.gameObject.scene == scene);
         }
 
@@ -288,22 +306,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 field = YakimaTankSetupService.CreateInScene(scene, FieldName);
                 field.transform.SetParent(managed, false);
                 field.transform.SetPositionAndRotation(origin, rotation);
-                Mesh mesh = CubeMesh();
-                Material material = DefaultMaterial();
-                foreach (YakimaTankFieldPiece piece in layout.Pieces)
-                {
-                    var cube = new GameObject(piece.Name, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
-                    cube.transform.SetParent(field.transform, false);
-                    cube.transform.localPosition = piece.Center;
-                    cube.transform.localRotation = piece.Rotation;
-                    cube.transform.localScale = piece.Size;
-                    cube.GetComponent<MeshFilter>().sharedMesh = mesh;
-                    cube.GetComponent<MeshRenderer>().sharedMaterial = material;
-                    var box = cube.GetComponent<BoxCollider>();
-                    box.center = Vector3.zero;
-                    box.size = Vector3.one;
-                    GameObjectUtility.SetStaticEditorFlags(cube, StaticEditorFlags.BatchingStatic);
-                }
+                Populate(field, layout, null);
             }
             catch
             {
@@ -330,6 +333,86 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             changes.Add($"フィールドを作った: {YakimaTankScenePlacement.RootName}/{FieldName}（箱 {layout.Pieces.Count} 個）");
             return field;
+        }
+
+        private static void AddTrialArea(Transform field, YakimaTankFieldLayout layout)
+        {
+            // 新規の箱と線をすべて作れるまで、既存の東壁と子には触れない。
+            var staging = YakimaTankSetupService.CreateInScene(field.gameObject.scene, "TrialStaging");
+            try
+            {
+                Populate(staging, layout, field);
+                Transform wall = field.Find("Wall_East");
+                Undo.RecordObject(wall, UndoName);
+                wall.localScale = layout.Piece("Wall_East").Size;
+                foreach (Transform child in staging.transform.Cast<Transform>().ToArray())
+                {
+                    child.SetParent(field, false);
+                    Undo.RegisterCreatedObjectUndo(child.gameObject, UndoName);
+                }
+                EditorSceneManager.MarkSceneDirty(field.gameObject.scene);
+            }
+            finally
+            {
+                Object.DestroyImmediate(staging);
+            }
+        }
+
+        private static Material LineMaterial() => AssetDatabase.GetBuiltinExtraResource<Material>("Default-Line.mat");
+
+        private static bool Matches(Transform child, YakimaTankFieldLayout.Mark mark)
+        {
+            var line = child.GetComponent<LineRenderer>();
+            if (line == null || !line.enabled || !child.gameObject.activeSelf || child.childCount != 0 ||
+                child.gameObject.layer != 0 || child.GetComponents<Component>().Length != 2 ||
+                child.localPosition != Vector3.zero || child.localScale != Vector3.one ||
+                child.localRotation != MarkRotation(mark) || line.useWorldSpace || line.loop != mark.Loop ||
+                line.alignment != (mark.Upright ? LineAlignment.View : LineAlignment.TransformZ) ||
+                line.sharedMaterial == null || line.sharedMaterial != LineMaterial() || line.positionCount != mark.Points.Length ||
+                line.startColor != mark.Color || line.endColor != mark.Color ||
+                line.startWidth != mark.Width || line.endWidth != mark.Width) return false;
+            for (int i = 0; i < mark.Points.Length; i++)
+                if (line.GetPosition(i) != Quaternion.Inverse(child.localRotation) * mark.Points[i]) return false;
+            return true;
+        }
+
+        private static Quaternion MarkRotation(YakimaTankFieldLayout.Mark mark) =>
+            mark.Upright ? Quaternion.identity : Quaternion.Euler(90, 0, 0);
+
+        private static void Populate(GameObject field, YakimaTankFieldLayout layout, Transform existing)
+        {
+            Mesh mesh = CubeMesh();
+            Material material = DefaultMaterial();
+            foreach (YakimaTankFieldPiece piece in layout.Pieces.Where(p => existing == null || existing.Find(p.Name) == null))
+            {
+                var cube = new GameObject(piece.Name, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
+                cube.transform.SetParent(field.transform, false);
+                cube.transform.localPosition = piece.Center;
+                cube.transform.localRotation = piece.Rotation;
+                cube.transform.localScale = piece.Size;
+                cube.GetComponent<MeshFilter>().sharedMesh = mesh;
+                cube.GetComponent<MeshRenderer>().sharedMaterial = material;
+                var box = cube.GetComponent<BoxCollider>();
+                box.center = Vector3.zero;
+                box.size = Vector3.one;
+                GameObjectUtility.SetStaticEditorFlags(cube, StaticEditorFlags.BatchingStatic);
+            }
+            foreach (var mark in layout.Marks)
+            {
+                var line = new GameObject(mark.Name, typeof(LineRenderer)).GetComponent<LineRenderer>();
+                line.transform.SetParent(field.transform, false);
+                line.transform.localRotation = MarkRotation(mark);
+                line.useWorldSpace = false;
+                line.alignment = mark.Upright ? LineAlignment.View : LineAlignment.TransformZ;
+                line.sharedMaterial = LineMaterial();
+                line.startColor = line.endColor = mark.Color;
+                line.startWidth = line.endWidth = mark.Width;
+                line.loop = mark.Loop;
+                line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                line.positionCount = mark.Points.Length;
+                var inverse = Quaternion.Inverse(line.transform.localRotation);
+                line.SetPositions(mark.Points.Select(p => inverse * p).ToArray());
+            }
         }
 
         internal static Mesh CubeMesh()

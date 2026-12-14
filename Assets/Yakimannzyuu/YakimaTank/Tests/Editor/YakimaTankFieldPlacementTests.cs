@@ -93,6 +93,27 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 旧配置は試走先に障害物があれば保ち空けば東壁を開く()
+        {
+            var old = YakimaTankFieldPlacement.Ensure(_scene, YakimaTankFieldLayout.CreateLegacy());
+            Assert.That(old.Succeeded, Is.True);
+            Transform wall = Field().Find("Wall_East");
+            string before = Snapshot(Field());
+            var obstacle = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            obstacle.transform.position = World(old, new Vector3(330, 1, 240));
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.False);
+            Assert.That(Snapshot(Field()), Is.EqualTo(before));
+            Object.DestroyImmediate(obstacle);
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True);
+            Assert.That(Field().Find("Wall_East"), Is.SameAs(wall));
+            Assert.That(wall.localScale.z, Is.EqualTo(48));
+            Assert.That(Field().Find("TrialFloor"), Is.Not.Null);
+            var again = YakimaTankFieldPlacement.Ensure(_scene);
+            Assert.That(again.Succeeded, Is.True, Joined(again.Conflicts));
+            Assert.That(again.Created, Is.False);
+        }
+
+        [Test]
         public void 初回の更新で管理ルートの下にSpawnの右をXで前をZとして配置どおりの箱を作り見た目と当たり判定が同じ箱()
         {
             YakimaTankFieldLayout layout = YakimaTankFieldLayout.CreateDefault();
@@ -108,7 +129,29 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Vector3 expectedOrigin = _spawn.position + _spawn.right * YakimaTankFieldLayout.SpawnDistance + Vector3.up * YakimaTankFieldLayout.FloorLift;
             Assert.That(Vector3.Distance(field.position, expectedOrigin), Is.LessThan(Tolerance), "原点は Spawn の右 55 m、2 cm 上");
             Assert.That(Quaternion.Angle(field.rotation, _spawn.rotation), Is.LessThan(0.01f), "フィールドの +Z は Spawn の前");
-            Assert.That(field.Cast<Transform>().Select(t => t.name), Is.EqualTo(layout.Pieces.Select(p => p.Name)));
+            Assert.That(field.Cast<Transform>().Where(t => t.GetComponent<BoxCollider>() != null).Select(t => t.name), Is.EqualTo(layout.Pieces.Select(p => p.Name)));
+            var lines = field.GetComponentsInChildren<LineRenderer>();
+            Assert.That(lines.Length, Is.EqualTo(26));
+            foreach (var line in lines)
+            {
+                Assert.That(line.sharedMaterial, Is.Not.Null, line.name);
+                Assert.That(line.GetComponent<Collider>(), Is.Null, line.name);
+            }
+            for (int distance = 0; distance <= 500; distance += 50)
+            {
+                var tick = field.Find("Distance_" + distance).GetComponent<LineRenderer>();
+                Vector3 point = tick.transform.localRotation * tick.GetPosition(0);
+                Assert.That(point.z, Is.EqualTo(distance - 250).Within(Tolerance));
+            }
+            foreach (var circle in lines.Where(line => line.loop))
+            {
+                int radius = int.Parse(circle.name.Split('_')[1]);
+                for (int i = 0; i < circle.positionCount; i++)
+                {
+                    Vector3 point = circle.transform.localRotation * circle.GetPosition(i);
+                    Assert.That(new Vector2(point.x - 159, point.z).magnitude, Is.EqualTo(radius).Within(Tolerance));
+                }
+            }
             SyncedPhysics();
             foreach (YakimaTankFieldPiece piece in layout.Pieces)
             {
