@@ -193,7 +193,27 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public Vector2 Spawn;
         public Vector2 Panel;
 
+        internal sealed class Mark
+        {
+            public string Name;
+            public Vector3[] Points;
+            public float Width;
+            public bool Loop;
+            public bool Upright;
+            public Color Color;
+        }
+
+        internal readonly List<Mark> Marks = new List<Mark>();
+
         public static YakimaTankFieldLayout CreateDefault()
+        {
+            var layout = CreateLegacy();
+            layout.AddTrialArea();
+            return layout;
+        }
+
+        // 旧版と一致するシーンだけを自動で移行するため、旧配置も再現できるようにする。
+        internal static YakimaTankFieldLayout CreateLegacy()
         {
             const float w = DriveWidth * 0.5f;
             const float l = DriveLength * 0.5f;
@@ -311,6 +331,89 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return layout;
         }
 
+        private void AddTrialArea()
+        {
+            const float west = DriveWidth / 2 + WallThickness;
+            const float east = west + 320;
+            const float length = 300;
+            const float height = 3;
+            float run = height / Mathf.Tan(BermSlope * Mathf.Deg2Rad);
+            Piece("Wall_East").Size.z = 48;
+            Box("TrialFloor", YakimaTankFieldPieceKind.Floor, west, east, -length, length, -FloorThickness, 0);
+            Box("TrialEast", YakimaTankFieldPieceKind.Wall, east, east + WallThickness, -length, length, 0, WallHeight);
+
+            var blue = new Color32(6, 46, 107, 255);
+            var orange = new Color32(242, 71, 6, 255);
+            foreach (int side in new[] { -1, 1 })
+            {
+                string end = side < 0 ? "South" : "North";
+                float edge = side * length;
+                Box("TrialWest_" + end, YakimaTankFieldPieceKind.Wall, west - WallThickness, west,
+                    side < 0 ? -length : 65, side < 0 ? -65 : length, 0, WallHeight);
+                // 64〜65 m は既存の南北端の壁がふさぐ。
+                Box("TrialGate_" + end, YakimaTankFieldPieceKind.Wall, west - WallThickness, west,
+                    side < 0 ? -64 : 48, side < 0 ? -48 : 64, 0, WallHeight);
+                Box("TrialEnd_" + end, YakimaTankFieldPieceKind.Wall, west - WallThickness, east + WallThickness,
+                    edge - (side < 0 ? WallThickness : 0), edge + (side > 0 ? WallThickness : 0), 0, WallHeight);
+                float z = side * 150;
+                Box("Hill_" + end, YakimaTankFieldPieceKind.Plateau, 274, 294, z - 10, z + 10, 0, height);
+                Ramp("Approach_" + end, 274, 294, z - 10 - run, z - 10, height);
+                Ramp("Exit_" + end, 274, 294, z + 10 + run, z + 10, height);
+                for (int i = 0; i < 5; i++)
+                {
+                    float station = side * (130 + i * 30);
+                    // 立体の目印は車両から見え、接触しても挙動に干渉しない。
+                    Line($"Slalom_{end}_{i}", orange, 1.2f, new Vector3(159, 0, station), new Vector3(159, 3, station)).Upright = true;
+                }
+                float x = 329 + side * 20;
+                Line("Lane_" + end, blue, 0.35f, Road(x, -250), Road(x, 250));
+            }
+
+            for (int radius = 25; radius <= 75; radius += 25)
+            {
+                var circle = new Vector3[128];
+                for (int i = 0; i < circle.Length; i++)
+                {
+                    float angle = 2 * Mathf.PI * i / circle.Length;
+                    circle[i] = Road(159 + radius * Mathf.Cos(angle), radius * Mathf.Sin(angle));
+                }
+                Line("Turn_" + radius, blue, 0.45f, circle).Loop = true;
+            }
+
+            for (int distance = 0; distance <= 500; distance += 50)
+            {
+                float z = distance - 250;
+                bool major = distance % 100 == 0;
+                Line("Distance_" + distance, major ? orange : blue, major ? 0.8f : 0.4f, Road(309, z), Road(349, z));
+            }
+        }
+
+        private static Vector3 Road(float x, float z) => new Vector3(x, 0.025f, z);
+
+        private Mark Line(string name, Color color, float width, params Vector3[] points)
+        {
+            var mark = new Mark { Name = name, Color = color, Width = width, Points = points };
+            Marks.Add(mark);
+            return mark;
+        }
+
+        private IEnumerable<string> CheckTrialArea()
+        {
+            if (Marks.Count == 0) yield break;
+            var clear = new[]
+            {
+                Rect.MinMaxRect(309, -300, 349, 300),
+                Rect.MinMaxRect(59, -100, 259, 100),
+                Rect.MinMaxRect(35, 24, 349, 48),
+                Rect.MinMaxRect(35, -48, 349, -24)
+            };
+            foreach (var piece in Pieces.Where(p => p.Kind != YakimaTankFieldPieceKind.Floor))
+            {
+                if (clear.Any(area => area.Overlaps(piece.Footprint)))
+                    yield return piece.Name + " が試走用の平地か出入口に重なっています。";
+            }
+        }
+
         public YakimaTankFieldPiece Piece(string name)
         {
             return Pieces.FirstOrDefault(p => p.Name == name);
@@ -320,7 +423,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public List<string> Validate()
         {
             return CheckPassages().Concat(CheckLoops()).Concat(CheckSlots()).Concat(CheckSightLines()).Concat(CheckShelter())
-                .Concat(CheckWalkPaths()).Concat(CheckBerm()).Concat(CheckSymmetry()).ToList();
+                .Concat(CheckWalkPaths()).Concat(CheckBerm()).Concat(CheckSymmetry()).Concat(CheckTrialArea()).ToList();
         }
 
         /// <summary>通路の幅が試験車 2 台分と 2 m 以上で、通さない箱が通路に入り込んでいない。</summary>
@@ -634,18 +737,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>X が xMin〜xMax、上面が footZ（高さ 0）から crestZ（盛土の高さ）へ上る板。</summary>
-        private void Ramp(string name, float xMin, float xMax, float footZ, float crestZ)
+        private void Ramp(string name, float xMin, float xMax, float footZ, float crestZ, float height = BermHeight)
         {
             float radians = BermSlope * Mathf.Deg2Rad;
             float pitch = crestZ > footZ ? -BermSlope : BermSlope;
             Quaternion rotation = Quaternion.Euler(pitch, 0f, 0f);
-            var top = new Vector3((xMin + xMax) * 0.5f, BermHeight * 0.5f, (footZ + crestZ) * 0.5f);
+            var top = new Vector3((xMin + xMax) * 0.5f, height * 0.5f, (footZ + crestZ) * 0.5f);
             Pieces.Add(new YakimaTankFieldPiece
             {
                 Name = name,
                 Kind = YakimaTankFieldPieceKind.Ramp,
                 Center = top - rotation * Vector3.up * (RampThickness * 0.5f),
-                Size = new Vector3(xMax - xMin, RampThickness, BermHeight / Mathf.Sin(radians)),
+                Size = new Vector3(xMax - xMin, RampThickness, height / Mathf.Sin(radians)),
                 Pitch = pitch
             });
         }

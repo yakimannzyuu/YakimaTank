@@ -93,6 +93,55 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 .Count(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == typeof(YakimaTankVehicle));
         }
 
+        [UnityTest]
+        public IEnumerator 既存の配置を保って壁の内側に南北各三台を置き再更新できる()
+        {
+            var second = _workspace.CreateSettings(_settings.modelPrefab, "Second");
+            second.outputPrefabPath = _settings.outputPrefabPath;
+            var first = YakimaTankScenePlacement.Place(_settings, _scene);
+            var other = YakimaTankScenePlacement.Place(second, _scene);
+            Assert.That(other.Succeeded, Is.True, other.Error);
+            var field = YakimaTankFieldPlacement.Ensure(_scene);
+            Assert.That(field.Succeeded, Is.True, field.Error);
+            var before = _settings.placementPosition;
+            var fleet = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(fleet.Succeeded, Is.True, fleet.Error);
+            Assert.That(VehicleCount(), Is.EqualTo(6));
+            Assert.That(_settings.placementPosition, Is.EqualTo(before));
+            string path = _workspace.Folder + "/Six.unity";
+            Assert.That(EditorSceneManager.SaveScene(_scene, path), Is.True);
+            fleet.CommitFieldSettings();
+            Assert.That(first.Instance, Is.SameAs(fleet.Instance));
+            Assert.That(other.Instance.transform.position, Is.EqualTo(second.placementPosition));
+            var vehicles = YakimaTankSceneRegistry.FindVehicles(_scene);
+            foreach (var slot in YakimaTankFieldLayout.CreateDefault().Slots)
+            {
+                var car = vehicles.Single(v =>
+                {
+                    Vector3 local = field.Field.transform.InverseTransformPoint(v.transform.position);
+                    return Vector2.Distance(new Vector2(local.x, local.z), slot.Position) < 0.001f;
+                });
+                Assert.That(Quaternion.Angle(car.transform.rotation, field.Rotation * Quaternion.Euler(0, slot.Yaw, 0)), Is.LessThan(0.01f));
+            }
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+            var repeat = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(repeat.Succeeded, Is.True, repeat.Error);
+            Assert.That(YakimaTankSceneRegistry.FindVehicles(_scene), Is.EqualTo(vehicles));
+            string firstPath = AssetDatabase.GetAssetPath(_settings);
+            string secondPath = AssetDatabase.GetAssetPath(second);
+            yield return TestWorkspace.WaitForDelayCalls();
+            _scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+            _settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(firstPath);
+            second = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(secondPath);
+            var reload = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(reload.Succeeded, Is.True, reload.Error);
+            Assert.That(reload.Changes, Is.Empty);
+            Assert.That(VehicleCount(), Is.EqualTo(6));
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+            reload.Instance.transform.parent.position += Vector3.right;
+            Assert.That(YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene).Succeeded, Is.False);
+        }
+
         [Test]
         public void 初回はSpawnの前方の床の上に置き位置を設定に保存する()
         {
