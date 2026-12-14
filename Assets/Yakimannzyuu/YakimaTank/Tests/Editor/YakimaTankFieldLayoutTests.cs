@@ -14,6 +14,45 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 試走区画の直線と広場は平らで両側の開口から走り込める()
+        {
+            var layout = YakimaTankFieldLayout.CreateDefault();
+            Assert.That(layout.Piece("TrialFloor").Footprint, Is.EqualTo(Rect.MinMaxRect(49, -300, 369, 300)));
+            var clear = new[]
+            {
+                Rect.MinMaxRect(309, -300, 349, 300),
+                Rect.MinMaxRect(59, -100, 259, 100),
+                Rect.MinMaxRect(35, 24, 309, 48),
+                Rect.MinMaxRect(35, -48, 309, -24)
+            };
+            foreach (Rect area in clear)
+            {
+                Assert.That(layout.Pieces.Where(p => p.Kind != YakimaTankFieldPieceKind.Floor &&
+                    area.Overlaps(p.Footprint)).Select(p => p.Name), Is.Empty);
+            }
+
+            Assert.That(layout.Pieces.Count(p => p.Kind == YakimaTankFieldPieceKind.Plateau &&
+                p.Size == new Vector3(20, 3, 20)), Is.EqualTo(2));
+            var walls = layout.Pieces.Where(p => p.Kind == YakimaTankFieldPieceKind.Wall).Select(p => p.Footprint).ToArray();
+            for (float z = -299.5f; z < 300; z++)
+            {
+                Assert.That(walls.Count(w => w.Contains(new Vector2(369.5f, z))), Is.EqualTo(1));
+                bool gate = Mathf.Abs(z) > 24 && Mathf.Abs(z) < 48;
+                Assert.That(walls.Count(w => w.Contains(new Vector2(48.5f, z))), Is.EqualTo(gate ? 0 : 1));
+            }
+            foreach (int side in new[] { -1, 1 })
+            {
+                for (float x = 48.5f; x < 370; x++)
+                    Assert.That(walls.Count(w => w.Contains(new Vector2(x, side * 300.5f))), Is.EqualTo(1));
+                var stations = layout.Marks.Where(m => m.Upright && m.Points[0].z * side > 0)
+                    .Select(m => m.Points[0].z * side);
+                Assert.That(stations, Is.EqualTo(new float[] { 130, 160, 190, 220, 250 }));
+            }
+            layout.Piece("TrialEast").Center = new Vector3(330, 1.5f, 0);
+            Assert.That(layout.Validate(), Is.Not.Empty);
+        }
+
+        [Test]
         public void 既定の配置は確かめで問題が出ない()
         {
             YakimaTankFieldLayout layout = YakimaTankFieldLayout.CreateDefault();
@@ -182,8 +221,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 盛土は外周の一部で高さ1点5m勾配8度以下で坂の上下の端が床と上面に継ぎ目なくつながる()
         {
             YakimaTankFieldLayout layout = YakimaTankFieldLayout.CreateDefault();
-            YakimaTankFieldPiece top = layout.Pieces.Single(p => p.Kind == YakimaTankFieldPieceKind.Plateau);
-            YakimaTankFieldPiece[] ramps = layout.Pieces.Where(p => p.Kind == YakimaTankFieldPieceKind.Ramp).ToArray();
+            YakimaTankFieldPiece top = layout.Pieces.Single(p => p.Name == "Berm_Top");
+            YakimaTankFieldPiece[] ramps = layout.Pieces.Where(p => p.Kind == YakimaTankFieldPieceKind.Ramp && p.Name.StartsWith("Berm_")).ToArray();
 
             Assert.That(top.Bounds.max.y, Is.EqualTo(1.5f).Within(Tolerance));
             Assert.That(top.Footprint.xMax, Is.EqualTo(layout.DriveArea.xMax).Within(Tolerance), "外周の壁に沿う");

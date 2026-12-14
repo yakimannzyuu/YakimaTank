@@ -41,7 +41,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// 設定の側も枠の名前と姿勢へ移すので、単体配置を後から呼んでも車両が増えない。
     /// 車両インスタンスの手の変更・追加物・パネルの不整合・管理外の車両・別 Prefab の車両・枠数を超える既存車両は、
     /// 事前の確かめで見つけて、何も変えずに止める。適用後の確かめで問題が出た場合は変更が残るので、呼び出し側は保存しない。
-    /// 巡回ルートの結線は Bot 実装の担当で、ここでは扱わない。フィールド自体の有無と手の変更は見ない
+    /// 巡回ルートの結線は Bot 実装の担当で、ここでは扱わない。
+    /// 2 つの設定で両軍を置く <see cref="YakimaTankScenePlacement.PlaceFieldVehicles"/> とは別の入口で、
+    /// どちらを正にするかは未決定（2026-12-14 時点）。同じシーンへ両方を続けて呼ぶことは想定していない。フィールド自体の有無と手の変更は見ない
     /// （台数を差し替える試験と単体配置を独立に保つため）。開発ワールドの更新（配線はローカル側）は、
     /// フィールド（<see cref="YakimaTankFieldPlacement.Ensure(Scene)"/>）→ これ → 全車両リセットのパネル →
     /// 一覧の確かめ（<see cref="YakimaTankSceneRegistry.Check"/>）の順に呼ぶ。シーンの保存は呼び出し側が行う。
@@ -170,7 +172,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     result.Conflicts.Add($"{plan.Container.name} が非表示になっています。");
                 }
 
-                YakimaTankScenePlacement.CheckContainer(plan.Container, prefab, settings.outputPrefabPath, result.Conflicts);
+                YakimaTankScenePlacement.CheckContainer(plan.Container, prefab, result.Conflicts);
                 plan.Instance = YakimaTankScenePlacement.FindVehicleInstance(plan.Container, prefab);
                 if (plan.Instance != null && !plan.Instance.activeInHierarchy)
                 {

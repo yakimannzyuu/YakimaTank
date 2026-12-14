@@ -76,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Assets/YakimaTankDev/DevTool
 | `generate` | `{"settings":"…"}` | 作った・変えたアセット、検証の結果 |
 | `play-enter` / `play-exit` | なし | AI が始めた Play かどうか |
 | `apply-settings-and-reset` | `{"settings":"…","placementId":"…","method":"reapply","values":{…}}` | 対象の車両と書いた作業値 |
-| `update-world` | `{"settings":"…","scene":"Assets/…/x.unity","template":"Assets/Scenes/VRCDefaultWorldScene.unity"}` | 対象シーン・配置 ID・変更の一覧 |
+| `update-world` | `{"settings":"…","scene":"Assets/…/x.unity","template":"Assets/Scenes/VRCDefaultWorldScene.unity"}` | 対象シーン・配置 ID・変更の一覧。開発用の6台配置には `secondSettings` にもう一方の設定アセットのパスを指定する。`settings` が南、`secondSettings` が北。両方の生成 Prefab が必要。省略時は従来の単体配置 |
 | `build-world` | `{"scene":"…","platform":"StandaloneWindows64"}` | SDK の検証とローカルビルドの結果、成果物の場所とハッシュ |
 | `ensure-program-assets` | なし | 作った program asset |
 | `apply-clientsim-audio` | なし | ClientSim が求める音の設定だけを合わせた結果と、変わった ProjectSettings。プラグインがなければ環境の問題として止める |
