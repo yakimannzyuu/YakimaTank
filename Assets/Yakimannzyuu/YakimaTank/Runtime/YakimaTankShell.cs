@@ -92,6 +92,16 @@ namespace Yakimannzyuu.YakimaTank
                 for (int index = 0; index < count; index++)
                 {
                     Collider hitCollider = hits[index].collider;
+                    if (!Utilities.IsValid(hitCollider))
+                    {
+                        // collider が null の当たりは無視する（#58）。距離を最大にして選ばれないようにする。
+                        _distances[index] = float.MaxValue;
+                        _solids[index] = false;
+                        _targets[index] = false;
+                        _hitboxes[index] = null;
+                        continue;
+                    }
+
                     bool trigger = hitCollider.isTrigger;
                     YakimaTankHitbox hitbox = trigger ? hitCollider.GetComponent<YakimaTankHitbox>() : null;
                     _distances[index] = hits[index].distance;
