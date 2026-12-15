@@ -5,6 +5,12 @@
     },
     "com.tsvrc.udon-test-kit": {
       "version": "1.1.0"
+    },
+    "net.kwxxw.yama-stream": {
+      "version": "1.5.20"
+    },
+    "net.ureishi.qvpen": {
+      "version": "3.3.15"
     }
   },
   "locked": {
@@ -22,6 +28,18 @@
       "version": "1.1.0",
       "dependencies": {
         "com.vrchat.worlds": "^3.10.5"
+      }
+    },
+    "net.kwxxw.yama-stream": {
+      "version": "1.5.20",
+      "dependencies": {
+        "com.vrchat.worlds": ">=3.7.1"
+      }
+    },
+    "net.ureishi.qvpen": {
+      "version": "3.3.15",
+      "dependencies": {
+        "com.vrchat.worlds": "^3.5.0"
       }
     }
   }
