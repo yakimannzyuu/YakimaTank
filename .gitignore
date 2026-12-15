@@ -13,6 +13,9 @@
 /Packages/com.vrchat.*/
 # 開発用（テスト）。版は vpm-manifest.json、取得元は Docs/04_Development/ai-workflow.md
 /Packages/com.tsvrc.udon-test-kit/
+# 開発ワールド用（動画プレイヤー・QVペン）。版は vpm-manifest.json、取得元は Docs/04_Development/ai-workflow.md
+/Packages/net.kwxxw.yama-stream/
+/Packages/net.ureishi.qvpen/
 
 # ---- Unity が生成するもの ----
 /[Ll]ibrary/

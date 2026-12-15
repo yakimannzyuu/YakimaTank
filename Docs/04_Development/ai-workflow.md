@@ -121,10 +121,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Assets/YakimaTankDev/DevTool
 
 - 非公開メモ（`Docs/00_Memo/`）の内容を公開するファイルに写すときは、ユーザーに確かめる。
 
-## 7. Udon Test Kit
+## 7. 開発用の依存（Udon Test Kit・動画プレイヤー・QVペン）
 
 - 開発用の依存。版は `Packages/vpm-manifest.json`（1.1.0）。本体（`Packages/com.tsvrc.udon-test-kit/`）は Git に入れない。
 - 取得元：TsVRC の VPM リポジトリ（[導入の手順](https://tsvrc.com/docs/install-a-package)）または [GitHub の Releases](https://github.com/tsvrc/udon-test-kit/releases)。VCC にリポジトリを足してから Resolve すると戻る。
+- 開発ワールド用の依存（動画プレイヤー・QVペン）。版は `Packages/vpm-manifest.json`（`net.kwxxw.yama-stream` 1.5.20、`net.ureishi.qvpen` 3.3.15）。本体（`Packages/net.kwxxw.yama-stream/`、`Packages/net.ureishi.qvpen/`）は Git に入れない。
+- 取得元：YamaPlayer は Yamadev の VPM リポジトリ（`https://vpm.kwxxw.net/index.json`）、QvPen は ureishi の VPM リポジトリ（`https://vpm.ureishi.net/repos.json`）。VCC にリポジトリを足してから Resolve すると戻る。
 - Kit を使うテストの asmdef は、Kit があるときだけコンパイルされる（`versionDefines` と `defineConstraints`）。Kit のない導入先でも製品はコンパイルできる。
 - VRChat SDK のパネル（Builder のタブ）を開いたまま EditMode のテストを流すと、ワールドの記述子のないシーンで SDK が例外を出し、そのログでテストが失敗する。テストはパネルを閉じて流す。
 - ClientSim の中の PlayMode テストは、ClientSim のプロジェクト設定の確認が通っていないと失敗する。このリポジトリでは `ProjectSettings/AudioManager.asset` の空間化と Ambisonic のデコーダーを `OculusSpatializer`（VRChat SDK に同梱）にしてある。ほかのプロジェクトで流すときは、Kit のメニュー（Tools → TsVRC → Udon Test Kit → Fix ClientSim Project Settings）で合わせる。
