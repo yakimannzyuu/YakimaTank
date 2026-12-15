@@ -124,9 +124,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(Quaternion.Angle(car.transform.rotation, field.Rotation * Quaternion.Euler(0, slot.Yaw, 0)), Is.LessThan(0.01f));
             }
             Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+            AssertFleetSlotOrder(YakimaTankFieldLayout.CreateDefault());
             var repeat = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
             Assert.That(repeat.Succeeded, Is.True, repeat.Error);
             Assert.That(YakimaTankSceneRegistry.FindVehicles(_scene), Is.EqualTo(vehicles));
+            string[] ids = ManagedRoot().GetComponentsInChildren<Transform>(true)
+                .Select(t => GlobalObjectId.GetGlobalObjectIdSlow(t.gameObject).ToString()).ToArray();
             string firstPath = AssetDatabase.GetAssetPath(_settings);
             string secondPath = AssetDatabase.GetAssetPath(second);
             yield return TestWorkspace.WaitForDelayCalls();
@@ -138,6 +141,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(reload.Changes, Is.Empty);
             Assert.That(VehicleCount(), Is.EqualTo(6));
             Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+            AssertFleetSlotOrder(YakimaTankFieldLayout.CreateDefault());
+            Assert.That(ManagedRoot().GetComponentsInChildren<Transform>(true)
+                    .Select(t => GlobalObjectId.GetGlobalObjectIdSlow(t.gameObject).ToString()),
+                Is.EqualTo(ids), "作り直さず同じ物");
             reload.Instance.transform.parent.position += Vector3.right;
             Assert.That(YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene).Succeeded, Is.False);
         }
@@ -1086,5 +1093,443 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(outside.Succeeded, Is.False, "パネルの外の受付を通した");
             Assert.That(outside.Error, Does.Contain("パネルの外"), outside.Error);
         }
+        // ---- 6 台配置（PlaceFieldVehicles。単一設定の入口は廃止し、厳しい事前チェックと試験観点を取り込んだ） ----
+
+        private YakimaTankSetupSettings SecondSettings()
+        {
+            var second = _workspace.CreateSettings(_settings.modelPrefab, "Second");
+            second.outputPrefabPath = _settings.outputPrefabPath;
+            return second;
+        }
+
+        private Transform ManagedRoot()
+        {
+            return _scene.GetRootGameObjects().SingleOrDefault(g => g.name == YakimaTankScenePlacement.RootName)?.transform;
+        }
+
+        private Transform Holder(string placementId)
+        {
+            return ManagedRoot()?.Find(YakimaTankScenePlacement.ContainerName(placementId));
+        }
+
+        private string FleetSnapshot()
+        {
+            Transform managed = ManagedRoot();
+            if (managed == null)
+            {
+                return "(管理用のルートなし)";
+            }
+
+            return string.Join("\n", managed.GetComponentsInChildren<Transform>(true).Select(t =>
+                YakimaTankModelPaths.GetPath(t, null) + "|" + t.position.ToString("F4") + t.rotation.ToString("F4") +
+                "|" + t.childCount + "|" + t.gameObject.activeSelf));
+        }
+
+        private static YakimaTankFieldLayout LayoutWithSlots(params YakimaTankFieldSlot[] slots)
+        {
+            YakimaTankFieldLayout layout = YakimaTankFieldLayout.CreateDefault();
+            layout.Slots.Clear();
+            layout.Slots.AddRange(slots);
+            return layout;
+        }
+
+        private PlacementResult PlaceFleet(YakimaTankSetupSettings second, YakimaTankFieldLayout layout = null)
+        {
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True, "前提：フィールドがある");
+            PlacementResult result = layout == null
+                ? YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene)
+                : YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene, layout);
+            Assert.That(result.Succeeded, Is.True, result.Error + " " + string.Join(" / ", result.Conflicts));
+            result.CommitFieldSettings();
+            return result;
+        }
+
+        /// <summary>一覧の順が枠順で、各入れ物に自車を指すパネルが 1 枚あること。</summary>
+        private void AssertFleetSlotOrder(YakimaTankFieldLayout layout)
+        {
+            Transform field = ManagedRoot().Find(YakimaTankFieldPlacement.FieldName);
+            List<YakimaTankVehicleSync> listed = YakimaTankSceneRegistry.FindVehicles(_scene);
+            Assert.That(listed, Has.Count.EqualTo(layout.Slots.Count), "一覧の台数");
+            Assert.That(YakimaTankSceneRegistry.FindRegistries(_scene).Single().vehicles, Is.EqualTo(listed),
+                "一覧の配列も枠順");
+            for (int i = 0; i < layout.Slots.Count; i++)
+            {
+                YakimaTankFieldSlot slot = layout.Slots[i];
+                Vector3 local = field.InverseTransformPoint(listed[i].transform.position);
+                Assert.That(Vector2.Distance(new Vector2(local.x, local.z), slot.Position), Is.LessThan(0.001f),
+                    $"一覧の {i} 番目が枠 {slot.Name} の車両でない");
+                Transform holder = listed[i].transform;
+                while (holder.parent != ManagedRoot())
+                {
+                    holder = holder.parent;
+                }
+                List<GameObject> panels = holder.Cast<Transform>().Select(t => t.gameObject)
+                    .Where(g => YakimaTankDebugPanelPlacement.IsPanel(g)).ToList();
+                Assert.That(panels, Has.Count.EqualTo(1), slot.Name + " のパネルは 1 枚");
+                GameObject vehicleRoot = holder.Cast<Transform>().Select(t => t.gameObject)
+                    .Single(g => !YakimaTankDebugPanelPlacement.IsPanel(g));
+                Assert.That(YakimaTankDebugPanelPlacement.PointsTo(panels[0], vehicleRoot), Is.True,
+                    slot.Name + " のパネルが自車を指す");
+            }
+        }
+
+        [Test]
+        public void 初回は2設定で両軍3台ずつを置きパネルと一覧を枠順にし二回目は変更なし()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+
+            Assert.That(VehicleCount(), Is.EqualTo(6));
+            Assert.That(_settings.placementId, Is.Not.Empty, "A 軍先頭車の配置 ID");
+            Assert.That(second.placementId, Is.Not.Empty, "B 軍先頭車の配置 ID");
+            Assert.That(Holder(_settings.placementId), Is.Not.Null, "A1 の入れ物");
+            Assert.That(Holder(_settings.placementId + "_A2"), Is.Not.Null, "A2 の入れ物");
+            Assert.That(Holder(second.placementId + "_B3"), Is.Not.Null, "B3 の入れ物");
+            AssertFleetSlotOrder(YakimaTankFieldLayout.CreateDefault());
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+
+            List<YakimaTankVehicleSync> before = YakimaTankSceneRegistry.FindVehicles(_scene);
+            PlacementResult repeat = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(repeat.Succeeded, Is.True, repeat.Error + " " + string.Join(" / ", repeat.Conflicts));
+            Assert.That(repeat.Changes, Is.Empty, "二回目は何も書き換えない");
+            Assert.That(YakimaTankSceneRegistry.FindVehicles(_scene), Is.EqualTo(before), "車両は同じ物");
+        }
+
+        [Test]
+        public void 競合があれば欠けた枠も作らず何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            Object.DestroyImmediate(Holder(second.placementId + "_B3").gameObject);
+            new GameObject("Extra").transform.SetParent(Holder(_settings.placementId), false);
+            string before = FleetSnapshot();
+            string firstId = _settings.placementId;
+            string secondId = second.placementId;
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("Extra")), Is.True, string.Join(" / ", result.Conflicts));
+            Assert.That(Holder(secondId + "_B3"), Is.Null, "欠けた枠を作り直さない");
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+            Assert.That(_settings.placementId, Is.EqualTo(firstId), "設定も変えない");
+            Assert.That(second.placementId, Is.EqualTo(secondId), "設定も変えない");
+        }
+
+        [Test]
+        public void 管理の外の車両があれば何も作らずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True, "前提：フィールドがある");
+            var unmanaged = (GameObject)PrefabUtility.InstantiatePrefab(
+                AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), _scene);
+            unmanaged.transform.position = new Vector3(20f, 1f, 20f);
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("管理の外")), Is.True, string.Join(" / ", result.Conflicts));
+            Assert.That(VehicleCount(), Is.EqualTo(1), "車両を作らない");
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 同期のない車両も管理外として止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            UdonSharpUndo.AddComponent<YakimaTankVehicle>(new GameObject("SyncLess"));
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("同期の Udon がない")), Is.True,
+                string.Join(" / ", result.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 枠の入れ物が重なっていれば何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            Transform duplicate = Object.Instantiate(Holder(_settings.placementId).gameObject, ManagedRoot()).transform;
+            duplicate.name = Holder(_settings.placementId).name;
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("重複")), Is.True, string.Join(" / ", result.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 対応枠のない入れ物があれば何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            var extra = new GameObject(YakimaTankScenePlacement.ContainerName("legacy")).transform;
+            extra.SetParent(ManagedRoot(), false);
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(
+                AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), _scene);
+            instance.transform.SetParent(extra, false);
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("対応する開始枠がありません")), Is.True,
+                string.Join(" / ", result.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 枠の中が別のPrefabなら何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            Transform holder = Holder(_settings.placementId + "_A2");
+            GameObject vehicle = holder.Cast<Transform>().Select(t => t.gameObject)
+                .Single(g => !YakimaTankDebugPanelPlacement.IsPanel(g));
+            Object.DestroyImmediate(vehicle);
+            var other = (GameObject)PrefabUtility.InstantiatePrefab(_settings.modelPrefab, _scene);
+            other.transform.SetParent(holder, false);
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("インスタンス")), Is.True,
+                string.Join(" / ", result.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 非表示の入れ物やパネルがあれば何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            Transform holder = Holder(_settings.placementId + "_A2");
+            holder.gameObject.SetActive(false);
+            string before = FleetSnapshot();
+
+            PlacementResult hidden = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(hidden.Succeeded, Is.False);
+            Assert.That(hidden.Conflicts.Any(c => c.Contains("非表示")), Is.True, string.Join(" / ", hidden.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+
+            holder.gameObject.SetActive(true);
+            GameObject panel = Holder(second.placementId).Cast<Transform>().Select(t => t.gameObject)
+                .Single(g => YakimaTankDebugPanelPlacement.IsPanel(g));
+            panel.SetActive(false);
+            before = FleetSnapshot();
+            PlacementResult hiddenPanel = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(hiddenPanel.Succeeded, Is.False);
+            Assert.That(hiddenPanel.Conflicts.Any(c => c.Contains("デバッグ UI が非表示")), Is.True,
+                string.Join(" / ", hiddenPanel.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void パネルの大きさが手で変えられていれば何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            GameObject panel = Holder(_settings.placementId).Cast<Transform>().Select(t => t.gameObject)
+                .Single(g => YakimaTankDebugPanelPlacement.IsPanel(g));
+            panel.transform.localScale = panel.transform.localScale * 2f;
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("デバッグ UI の大きさ")), Is.True,
+                string.Join(" / ", result.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 一覧が2個あれば何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            UdonSharpUndo.AddComponent<YakimaTankVehicleRegistry>(new GameObject("ExtraRegistry"));
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("一覧が 2 個以上")), Is.True,
+                string.Join(" / ", result.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 枠が2台でも台数を固定せずに置ける()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankFieldLayout two = LayoutWithSlots(
+                new YakimaTankFieldSlot { Name = "X1", Team = YakimaTankFieldTeam.A, Position = new Vector2(-10f, -48f), Yaw = 0f },
+                new YakimaTankFieldSlot { Name = "Y1", Team = YakimaTankFieldTeam.B, Position = new Vector2(10f, 48f), Yaw = 180f });
+            PlaceFleet(second, two);
+            Assert.That(VehicleCount(), Is.EqualTo(2));
+            AssertFleetSlotOrder(two);
+        }
+
+        [Test]
+        public void 枠が7台でも台数を固定せずに置ける()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankFieldSlot[] slots = Enumerable.Range(0, 7).Select(i => new YakimaTankFieldSlot
+            {
+                Name = (i < 4 ? "A" : "B") + (i % 4 + 1),
+                Team = i < 4 ? YakimaTankFieldTeam.A : YakimaTankFieldTeam.B,
+                Position = new Vector2(-30f + i * 10f, i < 4 ? -48f : 48f),
+                Yaw = i < 4 ? 0f : 180f
+            }).ToArray();
+            YakimaTankFieldLayout layout = LayoutWithSlots(slots);
+            PlaceFleet(second, layout);
+            Assert.That(VehicleCount(), Is.EqualTo(7));
+            AssertFleetSlotOrder(layout);
+        }
+
+        [Test]
+        public void 配置の枠を動かすと先頭車以外も追随する()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankFieldLayout before = LayoutWithSlots(
+                new YakimaTankFieldSlot { Name = "X1", Team = YakimaTankFieldTeam.A, Position = new Vector2(-10f, -48f), Yaw = 0f },
+                new YakimaTankFieldSlot { Name = "X2", Team = YakimaTankFieldTeam.A, Position = new Vector2(0f, -48f), Yaw = 0f },
+                new YakimaTankFieldSlot { Name = "Y1", Team = YakimaTankFieldTeam.B, Position = new Vector2(10f, 48f), Yaw = 180f });
+            PlaceFleet(second, before);
+            Transform holder = Holder(_settings.placementId + "_X2");
+            Vector3 position = holder.position;
+            Vector3 leadPosition = Holder(_settings.placementId).position;
+
+            YakimaTankFieldLayout after = LayoutWithSlots(
+                new YakimaTankFieldSlot { Name = "X1", Team = YakimaTankFieldTeam.A, Position = new Vector2(-10f, -48f), Yaw = 0f },
+                new YakimaTankFieldSlot { Name = "X2", Team = YakimaTankFieldTeam.A, Position = new Vector2(5f, -48f), Yaw = 0f },
+                new YakimaTankFieldSlot { Name = "Y1", Team = YakimaTankFieldTeam.B, Position = new Vector2(10f, 48f), Yaw = 180f });
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene, after);
+
+            Assert.That(result.Succeeded, Is.True, result.Error + " " + string.Join(" / ", result.Conflicts));
+            Assert.That(Vector3.Distance(holder.position, position), Is.EqualTo(5f).Within(0.001f),
+                "枠の移動分だけ車両も動く");
+            Assert.That(Holder(_settings.placementId).position, Is.EqualTo(leadPosition), "先頭車は動かない");
+            AssertFleetSlotOrder(after);
+        }
+
+        [Test]
+        public void 生成し直して再実行しても6台とパネルと一覧順が保たれる()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            List<YakimaTankVehicleSync> vehicles = YakimaTankSceneRegistry.FindVehicles(_scene);
+            List<GameObject> panels = ManagedRoot().GetComponentsInChildren<Transform>(true)
+                .Select(t => t.gameObject).Where(g => YakimaTankDebugPanelPlacement.IsPanel(g)).ToList();
+            Assert.That(YakimaTankSetupService.Generate(_settings).Succeeded, Is.True, "前提：生成し直せる");
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.True, result.Error + " " + string.Join(" / ", result.Conflicts));
+            Assert.That(YakimaTankSceneRegistry.FindVehicles(_scene), Is.EqualTo(vehicles), "車両は同じ物");
+            Assert.That(ManagedRoot().GetComponentsInChildren<Transform>(true)
+                    .Select(t => t.gameObject).Where(g => YakimaTankDebugPanelPlacement.IsPanel(g)).ToList(),
+                Is.EqualTo(panels), "パネルは同じ物");
+            AssertFleetSlotOrder(YakimaTankFieldLayout.CreateDefault());
+        }
+
+
+        /// <summary>デバッグ UI の Prefab のインスタンスを入れ物に置く。vehicleRoot が null なら車両を指定しない。</summary>
+        private static GameObject AddFleetPanel(Transform container, GameObject vehicleRoot)
+        {
+            GameObject prefab = YakimaTankDebugPanelPlacement.LoadPrefab();
+            Assert.That(prefab, Is.Not.Null, "デバッグ UI の Prefab がない");
+            var panel = (GameObject)PrefabUtility.InstantiatePrefab(prefab, container.gameObject.scene);
+            panel.transform.SetParent(container, false);
+            UdonBehaviour udon = YakimaTankRuntimeValues.FindBehaviour(panel, typeof(YakimaTankDebugPanel));
+            var proxy = (YakimaTankDebugPanel)UdonSharpEditorUtility.GetProxyBehaviour(udon);
+            proxy.vehicle = vehicleRoot == null
+                ? null
+                : (YakimaTankVehicle)UdonSharpEditorUtility.GetProxyBehaviour(YakimaTankRuntimeValues.FindVehicle(vehicleRoot));
+            UdonSharpEditorUtility.CopyProxyToUdon(proxy);
+            return panel;
+        }
+
+        [Test]
+        public void 別の車両を指すパネルがあれば何も変えずに止める()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            Transform holder = Holder(_settings.placementId + "_A2");
+            GameObject panel = holder.Cast<Transform>().Select(t => t.gameObject)
+                .Single(g => YakimaTankDebugPanelPlacement.IsPanel(g));
+            Object.DestroyImmediate(panel);
+            GameObject leadVehicle = Holder(_settings.placementId).Cast<Transform>().Select(t => t.gameObject)
+                .Single(g => !YakimaTankDebugPanelPlacement.IsPanel(g));
+            AddFleetPanel(holder, leadVehicle);
+            string before = FleetSnapshot();
+
+            PlacementResult result = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("車両を指していません")), Is.True,
+                string.Join(" / ", result.Conflicts));
+            Assert.That(FleetSnapshot(), Is.EqualTo(before), "部分適用しない");
+        }
+
+        [Test]
+        public void 両軍で違う生成Prefabでも各軍の設定の車両を置く()
+        {
+            var second = _workspace.CreateSettings(_workspace.CreateModel("SecondTank"), "Second");
+            // CreateSettings の生成先は既定で同じ OutputPath になるので、B 軍用に分ける。
+            second.outputPrefabPath = _workspace.Folder + "/Generated/SecondVehicle.prefab";
+            Assert.That(YakimaTankSetupService.Generate(second).Succeeded, Is.True, "前提：B 軍の生成");
+            Assert.That(second.outputPrefabPath, Is.Not.EqualTo(_settings.outputPrefabPath), "前提：別の生成 Prefab");
+            PlaceFleet(second);
+
+            GameObject prefabA = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            GameObject prefabB = AssetDatabase.LoadAssetAtPath<GameObject>(second.outputPrefabPath);
+            foreach (string id in new[] { _settings.placementId, _settings.placementId + "_A2", _settings.placementId + "_A3" })
+            {
+                GameObject vehicle = Holder(id).Cast<Transform>().Select(t => t.gameObject)
+                    .Single(g => !YakimaTankDebugPanelPlacement.IsPanel(g));
+                Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(vehicle), Is.SameAs(prefabA), id);
+            }
+
+            foreach (string id in new[] { second.placementId, second.placementId + "_B2", second.placementId + "_B3" })
+            {
+                GameObject vehicle = Holder(id).Cast<Transform>().Select(t => t.gameObject)
+                    .Single(g => !YakimaTankDebugPanelPlacement.IsPanel(g));
+                Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(vehicle), Is.SameAs(prefabB), id);
+            }
+
+            AssertFleetSlotOrder(YakimaTankFieldLayout.CreateDefault());
+        }
+
+        [Test]
+        public void フィールドとリセットパネルを含む更新を2回しても2回目は変更なし()
+        {
+            YakimaTankSetupSettings second = SecondSettings();
+            PlaceFleet(second);
+            ResetPanelResult panel = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(panel.Succeeded, Is.True, panel.Error + " " + string.Join(" / ", panel.Problems));
+
+            FieldPlacementResult field = YakimaTankFieldPlacement.Ensure(_scene);
+            PlacementResult vehicles = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            ResetPanelResult panelAgain = YakimaTankResetPanelPlacement.Ensure(_scene);
+
+            Assert.That(field.Succeeded, Is.True, field.Error + " " + string.Join(" / ", field.Conflicts));
+            Assert.That(vehicles.Succeeded, Is.True, vehicles.Error + " " + string.Join(" / ", vehicles.Conflicts));
+            Assert.That(vehicles.Changes, Is.Empty, "二回目は何も書き換えない");
+            Assert.That(panelAgain.Succeeded, Is.True, panelAgain.Error + " " + string.Join(" / ", panelAgain.Problems));
+            Assert.That(panelAgain.Created, Is.False);
+            AssertFleetSlotOrder(YakimaTankFieldLayout.CreateDefault());
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+        }
+
     }
 }
