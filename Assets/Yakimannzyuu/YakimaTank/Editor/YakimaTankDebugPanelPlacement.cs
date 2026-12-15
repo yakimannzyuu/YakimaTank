@@ -45,6 +45,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return path == null ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
         }
 
+        /// <summary>
+        /// デバッグ UI の Prefab 資産そのものか。インスタンス判定の <see cref="IsPanel"/> は
+        /// 資産には使えない（IsOutermostPrefabInstanceRoot は資産では false）ので分ける。
+        /// </summary>
+        public static bool IsPanelPrefab(GameObject candidate)
+        {
+            return candidate != null && PrefabUtility.IsPartOfPrefabAsset(candidate) && PanelUdon(candidate) != null;
+        }
+
         /// <summary>デバッグ UI の Prefab のインスタンス（いちばん外側）か。</summary>
         public static bool IsPanel(GameObject candidate)
         {

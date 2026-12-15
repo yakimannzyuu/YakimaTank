@@ -1484,7 +1484,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 両軍で違う生成Prefabでも各軍の設定の車両を置く()
         {
-            var second = _workspace.CreateSettings(_workspace.CreateModel(), "Second");
+            var second = _workspace.CreateSettings(_workspace.CreateModel("SecondTank"), "Second");
+            // CreateSettings の生成先は既定で同じ OutputPath になるので、B 軍用に分ける。
+            second.outputPrefabPath = _workspace.Folder + "/Generated/SecondVehicle.prefab";
             Assert.That(YakimaTankSetupService.Generate(second).Succeeded, Is.True, "前提：B 軍の生成");
             Assert.That(second.outputPrefabPath, Is.Not.EqualTo(_settings.outputPrefabPath), "前提：別の生成 Prefab");
             PlaceFleet(second);

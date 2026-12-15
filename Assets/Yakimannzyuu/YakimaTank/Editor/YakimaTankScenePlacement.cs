@@ -266,7 +266,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             GameObject panelPrefab = YakimaTankDebugPanelPlacement.LoadPrefab();
-            if (panelPrefab == null || !YakimaTankDebugPanelPlacement.IsPanel(panelPrefab))
+            if (!YakimaTankDebugPanelPlacement.IsPanelPrefab(panelPrefab))
             {
                 result.Error = "デバッグ UI の Prefab がありません: " + YakimaTankDebugPanelPlacement.PrefabPath;
                 return result;
