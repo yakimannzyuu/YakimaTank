@@ -51,6 +51,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public const float SpawnMargin = 3f;
 
         internal const float PositionTolerance = 0.001f;
+
+        /// <summary>転輪の下端と床の上面の隙間（m）。</summary>
+        private const float FloorGap = 0.05f;
         internal const float AngleTolerance = 0.01f;
         private const float ScaleTolerance = 0.001f;
         private const int PlacementAttempts = 6;
@@ -217,42 +220,172 @@ namespace Yakimannzyuu.YakimaTank.Editor
             public YakimaTankSetupSettings Owner;
             public GameObject Prefab;
             public string Id;
+            public string SlotName;
             public Transform Holder;
+            public GameObject Instance;
             public Vector3 Position;
             public Quaternion Rotation;
         }
 
-        /// <summary>各チームの先頭車の配置 ID を維持して配置する。シーンの保存成功後に結果の CommitFieldSettings を呼ぶ。</summary>
+        /// <summary>
+        /// 6 台配置の入口（#6 F2）。各チームの先頭車の配置 ID を維持して配置する。
+        /// シーンの保存成功後に結果の CommitFieldSettings を呼ぶ。
+        /// 手の変更・追加物・パネルの不整合・非表示・管理外の車両・別 Prefab・枠の重複・対応枠のない入れ物は、
+        /// 事前の確かめで見つけて何も変えずに止める。適用後の確かめで問題が出た場合は変更が残るので、
+        /// 呼び出し側は保存しない。巡回ルートの結線は Bot 実装の担当で、ここでは扱わない。
+        /// 開発ワールドの更新（配線はローカル側）は、フィールド（<see cref="YakimaTankFieldPlacement.Ensure(Scene)"/>）→
+        /// これ → 全車両リセットのパネル → 一覧の確かめ（<see cref="YakimaTankSceneRegistry.Check"/>）の順に呼び、
+        /// シーンの保存成功後に CommitFieldSettings を呼ぶ。
+        /// </summary>
         public static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettings a, YakimaTankSetupSettings b, Scene scene)
         {
+            return PlaceFieldVehicles(a, b, scene, YakimaTankFieldLayout.CreateDefault());
+        }
+
+        /// <summary>枠の並びを差し替える入口。台数を 6 に固定しないことを試験で確かめるために分けてある。</summary>
+        internal static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettings a, YakimaTankSetupSettings b, Scene scene,
+            YakimaTankFieldLayout layout)
+        {
             var result = new PlacementResult();
-            var roots = scene.GetRootGameObjects().Where(g => g.name == RootName).ToArray();
-            Transform field = roots.Length == 1 ? roots[0].transform.Find(YakimaTankFieldPlacement.FieldName) : null;
-            if (field == null || a == null || b == null || a == b || YakimaTankDebugPanelPlacement.LoadPrefab() == null)
+            if (!scene.IsValid() || !scene.isLoaded)
             {
-                result.Error = "フィールド、異なる2つの設定、車両用パネルが必要です。";
+                result.Error = "シーンが読み込まれていません。";
                 return result;
+            }
+
+            if (a == null || b == null || a == b)
+            {
+                result.Error = "異なる2つの設定が必要です。";
+                return result;
+            }
+
+            if (layout == null || layout.Slots.Count == 0)
+            {
+                result.Error = "フィールドの開始位置（枠）がありません。";
+                return result;
+            }
+
+            GameObject panelPrefab = YakimaTankDebugPanelPlacement.LoadPrefab();
+            if (!YakimaTankDebugPanelPlacement.IsPanelPrefab(panelPrefab))
+            {
+                result.Error = "デバッグ UI の Prefab がありません: " + YakimaTankDebugPanelPlacement.PrefabPath;
+                return result;
+            }
+
+            var roots = scene.GetRootGameObjects().Where(g => g.name == RootName).ToArray();
+            if (roots.Length > 1)
+            {
+                result.Conflicts.Add($"管理用のルート {RootName} が {roots.Length} 個あります。1 つにしてください。");
+                result.Error = "シーンが自動の管理と食い違っています。変えずに止めました: " + string.Join(" / ", result.Conflicts);
+                return result;
+            }
+
+            Transform field = roots.Length == 1 ? roots[0].transform.Find(YakimaTankFieldPlacement.FieldName) : null;
+            if (field == null)
+            {
+                result.Error = "フィールドが必要です。先にフィールドを置いてください。";
+                return result;
+            }
+
+            Transform managed = roots[0].transform;
+            if (!managed.gameObject.activeInHierarchy)
+            {
+                result.Conflicts.Add("管理用のルートが非表示になっています。");
+            }
+
+            if (!IsSameScale(managed.lossyScale, Vector3.one))
+            {
+                result.Conflicts.Add($"管理用のルートの大きさ {managed.lossyScale} が 1 倍ではありません。");
+            }
+
+            if (!field.gameObject.activeInHierarchy)
+            {
+                result.Conflicts.Add("フィールドが非表示になっています。");
+            }
+
+            if (!IsSameScale(field.lossyScale, Vector3.one))
+            {
+                result.Conflicts.Add($"フィールドの大きさ {field.lossyScale} が 1 倍ではありません。");
+            }
+
+            List<YakimaTankVehicleRegistry> registries = YakimaTankSceneRegistry.FindRegistries(scene);
+            if (registries.Count > 1)
+            {
+                result.Conflicts.Add("シーンの車両の一覧が 2 個以上あります。1 つにしてください。");
+            }
+            else if (registries.Count == 1 && !registries[0].gameObject.activeInHierarchy)
+            {
+                result.Conflicts.Add("シーンの車両の一覧が非表示になっています。");
+            }
+
+            List<YakimaTankResetController> controllers = YakimaTankSceneRegistry.FindResetControllers(scene);
+            if (controllers.Count > 1)
+            {
+                result.Conflicts.Add("全車両リセットの受付が 2 個以上あります。1 つにしてください。");
+            }
+            else if (controllers.Count == 1)
+            {
+                YakimaTankResetController controller = controllers[0];
+                if (!controller.gameObject.activeInHierarchy || controller.statusText == null ||
+                    controller.readyFace == null || controller.busyFace == null || controller.GetComponent<Collider>() == null)
+                {
+                    result.Conflicts.Add("全車両リセットの受付の表示か当たり判定が欠けているか、非表示になっています。");
+                }
+            }
+
+            // 設定ごとに生成 Prefab を一度だけ確かめる（同じ Prefab の枠で同じ競合を繰り返さない）。
+            var prefabs = new Dictionary<YakimaTankSetupSettings, GameObject>();
+            var boundsBySettings = new Dictionary<YakimaTankSetupSettings, Bounds>();
+            foreach (YakimaTankSetupSettings source in new[] { a, b })
+            {
+                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(source.outputPrefabPath);
+                if (prefab == null)
+                {
+                    result.Conflicts.Add($"生成 Prefab がありません（{source.outputPrefabPath}）。先に生成してください。");
+                    continue;
+                }
+
+                prefabs[source] = prefab;
+                if (!prefabs.Values.Take(prefabs.Count - 1).Contains(prefab))
+                {
+                    CheckVehicleWiring(prefab, $"生成 Prefab（{source.outputPrefabPath}）", result.Conflicts);
+                }
+                if (!YakimaTankBounds.TryGetLocalBounds(prefab.transform, prefab.transform, out Bounds bounds))
+                {
+                    result.Conflicts.Add($"生成 Prefab（{source.outputPrefabPath}）にメッシュがないので、大きさが分かりません。");
+                }
+                else
+                {
+                    boundsBySettings[source] = bounds;
+                }
             }
 
             var vehicles = new List<FieldVehicle>();
             var owners = new HashSet<YakimaTankSetupSettings>();
             var ids = new HashSet<string>();
-            var layout = YakimaTankFieldLayout.CreateDefault();
+            var slotNames = new HashSet<string>();
             var bases = new Dictionary<YakimaTankSetupSettings, string>();
             foreach (var slot in layout.Slots)
             {
+                if (slot == null || string.IsNullOrEmpty(slot.Name) || !slotNames.Add(slot.Name))
+                {
+                    result.Conflicts.Add($"フィールドの枠の名前 {slot?.Name} が空か、重なっています。");
+                    continue;
+                }
+
                 var source = slot.Team == YakimaTankFieldTeam.A ? a : b;
                 bool lead = owners.Add(source);
                 if (lead) bases[source] = string.IsNullOrEmpty(source.placementId) ? Guid.NewGuid().ToString("N") : source.placementId;
                 string id = lead ? bases[source] : bases[source] + "_" + slot.Name;
-                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(source.outputPrefabPath);
-                if (!ids.Add(id) || prefab == null || YakimaTankRuntimeValues.FindVehicle(prefab) == null ||
-                    prefab.GetComponentsInChildren<UdonBehaviour>(true).Count(u =>
-                        UdonSharpEditorUtility.GetUdonSharpBehaviourType(u) == typeof(YakimaTankVehicleSync)) != 1 ||
-                    !YakimaTankBounds.TryGetLocalBounds(prefab.transform, prefab.transform, out Bounds bounds))
+                if (!ids.Add(id))
                 {
-                    result.Error = slot.Name + " の配置 ID が重複しているか、生成 Prefab が不正です。";
-                    return result;
+                    result.Conflicts.Add(slot.Name + " の配置 ID が重複しています。");
+                    continue;
+                }
+
+                if (!prefabs.TryGetValue(source, out GameObject prefab) || !boundsBySettings.TryGetValue(source, out Bounds bounds))
+                {
+                    continue;
                 }
 
                 var pose = new FieldVehicle
@@ -260,7 +393,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     Owner = lead ? source : null,
                     Prefab = prefab,
                     Id = id,
-                    Position = field.TransformPoint(new Vector3(slot.Position.x, 0.05f - WheelBottom(prefab, bounds), slot.Position.y)),
+                    SlotName = slot.Name,
+                    Position = field.TransformPoint(new Vector3(slot.Position.x, FloorGap - WheelBottom(prefab, bounds), slot.Position.y)),
                     Rotation = field.rotation * Quaternion.Euler(0, slot.Yaw, 0)
                 };
                 var matches = field.parent.Cast<Transform>().Where(t => t.name == ContainerName(id)).ToArray();
@@ -268,22 +402,50 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 pose.Holder = matches.FirstOrDefault();
                 if (pose.Holder != null)
                 {
-                    CheckExisting(pose.Holder, prefab, !lead || source.hasPlacement,
-                        lead ? source.placementPosition : pose.Position,
-                        lead ? source.placementRotation : pose.Rotation.eulerAngles, result.Conflicts);
+                    if (!pose.Holder.gameObject.activeInHierarchy)
+                    {
+                        result.Conflicts.Add($"{pose.Holder.name} が非表示になっています。");
+                    }
+
+                    // 先頭車は設定の姿勢と照合して手の移動を見つける。先頭車以外は姿勢を配置から決めるので、
+                    // 配置の定数を直せば開始枠へ追随する（入れ物の中身だけを確かめる）。
+                    if (lead)
+                    {
+                        CheckExisting(pose.Holder, prefab, source.hasPlacement,
+                            source.placementPosition, source.placementRotation, result.Conflicts);
+                    }
+                    else
+                    {
+                        CheckContainer(pose.Holder, prefab, result.Conflicts);
+                    }
+
+                    pose.Instance = FindVehicleInstance(pose.Holder, prefab);
+                    if (pose.Instance != null)
+                    {
+                        if (!pose.Instance.activeInHierarchy)
+                        {
+                            result.Conflicts.Add($"{pose.Holder.name} の車両が非表示になっています。");
+                        }
+
+                        CheckVehicleWiring(pose.Instance, pose.Holder.name + " の車両", result.Conflicts);
+                        CheckPanel(pose.Holder, panelPrefab, result.Conflicts);
+                    }
                 }
                 vehicles.Add(pose);
+            }
+
+            foreach (IGrouping<Vector2, YakimaTankFieldSlot> duplicate in layout.Slots.Where(s => s != null).GroupBy(s => s.Position).Where(g => g.Count() > 1))
+            {
+                result.Conflicts.Add($"フィールドの枠 {string.Join(", ", duplicate.Select(s => s.Name))} の開始位置が重なっています。");
             }
 
             foreach (Transform child in field.parent)
                 if (child.name.StartsWith(PlacementPrefix, StringComparison.Ordinal) && !vehicles.Any(v => v.Holder == child))
                     result.Conflicts.Add("対応する開始枠がありません: " + child.name);
-            foreach (var sync in YakimaTankSceneRegistry.FindVehicles(scene))
-                if (!vehicles.Any(v => v.Holder != null && sync.transform.IsChildOf(v.Holder)))
-                    result.Conflicts.Add("管理外の車両があります: " + sync.name);
+            CheckSceneVehicles(scene, managed, vehicles, result.Conflicts);
             if (result.Conflicts.Count != 0)
             {
-                result.Error = string.Join(" / ", result.Conflicts);
+                result.Error = "シーンが自動の管理と食い違っています。変えずに止めました: " + string.Join(" / ", result.Conflicts);
                 return result;
             }
 
@@ -293,7 +455,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 GameObject instance = create
                     ? InstantiateVehicle(scene, roots[0], pose.Prefab, pose.Id, pose.Position, pose.Rotation)
                     : FindVehicleInstance(pose.Holder, pose.Prefab);
+                pose.Instance = instance;
                 Transform holder = instance.transform.parent;
+                pose.Holder = holder;
                 if (!create && (Vector3.Distance(holder.position, pose.Position) > PositionTolerance ||
                                 Quaternion.Angle(holder.rotation, pose.Rotation) > AngleTolerance))
                 {
@@ -309,6 +473,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     result.Error = panel.Error;
                     return result;
                 }
+                if (panel.Created) result.Changes.Add("デバッグ UI を置いた: " + pose.Holder.name);
                 if (pose.Owner == a)
                 {
                     result.Instance = instance;
@@ -318,15 +483,206 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     result.Created = create;
                 }
             }
+
+            // 一覧の順は階層順で決まるので、入れ物を枠順に並べる。ほかの管理物（フィールド・一覧・パネル）は後ろへ回る。
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                if (vehicles[i].Holder.GetSiblingIndex() != i)
+                {
+                    Undo.RecordObject(managed, "YakimaTank の開始枠の順");
+                    vehicles[i].Holder.SetSiblingIndex(i);
+                    EditorSceneManager.MarkSceneDirty(scene);
+                    if (!result.Changes.Contains("入れ物の順を枠順に合わせた"))
+                    {
+                        result.Changes.Add("入れ物の順を枠順に合わせた");
+                    }
+                }
+            }
+
             RebuildRegistry(scene, result);
+            RewireResetController(scene, result);
             if (YakimaTankSceneRegistry.FindVehicles(scene).Count != layout.Slots.Count)
             {
                 result.Error = "登録台数が開始枠と一致しません。";
                 return result;
             }
+
+            List<YakimaTankVehicleSync> listed = YakimaTankSceneRegistry.FindVehicles(scene);
+            List<YakimaTankVehicleSync> expected = vehicles.Select(v =>
+                (YakimaTankVehicleSync)UdonSharpEditorUtility.GetProxyBehaviour(
+                    YakimaTankRuntimeValues.FindBehaviour(v.Instance, typeof(YakimaTankVehicleSync)))).ToList();
+            if (!listed.SequenceEqual(expected))
+            {
+                result.Error = "シーンの車両の一覧の順が、枠の順（" +
+                               string.Join(", ", vehicles.Select(v => v.SlotName)) + "）と違います。";
+                return result;
+            }
+
+            List<string> problems = YakimaTankSceneRegistry.Check(scene);
+            if (problems.Count != 0)
+            {
+                result.Error = "配置の後の確かめで問題が出ました: " + string.Join(" / ", problems);
+                return result;
+            }
+
             result.PendingFieldSettings = () => SaveFieldSettings(vehicles);
             result.Succeeded = true;
             return result;
+        }
+
+        /// <summary>
+        /// シーンの車両がすべて、開始枠の入れ物の中の車両か。管理の外の車両と、入れ物の中でも
+        /// 車両インスタンスの外にある同期は、黙って一覧へ入れずに競合にする。
+        /// </summary>
+        private static void CheckSceneVehicles(Scene scene, Transform managed, List<FieldVehicle> vehicles, List<string> conflicts)
+        {
+            var reported = new List<Transform>();
+            foreach (YakimaTankVehicleSync sync in YakimaTankSceneRegistry.FindVehicles(scene))
+            {
+                if (!vehicles.Any(v => v.Instance != null && sync.transform.IsChildOf(v.Instance.transform)))
+                {
+                    reported.Add(sync.transform);
+                    string where = managed != null && sync.transform.IsChildOf(managed) ? "管理用のルートの下" : "管理の外";
+                    conflicts.Add($"{where}に、開始枠へ割り当てられない車両があります: {PathOf(sync.transform)}" +
+                                  "（別の Prefab の車両か、入れ物の外に置かれた車両です）。");
+                }
+            }
+
+            // 同期の Udon だけが消えた車両も、管理外の車両として見つける。
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (UdonBehaviour behaviour in root.GetComponentsInChildren<UdonBehaviour>(true))
+                {
+                    if (UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour) != typeof(YakimaTankVehicle) ||
+                        vehicles.Any(v => v.Instance != null && behaviour.transform.IsChildOf(v.Instance.transform)) ||
+                        reported.Any(t => behaviour.transform.IsChildOf(t)))
+                    {
+                        continue;
+                    }
+
+                    string where = managed != null && behaviour.transform.IsChildOf(managed) ? "管理用のルートの下" : "管理の外";
+                    conflicts.Add($"{where}に、開始枠へ割り当てられない車両があります: {PathOf(behaviour.transform)}" +
+                                  "（同期の Udon がないか、入れ物の外に置かれた車両です）。");
+                }
+            }
+        }
+
+        /// <summary>車両と同期の Udon が 1 個ずつあり、同期が自分の車体を指しているか。適用後の確かめで初めて出ないよう事前に見る。</summary>
+        private static bool CheckVehicleWiring(GameObject root, string label, List<string> conflicts)
+        {
+            List<UdonBehaviour> vehicles = BehavioursOf(root, typeof(YakimaTankVehicle));
+            List<UdonBehaviour> syncs = BehavioursOf(root, typeof(YakimaTankVehicleSync));
+            if (vehicles.Count != 1 || syncs.Count != 1)
+            {
+                conflicts.Add($"{label} の車両の Udon が {vehicles.Count} 個、同期の Udon が {syncs.Count} 個あります（各 1 個のはずです）。");
+                return false;
+            }
+
+            var sync = (YakimaTankVehicleSync)UdonSharpEditorUtility.GetProxyBehaviour(syncs[0]);
+            if (sync.vehicle == null || sync.vehicle.body == null || !sync.vehicle.transform.IsChildOf(sync.transform))
+            {
+                conflicts.Add($"{label} の同期が、自分の車体を指していません。");
+                return false;
+            }
+
+            return true;
+        }
+
+        private static List<UdonBehaviour> BehavioursOf(GameObject root, System.Type type)
+        {
+            return root.GetComponentsInChildren<UdonBehaviour>(true)
+                .Where(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == type).ToList();
+        }
+
+        /// <summary>
+        /// 既存のパネル自体の手の変更。指す車両と置き場所（入れ物の中での位置）は配置が決めるものとして許し、
+        /// 大きさ・非表示・追加物・ほかの上書きを見つける。
+        /// </summary>
+        private static void CheckPanel(Transform holder, GameObject panelPrefab, List<string> conflicts)
+        {
+            GameObject panel = holder.Cast<Transform>().Select(c => c.gameObject)
+                .FirstOrDefault(g => YakimaTankDebugPanelPlacement.IsPanel(g));
+            if (panel == null)
+            {
+                return;
+            }
+
+            if (!panel.activeInHierarchy)
+            {
+                conflicts.Add($"{holder.name} のデバッグ UI が非表示になっています。");
+            }
+
+            if ((panel.transform.localScale - panelPrefab.transform.localScale).sqrMagnitude >
+                PositionTolerance * PositionTolerance)
+            {
+                conflicts.Add($"{holder.name} のデバッグ UI の大きさが変わっています。");
+            }
+
+            foreach (var added in PrefabUtility.GetAddedComponents(panel))
+            {
+                conflicts.Add($"{holder.name} のデバッグ UI に足したコンポーネントがあります: {added.instanceComponent.GetType().Name}");
+            }
+
+            foreach (var added in PrefabUtility.GetAddedGameObjects(panel))
+            {
+                conflicts.Add($"{holder.name} のデバッグ UI に足したオブジェクトがあります: {added.instanceGameObject.name}");
+            }
+
+            foreach (var removed in PrefabUtility.GetRemovedComponents(panel))
+            {
+                conflicts.Add($"{holder.name} のデバッグ UI から消したコンポーネントがあります: {removed.assetComponent.GetType().Name}");
+            }
+
+            foreach (var removed in PrefabUtility.GetRemovedGameObjects(panel))
+            {
+                conflicts.Add($"{holder.name} のデバッグ UI から消したオブジェクトがあります: {removed.assetGameObject.name}");
+            }
+
+            UdonBehaviour panelUdon = YakimaTankRuntimeValues.FindBehaviour(panel, typeof(YakimaTankDebugPanel));
+            Object panelProxy = panelUdon == null ? null : UdonSharpEditorUtility.GetProxyBehaviour(panelUdon);
+            foreach (var modification in PrefabUtility.GetObjectOverrides(panel, false))
+            {
+                if (modification.instanceObject == panel.transform || modification.instanceObject == panelUdon ||
+                    modification.instanceObject == panelProxy)
+                {
+                    continue;
+                }
+
+                conflicts.Add($"{holder.name} のデバッグ UI に手で変えた所があります: {modification.instanceObject.name}");
+            }
+        }
+
+        /// <summary>
+        /// 一覧を作り直したときに、全車両リセットの受付が古い一覧を指したままにならないよう入れ直す
+        /// （リセットパネルの配置と同じ扱い）。
+        /// </summary>
+        private static void RewireResetController(Scene scene, PlacementResult result)
+        {
+            YakimaTankResetController controller = YakimaTankSceneRegistry.FindResetControllers(scene).FirstOrDefault();
+            YakimaTankVehicleRegistry registry = YakimaTankSceneRegistry.FindRegistries(scene).FirstOrDefault();
+            if (controller == null || registry == null || controller.registry == registry)
+            {
+                return;
+            }
+
+            Undo.RecordObject(controller, "YakimaTank の全車両リセットの受付");
+            controller.registry = registry;
+            UdonSharpEditorUtility.CopyProxyToUdon(controller);
+            EditorUtility.SetDirty(controller);
+            EditorUtility.SetDirty(UdonSharpEditorUtility.GetBackingUdonBehaviour(controller));
+            EditorSceneManager.MarkSceneDirty(scene);
+            result.Changes.Add("全車両リセットの受付に、シーンの車両の一覧を入れた");
+        }
+
+        private static string PathOf(Transform node)
+        {
+            var names = new List<string>();
+            for (Transform current = node; current != null; current = current.parent)
+            {
+                names.Insert(0, current.name);
+            }
+
+            return string.Join("/", names);
         }
 
         private static void SaveFieldSettings(IEnumerable<FieldVehicle> vehicles)
@@ -365,6 +721,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
+            CheckContainer(container, prefab, conflicts);
+        }
+
+        /// <summary>
+        /// 入れ物の中身の確かめ（姿勢は見ない）。車両 1 台と、その車両を指すデバッグ UI 1 枚までを許し、
+        /// 車両インスタンスの手の変更・追加物・大きさの変更を見つける。フィールド配置の先頭車以外は姿勢を
+        /// 配置から決めるので、姿勢の確かめと分けてここを使う。
+        /// </summary>
+        private static void CheckContainer(Transform container, GameObject prefab, List<string> conflicts)
+        {
             if (!IsSameScale(container.lossyScale, Vector3.one))
             {
                 conflicts.Add($"入れ物の大きさ {container.lossyScale} が 1 倍ではありません。");
@@ -565,7 +931,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     return false;
                 }
 
-                position = new Vector3(candidate.x, floor.point.y - wheelBottom + 0.05f, candidate.z);
+                position = new Vector3(candidate.x, floor.point.y - wheelBottom + FloorGap, candidate.z);
                 Vector3 center = position + rotation * bounds.center + Vector3.up * 0.1f;
                 var hits = new Collider[16];
                 int count = physics.OverlapBox(center, bounds.extents * 0.95f, hits, rotation, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
