@@ -99,6 +99,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>テストで「履帯の表示用の Controller を保存した後」に失敗させ、Controller と Prefab の組を前に戻すことを確かめるための口。</summary>
         internal static Action<string> AfterTrackControllerSaveForTests;
 
+        /// <summary>テストで「控えから戻す直前」に失敗させ、復元失敗を成功扱いしないことを確かめるための口。引数は戻す対象のアセットのパス。</summary>
+        internal static Action<string> BeforeRestoreForTests;
+
         public static SetupResult Generate(YakimaTankSetupSettings settings)
         {
             var result = new SetupResult { OutputPath = settings != null ? settings.outputPrefabPath : null };
@@ -123,6 +126,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             // 表示用の Controller は Prefab より先に保存する。失敗したら Prefab と一緒に前の中身へ戻し、前の Prefab が新しい Controller を指さないようにする。
             string controllerPath = YakimaTankTrackDisplay.ControllerPath(path);
             string controllerBackup = AssetDatabase.LoadMainAssetAtPath(controllerPath) != null ? Backup(controllerPath, Path.GetFullPath(controllerPath)) : null;
+
+            // 生成中に新規作成され得る単色材質3種。失敗したら、この生成で作った分だけ消す（前からある材質は利用者の色を保つため残す）。
+            string[] materialPaths = MaterialPaths(path);
+            var existingMaterials = new HashSet<string>(materialPaths.Where(materialPath => AssetDatabase.LoadMainAssetAtPath(materialPath) != null));
 
             // 新しく作るときも、開いているシーンに一時のオブジェクトを置かない（ユーザーのシーンを未保存にしないため）。
             Scene preview = exists ? default : EditorSceneManager.NewPreviewScene();
@@ -153,16 +160,42 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Created.Clear();
                 result.Updated.Clear();
                 result.Removed.Clear();
-                result.RestoredPrevious = RestoreTrackController(controllerPath, controllerBackup);
+
+                // 復元自体が失敗しても、残りの復元は続け、失敗した対象をエラーに足す。部分復元を成功扱いにしない。
+                var restoreErrors = new List<string>();
+                bool controllerRestored = TryRestore(controllerPath, () => RestoreTrackController(controllerPath, controllerBackup), restoreErrors);
+                bool prefabRestored = false;
                 if (saved && backup != null)
                 {
-                    File.Copy(backup, fullPath, true);
-                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                    result.RestoredPrevious = true;
+                    prefabRestored = TryRestore(path, () =>
+                    {
+                        File.Copy(backup, fullPath, true);
+                        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                        return true;
+                    }, restoreErrors);
                 }
                 else if (saved)
                 {
-                    AssetDatabase.DeleteAsset(path);
+                    TryRestore(path, () =>
+                    {
+                        DeleteCreatedAsset(path);
+                        return false;
+                    }, restoreErrors);
+                }
+
+                foreach (string materialPath in materialPaths.Where(materialPath => !existingMaterials.Contains(materialPath)))
+                {
+                    TryRestore(materialPath, () =>
+                    {
+                        DeleteCreatedAsset(materialPath);
+                        return false;
+                    }, restoreErrors);
+                }
+
+                result.RestoredPrevious = restoreErrors.Count == 0 && (controllerRestored || prefabRestored);
+                if (restoreErrors.Count > 0)
+                {
+                    result.Error += " 前の成果物への復元にも失敗しました: " + string.Join("; ", restoreErrors);
                 }
             }
             finally
@@ -258,12 +291,47 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             // 生成の前に置き場所が空いていたことは検証で確かめてあるので、今あるのはこの生成で作ったもの。
-            if (AssetDatabase.LoadMainAssetAtPath(controllerPath) != null)
+            DeleteCreatedAsset(controllerPath);
+            return false;
+        }
+
+        /// <summary>この生成で作ったアセットを消す。消せなければ例外にし、呼び出し側で復元失敗として報告する。</summary>
+        private static void DeleteCreatedAsset(string assetPath)
+        {
+            if (AssetDatabase.LoadMainAssetAtPath(assetPath) == null)
             {
-                AssetDatabase.DeleteAsset(controllerPath);
+                return;
             }
 
-            return false;
+            AssetDatabase.DeleteAsset(assetPath);
+            if (AssetDatabase.LoadMainAssetAtPath(assetPath) != null || File.Exists(Path.GetFullPath(assetPath)))
+            {
+                throw new InvalidOperationException("作ったアセットを消せませんでした。");
+            }
+        }
+
+        /// <summary>復元を1つ試す。前の中身に戻したら true。失敗したら対象と理由を集めて false（残りの復元は続ける）。</summary>
+        private static bool TryRestore(string targetPath, Func<bool> restore, List<string> restoreErrors)
+        {
+            try
+            {
+                BeforeRestoreForTests?.Invoke(targetPath);
+                return restore();
+            }
+            catch (Exception exception)
+            {
+                restoreErrors.Add(targetPath + ": " + exception.Message);
+                return false;
+            }
+        }
+
+        /// <summary>出力先のフォルダに作る単色材質3種のパス。</summary>
+        private static string[] MaterialPaths(string outputPrefabPath)
+        {
+            string folder = Path.GetDirectoryName(outputPrefabPath)?.Replace(Path.DirectorySeparatorChar, '/');
+            return new[] { ShellMaterialName, HealthBackMaterialName, HealthFillMaterialName }
+                .Select(name => folder + "/" + name)
+                .ToArray();
         }
 
         private static void EnsureFolder(string folder)

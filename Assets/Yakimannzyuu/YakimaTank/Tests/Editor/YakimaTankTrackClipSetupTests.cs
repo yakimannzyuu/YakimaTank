@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -172,6 +173,52 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 var rightLayer = controller.layers.Single(layer => layer.name == YakimaTankTrackDisplay.RightLayerName);
                 Assert.That(leftLayer.stateMachine.states.Single().state.motion, Is.SameAs(settings.leftTrackClip));
                 Assert.That(rightLayer.stateMachine.states.Single().state.motion, Is.SameAs(settings.rightTrackClip));
+            }
+        }
+
+        [Test]
+        public void 画面経由で後段の生成に失敗しても前段の設定保存と履帯クリップ適用は残る()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                string root = workspace.Folder + "/TrackClips";
+                GameObject model = CreateModel(workspace);
+                var settings = workspace.CreateSettings(model);
+                var candidates = YakimaTankTrackClipSetup.Candidates(model);
+                var left = YakimaTankTrackClipSetup.Suggest(candidates, Sides.Left, null, null);
+                var right = YakimaTankTrackClipSetup.Suggest(candidates, Sides.Right, null, null);
+                string settingsPath = AssetDatabase.GetAssetPath(settings);
+                byte[] settingsBefore = File.ReadAllBytes(settingsPath);
+
+                // 前段（設定保存・履帯クリップ適用）の後、後段（Prefab 生成）の保存前に失敗させる。
+                YakimaTankSetupService.BeforeSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+                SetupResult result;
+                try
+                {
+                    result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right, out var messages, root);
+                    Assert.That(messages.Single(), Does.StartWith("履帯クリップを設定に適用しました。"), "前段の適用が済んでいない（判定にならない）");
+                }
+                finally
+                {
+                    YakimaTankSetupService.BeforeSaveForTests = null;
+                }
+
+                Assert.That(result.Succeeded, Is.False);
+                Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath), Is.Null, "後段で失敗した Prefab が残る");
+
+                // 仕様 1.3 節どおり、事前に確定した素材編集や設定保存は巻き戻さない。
+                string leftClipPath = YakimaTankTrackClipAssets.ClipPathFor(settings, Sides.Left, root);
+                string rightClipPath = YakimaTankTrackClipAssets.ClipPathFor(settings, Sides.Right, root);
+                Assert.That(File.Exists(leftClipPath), Is.True, "左の履帯クリップ素材が消えた");
+                Assert.That(File.Exists(rightClipPath), Is.True, "右の履帯クリップ素材が消えた");
+                Assert.That(YakimaTankTrackClipRecipe.Find(settings, root), Is.Not.Null, "履帯クリップのレシピが消えた");
+                Assert.That(File.ReadAllBytes(settingsPath), Is.Not.EqualTo(settingsBefore), "設定の保存が巻き戻っている");
+
+                YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+                Assert.That(AssetDatabase.GetAssetPath(reloaded.leftTrackClip), Is.EqualTo(leftClipPath), "保存された設定が左のクリップを指していない");
+                Assert.That(AssetDatabase.GetAssetPath(reloaded.rightTrackClip), Is.EqualTo(rightClipPath), "保存された設定が右のクリップを指していない");
+                Assert.That(reloaded.leftTrackTarget, Is.SameAs(left.target), "保存された設定の左の対象が違う");
+                Assert.That(reloaded.rightTrackTarget, Is.SameAs(right.target), "保存された設定の右の対象が違う");
             }
         }
 
