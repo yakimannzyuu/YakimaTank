@@ -811,6 +811,18 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             };
         }
 
+        // 記録のうち、出力先フォルダの部分だけを共通の表記に置き換える。
+        // フォルダより後ろ（ファイル名など）はそのまま残すので、本当の差異は見える。
+        private static string[] NormalizeOutputFolder(IEnumerable<string> records, string outputPrefabPath)
+        {
+            string folder = Path.GetDirectoryName(outputPrefabPath).Replace(Path.DirectorySeparatorChar, '/');
+            return records
+                .Select(record => record.StartsWith(folder + "/", StringComparison.Ordinal)
+                    ? "<出力先>/" + record.Substring(folder.Length + 1)
+                    : record)
+                .ToArray();
+        }
+
         [Test]
         public void 画面経由と直接生成で構成と診断とUdonの結線が一致し繰り返しても重ならない()
         {
@@ -826,8 +838,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 screen.Diagnostics.Select(d => d.Severity + ":" + d.Field + ":" + d.Message),
                 Is.EqualTo(direct.Diagnostics.Select(d => d.Severity + ":" + d.Field + ":" + d.Message)),
                 "診断が経路で違う");
-            Assert.That(screen.Created, Is.EqualTo(direct.Created), "作ったものの記録が経路で違う");
-            Assert.That(screen.Removed, Is.EqualTo(direct.Removed), "消したものの記録が経路で違う");
+            // 出力先フォルダだけが経路で違う（Generated と GeneratedScreen）ので、その部分だけを
+            // 揃えて比べる。ファイル名・種類・数の違いは隠れない。
+            Assert.That(
+                NormalizeOutputFolder(screen.Created, screenSettings.outputPrefabPath),
+                Is.EqualTo(NormalizeOutputFolder(direct.Created, _settings.outputPrefabPath)),
+                "作ったものの記録が経路で違う");
+            Assert.That(
+                NormalizeOutputFolder(screen.Removed, screenSettings.outputPrefabPath),
+                Is.EqualTo(NormalizeOutputFolder(direct.Removed, _settings.outputPrefabPath)),
+                "消したものの記録が経路で違う");
 
             GameObject directPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
             GameObject screenPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(screenSettings.outputPrefabPath);
