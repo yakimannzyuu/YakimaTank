@@ -15,7 +15,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
     {
         private TestWorkspace _workspace;
         private GameObject _model;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
 
         [SetUp]
         public void SetUp()

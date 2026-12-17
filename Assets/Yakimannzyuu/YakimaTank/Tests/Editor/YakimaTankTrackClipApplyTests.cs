@@ -28,7 +28,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private const string RightBindingPath = YakimaTankSetupService.ModelName + "/" + TestWorkspace.RightTrackPath;
 
         private TestWorkspace _workspace;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
         private YakimaTankTrackClipRecipe _recipe;
 
         private string Root => _workspace.Folder + "/TrackClips";
@@ -286,7 +286,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void Writerが断るとクリップと設定とレシピを元に戻し同じ頼みで適用し直すと出力は一組だけになる(string when)
         {
             PrepareFailure(when);
-            YakimaTankTrackClipAssets.BeforeSettingsWriteForTests = request => request.Values[nameof(YakimaTankSetupSettings.schemaVersion)] = 1;
+            YakimaTankTrackClipAssets.BeforeSettingsWriteForTests = request => request.Values[nameof(YakimaTankSetupSettingsV0_8.schemaVersion)] = 1;
 
             AssertRolledBack(when, "書けない値です: schemaVersion");
 
@@ -356,7 +356,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 }
 
                 string[] lines = File.ReadAllLines(path);
-                string[] changed = lines.Select(line => TestWorkspace.IsField(line, nameof(YakimaTankSetupSettings.leftTrackCycleMeters)) ? "  leftTrackCycleMeters: 9" : line).ToArray();
+                string[] changed = lines.Select(line => TestWorkspace.IsField(line, nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters)) ? "  leftTrackCycleMeters: 9" : line).ToArray();
                 rewritten = !changed.SequenceEqual(lines);
                 File.WriteAllLines(path, changed);
             };
@@ -366,17 +366,21 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 版6から移した設定は手順1で対象を選べば既定の周期のまま左右を作って適用でき通常の車両生成で左右の状態に1本ずつ結線される()
+        public void 履帯の対象とクリップが空の版8設定は手順1で対象を選べば既定の周期のまま左右を作って適用でき通常の車両生成で左右の状態に1本ずつ結線される()
         {
             Object.DestroyImmediate(_recipe);
-            _settings = TestWorkspace.ReloadAsLegacyVersion(_settings, 6);
-            Assert.That(_settings.leftTrackTarget == null && _settings.rightTrackClip == null, Is.True, "版 6 の形になっていない（判定にならない）");
-            Assert.That((_settings.leftTrackCycleMeters, _settings.rightTrackCycleMeters), Is.EqualTo((1f, 1f)), "版 7 の既定の周期");
+            _settings.leftTrackTarget = null;
+            _settings.rightTrackTarget = null;
+            _settings.leftTrackClip = null;
+            _settings.rightTrackClip = null;
+            _settings.leftTrackCycleMeters = 1f;
+            _settings.rightTrackCycleMeters = 1f;
+            Assert.That((_settings.leftTrackCycleMeters, _settings.rightTrackCycleMeters), Is.EqualTo((1f, 1f)), "既定の周期");
 
             // 手順1：左右の履帯の対象を、Writer で選ぶ。
             var pick = new SettingsRequest();
-            pick.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
-            pick.ModelReferences[nameof(YakimaTankSetupSettings.rightTrackTarget)] = TestWorkspace.RightTrackPath;
+            pick.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
+            pick.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget)] = TestWorkspace.RightTrackPath;
             SettingsWriteResult picked = YakimaTankSettingsWriter.Write(SettingsPath, pick);
             Assert.That(picked.Succeeded, Is.True, string.Join("\n", picked.Errors));
             _recipe = YakimaTankTrackClipRecipe.CreateFor(_settings);
@@ -387,14 +391,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             AssertSucceeded(Apply(request));
             _settings = TestWorkspace.Reload(_settings);
-            Assert.That(_settings.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
+            Assert.That(_settings.schemaVersion, Is.EqualTo(YakimaTankSetupSettingsV0_8.CurrentSchemaVersion));
             Assert.That((_settings.leftTrackCycleMeters, _settings.rightTrackCycleMeters), Is.EqualTo((1f, 1f)));
 
             SetupResult generated = YakimaTankSetupService.Generate(_settings);
 
             Assert.That(generated.Succeeded, Is.True, generated.Error);
             Assert.That(generated.Diagnostics.Where(d => d.Severity == SetupSeverity.Warning &&
-                                                         (d.Field == nameof(YakimaTankSetupSettings.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettings.rightTrackClip))),
+                                                         (d.Field == nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettingsV0_8.rightTrackClip))),
                 Is.Empty, "履帯のクリップを使えないという知らせ");
             var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath));
             AnimatorState[] states = controller.layers.Select(layer => layer.stateMachine.states.Single().state).ToArray();
@@ -503,13 +507,13 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 .ToArray();
         }
 
-        private static (AnimationClip, AnimationClip, float, float) TrackValues(YakimaTankSetupSettings settings)
+        private static (AnimationClip, AnimationClip, float, float) TrackValues(YakimaTankSetupSettingsV0_8 settings)
         {
             return (settings.leftTrackClip, settings.rightTrackClip, settings.leftTrackCycleMeters, settings.rightTrackCycleMeters);
         }
 
         /// <summary>左右のクリップと周期だけを values に置き換えた、設定の JSON（ほかの項目を比べるため。設定はそのまま戻す）。</summary>
-        private static string JsonWithTrackValues(YakimaTankSetupSettings settings, (AnimationClip, AnimationClip, float, float) values)
+        private static string JsonWithTrackValues(YakimaTankSetupSettingsV0_8 settings, (AnimationClip, AnimationClip, float, float) values)
         {
             (AnimationClip, AnimationClip, float, float) kept = TrackValues(settings);
             (settings.leftTrackClip, settings.rightTrackClip, settings.leftTrackCycleMeters, settings.rightTrackCycleMeters) = values;

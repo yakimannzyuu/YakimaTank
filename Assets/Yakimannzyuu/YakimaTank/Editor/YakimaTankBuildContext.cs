@@ -47,7 +47,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     internal sealed class YakimaTankBuildContext
     {
         internal YakimaTankBuildContext(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankGenerationPlan plan,
             GameObject root,
             bool updating,
@@ -60,7 +60,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Result = result;
         }
 
-        public YakimaTankSetupSettings Settings { get; }
+        public YakimaTankSetupSettingsV0_8 Settings { get; }
 
         /// <summary>実行前に作った計画。実行の可否判定は計画の <see cref="YakimaTankGenerationPlan.CanWrite"/> が正。</summary>
         public YakimaTankGenerationPlan Plan { get; }

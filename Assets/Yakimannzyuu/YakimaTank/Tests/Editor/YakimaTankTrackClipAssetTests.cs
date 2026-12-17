@@ -30,7 +30,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private readonly List<YakimaTankTrackClipBuild> _builds = new List<YakimaTankTrackClipBuild>();
         private readonly List<TestWorkspace> _others = new List<TestWorkspace>();
         private TestWorkspace _workspace;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
         private YakimaTankTrackClipRecipe _recipe;
 
         private string Root => _workspace.Folder + "/TrackClips";
@@ -209,7 +209,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(_recipe.left.output.SameAs(YakimaTankAssetIdentity.Of(savedLeft)), Is.True);
                 Assert.That(_recipe.right.output.SameAs(YakimaTankAssetIdentity.Of(savedRight)), Is.True);
 
-                YakimaTankSetupSettings settings = TestWorkspace.Reload(_settings);
+                YakimaTankSetupSettingsV0_8 settings = TestWorkspace.Reload(_settings);
                 Assert.That(settings.leftTrackClip, Is.SameAs(savedLeft), "設定からの参照が切れた");
                 Assert.That(settings.rightTrackClip, Is.SameAs(savedRight), "設定からの参照が切れた");
                 Assert.That(Written(settings.leftTrackClip), Is.EquivalentTo(Written(savedLeft)), "設定から見たクリップが新しい中身でない");
@@ -488,7 +488,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             var other = new TestWorkspace();
             _others.Add(other);
-            YakimaTankSetupSettings otherSettings = CreateTrackedSettings(other);
+            YakimaTankSetupSettingsV0_8 otherSettings = CreateTrackedSettings(other);
             Assert.That(otherSettings.modelPrefab.name, Is.EqualTo(_settings.modelPrefab.name), "同じ名前のモデルでない（判定にならない）");
             Assert.That(otherSettings.name, Is.EqualTo(_settings.name), "同じ名前の設定でない（判定にならない）");
             YakimaTankTrackClipRecipe otherRecipe = YakimaTankTrackClipRecipe.CreateFor(otherSettings);
@@ -818,7 +818,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         /// TestWorkspace の演出の部位のある戦車（名前は TrackedTank）の左右の履帯に、4 つのシェイプを持つ別々のメッシュを付け（E2・E3 と同じ）、
         /// 左右の履帯を対象にした設定（名前は Settings）を保存する。E5 の適用の試験も同じものを使う。
         /// </summary>
-        internal static YakimaTankSetupSettings CreateTrackedSettings(TestWorkspace workspace)
+        internal static YakimaTankSetupSettingsV0_8 CreateTrackedSettings(TestWorkspace workspace)
         {
             const string name = "TrackedTank";
             GameObject model = workspace.CreateModel(name, withEffectParts: true);
@@ -838,7 +838,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
 
             model = AssetDatabase.LoadAssetAtPath<GameObject>(path);
-            YakimaTankSetupSettings settings = workspace.CreateSettings(model);
+            YakimaTankSetupSettingsV0_8 settings = workspace.CreateSettings(model);
             settings.leftTrackTarget = model.transform.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>();
             settings.rightTrackTarget = model.transform.Find(TestWorkspace.RightTrackPath).GetComponent<SkinnedMeshRenderer>();
             TestWorkspace.Save(settings);

@@ -31,7 +31,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private readonly List<YakimaTankTrackClipBuild> _builds = new List<YakimaTankTrackClipBuild>();
         private TestWorkspace _workspace;
         private GameObject _model;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
         private YakimaTankTrackClipRecipe _recipe;
 
         [SetUp]

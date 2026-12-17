@@ -122,7 +122,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         public static FieldInfo SettingsField(string name)
         {
-            return typeof(YakimaTankSetupSettings).GetField(name, BindingFlags.Public | BindingFlags.Instance);
+            return typeof(YakimaTankSetupSettingsV0_8).GetField(name, BindingFlags.Public | BindingFlags.Instance);
         }
 
         public static FieldInfo VehicleField(string name)
@@ -136,7 +136,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>編集モードで、Udon の proxy に書く（生成のとき）。型に合う名前の組だけを書く。</summary>
-        public static void WriteToProxy(YakimaTankSetupSettings settings, UdonSharpBehaviour proxy)
+        public static void WriteToProxy(YakimaTankSetupSettingsV0_8 settings, UdonSharpBehaviour proxy)
         {
             foreach (string name in NamesFor(proxy.GetType()))
             {
@@ -147,7 +147,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// Play 中に、実行中の Udon に書く（W2）。登録の前に書くと黙って捨てられるので、登録済みの UdonBehaviour に使う。
         /// </summary>
-        public static void WriteToUdon(YakimaTankSetupSettings settings, UdonBehaviour behaviour)
+        public static void WriteToUdon(YakimaTankSetupSettingsV0_8 settings, UdonBehaviour behaviour)
         {
             foreach (string name in NamesFor(UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour)))
             {
@@ -160,7 +160,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return Groups.Where(group => group.Key == behaviour).SelectMany(group => group.Value).ToList();
         }
 
-        public static void Copy(YakimaTankSetupSettings from, YakimaTankSetupSettings to)
+        public static void Copy(YakimaTankSetupSettingsV0_8 from, YakimaTankSetupSettingsV0_8 to)
         {
             foreach (string name in AllNames)
             {

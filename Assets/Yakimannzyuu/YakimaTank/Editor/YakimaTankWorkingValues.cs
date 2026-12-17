@@ -8,10 +8,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// </summary>
     internal sealed class YakimaTankWorkingValues
     {
-        private YakimaTankSetupSettings _source;
-        private YakimaTankSetupSettings _values;
+        private YakimaTankSetupSettingsV0_8 _source;
+        private YakimaTankSetupSettingsV0_8 _values;
 
-        public YakimaTankSetupSettings For(YakimaTankSetupSettings source)
+        public YakimaTankSetupSettingsV0_8 For(YakimaTankSetupSettingsV0_8 source)
         {
             if (_values != null && _source == source)
             {

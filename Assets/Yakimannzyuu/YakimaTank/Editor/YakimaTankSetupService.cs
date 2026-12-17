@@ -107,12 +107,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 画面経由の前段（設定保存・履帯クリップ適用）も含める場合は
         /// <see cref="YakimaTankTrackClipSetup.PlanVehicle"/> を使う。
         /// </summary>
-        internal static YakimaTankGenerationPlan Plan(YakimaTankSetupSettings settings)
+        internal static YakimaTankGenerationPlan Plan(YakimaTankSetupSettingsV0_8 settings)
         {
             return YakimaTankGenerationPlan.Create(settings);
         }
 
-        public static SetupResult Generate(YakimaTankSetupSettings settings)
+        public static SetupResult Generate(YakimaTankSetupSettingsV0_8 settings)
         {
             // 実行は計画駆動にする（2A-1）。可否判定は計画の CanWrite が正で、
             // 検証と競合の判定をここで二重に持たない。画面経由の前段書き込みは
@@ -364,7 +364,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 同期の接続だけが区分の並びに合わせて後段へ移っている。
         /// </summary>
         private static void Build(
-            YakimaTankSetupSettings settings, YakimaTankGenerationPlan plan,
+            YakimaTankSetupSettingsV0_8 settings, YakimaTankGenerationPlan plan,
             GameObject root, bool updating, SetupResult result)
         {
             var context = new YakimaTankBuildContext(settings, plan, root, updating, result);
@@ -485,7 +485,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static void BuildModel(YakimaTankBuildContext context)
         {
-            YakimaTankSetupSettings settings = context.Settings;
+            YakimaTankSetupSettingsV0_8 settings = context.Settings;
             GameObject root = context.Root;
             SetupResult result = context.Result;
             Action<string, bool> Record = context.Record;
@@ -585,7 +585,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static void BuildPhysicsAndDrive(YakimaTankBuildContext context)
         {
-            YakimaTankSetupSettings settings = context.Settings;
+            YakimaTankSetupSettingsV0_8 settings = context.Settings;
             GameObject root = context.Root;
             bool updating = context.Updating;
             SetupResult result = context.Result;
@@ -656,7 +656,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>乗員・入力区分（2A-4）。入力部品、乗車の判定、座席と位置の参照を担う。</summary>
         private static void BuildCrewAndInput(YakimaTankBuildContext context)
         {
-            YakimaTankSetupSettings settings = context.Settings;
+            YakimaTankSetupSettingsV0_8 settings = context.Settings;
             GameObject root = context.Root;
             Action<string, bool> Record = context.Record;
 
@@ -765,7 +765,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>ゲーム機能区分（2A-4）。武器、命中用のトリガー、生存の状態と HP バーを担う。</summary>
         private static void BuildGameFeatures(YakimaTankBuildContext context)
         {
-            YakimaTankSetupSettings settings = context.Settings;
+            YakimaTankSetupSettingsV0_8 settings = context.Settings;
             GameObject root = context.Root;
             Action<string, bool> Record = context.Record;
 
@@ -809,7 +809,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>同期区分（2A-5）。同期部品への値と参照の接続を担う。同期形式は形式2のまま。部品自体はルートに物理・走行区分で作ってあるため、管理対象の階層はない。</summary>
         private static void BuildSync(YakimaTankBuildContext context)
         {
-            YakimaTankSetupSettings settings = context.Settings;
+            YakimaTankSetupSettingsV0_8 settings = context.Settings;
 
             BoxCollider boxCollider = context.BoxCollider;
             Rigidbody body = context.Body;
@@ -831,7 +831,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>表示区分（2A-5）。走行の演出、履帯表示、戦闘の演出とエンジン音を担う。表示は1区分のまま（履帯表示と演出は分けていない）。</summary>
         private static void BuildPresentation(YakimaTankBuildContext context)
         {
-            YakimaTankSetupSettings settings = context.Settings;
+            YakimaTankSetupSettingsV0_8 settings = context.Settings;
             GameObject root = context.Root;
             SetupResult result = context.Result;
             Action<string, bool> Record = context.Record;
@@ -861,7 +861,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>接続の共通工程（2A-5）。Builder 群が BuildContext に集めた参照を相互接続し、Udon へ写して同期方式をそろえる。検査は保存前の Inspect と保存後の InspectSaved が担う。</summary>
         private static void Connect(YakimaTankBuildContext context)
         {
-            YakimaTankSetupSettings settings = context.Settings;
+            YakimaTankSetupSettingsV0_8 settings = context.Settings;
             Bounds box = context.Box;
             float wheelCenterHeight = context.WheelCenterHeight;
             Rigidbody body = context.Body;
@@ -904,7 +904,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 輪は生成したモデルの中の表示の Transform で、WheelCollider は回さない。輪の初期の向きは渡さない（演出の Udon が最初に回す前に読む）。
         /// bodyCenter は車体のコライダーの中心（ルートの座標）で、エンジンの音源を置く。
         /// </summary>
-        private static YakimaTankVehicleEffects BuildEffects(YakimaTankSetupSettings settings, Transform root, Vector3 bodyCenter, YakimaTankVehicleSync sync, YakimaTankLife life,
+        private static YakimaTankVehicleEffects BuildEffects(YakimaTankSetupSettingsV0_8 settings, Transform root, Vector3 bodyCenter, YakimaTankVehicleSync sync, YakimaTankLife life,
             Transform[] leftWheels, List<YakimaTankWheelSpec> left, Transform[] rightWheels, List<YakimaTankWheelSpec> right, Transform[] leftExtra, Transform[] rightExtra,
             Action<string, bool> record)
         {
@@ -937,7 +937,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 素材がなくても Animator と Controller は置き、Animator を無効にする。素材を付け外しして生成し直しても、生成物の形と参照を変えないため。
         /// 元のモデルの Animator と Controller には触れない。クリップがあるのに使えない側は、休ませて Warning で知らせる（詳しい診断は #16）。
         /// </summary>
-        private static void BuildTrackDisplay(YakimaTankSetupSettings settings, GameObject root, Transform model, Dictionary<Object, Transform> lookup,
+        private static void BuildTrackDisplay(YakimaTankSetupSettingsV0_8 settings, GameObject root, Transform model, Dictionary<Object, Transform> lookup,
             YakimaTankVehicleEffects effects, SetupResult result, Action<string, bool> record)
         {
             YakimaTankTrackDisplay.Side Resolve(AnimationClip clip, SkinnedMeshRenderer target)
@@ -1003,7 +1003,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// クリップがなくても音源は置き、クリップを空にする（演出の Udon が休ませる。SPEC「クリップ未指定ならその音源は休止」）。
         /// クリップの有無で音源を足したり消したりしないのは、素材を付け外しして生成し直しても、生成物の形と参照を変えないため。
         /// </summary>
-        private static AudioSource BuildEngineSound(YakimaTankSetupSettings settings, Transform effects, Vector3 bodyCenter, Action<string, bool> record)
+        private static AudioSource BuildEngineSound(YakimaTankSetupSettingsV0_8 settings, Transform effects, Vector3 bodyCenter, Action<string, bool> record)
         {
             Transform soundTransform = EnsureChild(effects, EngineSoundName, out bool soundObjectCreated);
             soundTransform.localPosition = bodyCenter;
@@ -1030,7 +1030,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 素材のない物は置かず、前の生成の物も消す。素材が全部空なら、この処理を足す前と同じ形になる。
         /// 元の親へ戻すための参照は持たせない。車両を無効にする時は止めて参照を保ち、破棄する時に消すと決めたため（2026-12-08。実行中の扱いは S5）。
         /// </summary>
-        private static void BuildCombatEffects(YakimaTankSetupSettings settings, Vector3 bodyCenter, YakimaTankWeaponSync weapon, YakimaTankVehicleEffects effects,
+        private static void BuildCombatEffects(YakimaTankSetupSettingsV0_8 settings, Vector3 bodyCenter, YakimaTankWeaponSync weapon, YakimaTankVehicleEffects effects,
             SetupResult result, Action<string, bool> record)
         {
             // 受けた発射の姿勢には FireEffects を合わせる（S4）。ゲーム用の砲口は動かさない。
@@ -1175,7 +1175,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 武器の領域（ルートの子の Weapon）。所有権を車体と分けるため、ルートとは別の GameObject に置く（仕様書 0.5.0 の 1.1）。
         /// 砲塔の左右の軸と砲身の上下の軸は、車体の上と右の向きを、それぞれの親から見た向きにして解く（元のモデルは変えない）。
         /// </summary>
-        private static YakimaTankWeaponSync BuildWeapon(YakimaTankSetupSettings settings, Transform root, Transform turret, Transform barrel,
+        private static YakimaTankWeaponSync BuildWeapon(YakimaTankSetupSettingsV0_8 settings, Transform root, Transform turret, Transform barrel,
             YakimaTankVehicleSync sync, YakimaTankSeat seat, YakimaTankControlState control, Action<string, bool> record, out YakimaTankShell[] shells)
         {
             Transform weaponTransform = EnsureChild(root, WeaponName, out bool weaponObjectCreated);
@@ -1329,7 +1329,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 中身は背景の手前（バーの -Z。実行中は頭の方へ -Z を向ける）に置く。コライダーは付けない（砲弾と Interact を遮らない）。
         /// 素材は同梱しない（Unity の箱と、出力先のフォルダに作る単色の材質）。
         /// </summary>
-        private static void BuildHealthBar(YakimaTankSetupSettings settings, Transform root, Bounds modelBounds, YakimaTankLife life, Action<string, bool> record)
+        private static void BuildHealthBar(YakimaTankSetupSettingsV0_8 settings, Transform root, Bounds modelBounds, YakimaTankLife life, Action<string, bool> record)
         {
             Transform bar = EnsureChild(root, HealthBarName, out bool barCreated);
             bar.localPosition = new Vector3(modelBounds.center.x, modelBounds.max.y + HealthBarClearance, modelBounds.center.z);
@@ -1580,7 +1580,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return lookup;
         }
 
-        private static YakimaTankWheelSpec Wheel(Transform wheel, Transform root, YakimaTankSetupSettings settings)
+        private static YakimaTankWheelSpec Wheel(Transform wheel, Transform root, YakimaTankSetupSettingsV0_8 settings)
         {
             if (YakimaTankBounds.TryGetLocalBounds(wheel, root, out Bounds bounds))
             {
@@ -1637,7 +1637,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         // 作り直すとシーンからの参照が切れるので、前の WheelCollider を番号ごとに使い回す。
         private static WheelCollider[] ReconcileWheels(
             WheelCollider[] existing, List<YakimaTankWheelSpec> specs, string prefix, Transform container, Transform root,
-            YakimaTankSetupSettings settings, float spring, float damper, bool updating, SetupResult result)
+            YakimaTankSetupSettingsV0_8 settings, float spring, float damper, bool updating, SetupResult result)
         {
             existing = existing ?? new WheelCollider[0];
             var colliders = new WheelCollider[specs.Count];
@@ -1670,7 +1670,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return colliders;
         }
 
-        private static void Configure(WheelCollider collider, YakimaTankWheelSpec spec, Transform container, YakimaTankSetupSettings settings, float spring, float damper)
+        private static void Configure(WheelCollider collider, YakimaTankWheelSpec spec, Transform container, YakimaTankSetupSettingsV0_8 settings, float spring, float damper)
         {
             container.localPosition = Vector3.zero;
             container.localRotation = Quaternion.identity;
@@ -1693,7 +1693,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>生成が足す U# の部品と、生成 Prefab の中の数。</summary>
-        private static KeyValuePair<Type, int>[] GeneratedBehaviours(YakimaTankSetupSettings settings)
+        private static KeyValuePair<Type, int>[] GeneratedBehaviours(YakimaTankSetupSettingsV0_8 settings)
         {
             return new[]
             {
@@ -1713,7 +1713,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>検査の共通工程（2A-5）。保存前に必須参照・個数・同期モード・元モデルとの対応を検査する。</summary>
-        private static void Inspect(YakimaTankSetupSettings settings, GameObject root)
+        private static void Inspect(YakimaTankSetupSettingsV0_8 settings, GameObject root)
         {
             Require(root.GetComponentsInChildren<Rigidbody>(true).Length == 1, "Rigidbody はルートに 1 つだけのはずです。");
             foreach (KeyValuePair<Type, int> generated in GeneratedBehaviours(settings))
@@ -1832,7 +1832,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 戦闘の演出（#15 SPEC 1.5）。素材のある物だけが生成した車両の中の決まった所に 1 つ（着弾は砲弾と同じ数）、無効で、その素材の入れ子の Prefab として置かれ、
         /// 演出の Udon から指される。武器と生存の状態は演出の Udon を指す。
         /// </summary>
-        private static void InspectCombatEffects(YakimaTankSetupSettings settings, YakimaTankWeaponSync weapon, YakimaTankLife life, YakimaTankVehicleEffects effects)
+        private static void InspectCombatEffects(YakimaTankSetupSettingsV0_8 settings, YakimaTankWeaponSync weapon, YakimaTankLife life, YakimaTankVehicleEffects effects)
         {
             Require(weapon.effects == effects && life.effects == effects, "武器の同期の Udon か生存の状態の Udon が、走行の演出の Udon を指していません。");
 
@@ -1885,7 +1885,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         // 検査の共通工程（2A-5）の保存後分。UdonSharp の値は裏の UdonBehaviour に写して初めて Prefab に残るので、保存した Prefab を読み直して確かめる。
-        private static void InspectSaved(YakimaTankSetupSettings settings, string path)
+        private static void InspectSaved(YakimaTankSetupSettingsV0_8 settings, string path)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
             Require(prefab != null, "保存した Prefab を読めません: " + path);
@@ -1989,7 +1989,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 保存した Prefab の戦闘の演出（#15 SPEC 1.5）。演出の Udon が、保存した Prefab の中の複製と音源を素材のある物だけ指し、複製は無効のまま保存されている。
         /// 武器と生存の状態の Udon は演出の Udon を指す。素材を外した物の参照が裏の Udon に残っていれば、ここで分かる。
         /// </summary>
-        private static void InspectSavedCombatEffects(YakimaTankSetupSettings settings, GameObject prefab)
+        private static void InspectSavedCombatEffects(YakimaTankSetupSettingsV0_8 settings, GameObject prefab)
         {
             UdonBehaviour effects = SavedUdon(prefab, typeof(YakimaTankVehicleEffects));
             Require(SavedUdon(prefab, typeof(YakimaTankWeaponSync)).publicVariables.TryGetVariableValue(nameof(YakimaTankWeaponSync.effects), out object fromWeapon) &&
@@ -2037,7 +2037,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>保存した Prefab の走行の演出の Udon が、保存した Prefab の中のルート・同期・生存の状態・輪を指し、b と半径を持つ。</summary>
-        private static void InspectSavedEffects(YakimaTankSetupSettings settings, GameObject prefab)
+        private static void InspectSavedEffects(YakimaTankSetupSettingsV0_8 settings, GameObject prefab)
         {
             UdonBehaviour effects = SavedUdon(prefab, typeof(YakimaTankVehicleEffects));
             bool Inside(object value) => value is Component component && component != null && component.transform.IsChildOf(prefab.transform);

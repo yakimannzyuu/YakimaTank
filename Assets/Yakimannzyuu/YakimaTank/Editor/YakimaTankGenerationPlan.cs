@@ -153,7 +153,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 設定から計画を作る（何も書かない）。前段の書き込みと、前段だけが知る診断・競合は呼び出し側が渡す。
         /// </summary>
         internal static YakimaTankGenerationPlan Create(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             IReadOnlyList<YakimaTankGenerationChange> frontStageWrites = null,
             IReadOnlyList<SetupDiagnostic> extraDiagnostics = null,
             IReadOnlyList<YakimaTankGenerationConflict> extraConflicts = null)
@@ -254,7 +254,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 生成の記録（<see cref="SetupResult.Created"/>／<see cref="SetupResult.Updated"/>）と同じ名前で出す。
         /// </summary>
         private static IEnumerable<YakimaTankGenerationChange> HierarchyChanges(
-            YakimaTankSetupSettings settings, GameObject existing)
+            YakimaTankSetupSettingsV0_8 settings, GameObject existing)
         {
             Transform root = existing != null ? existing.transform : null;
 
@@ -345,7 +345,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         private static IEnumerable<(string path, string name, bool needed)> OptionalEffects(
-            YakimaTankSetupSettings settings)
+            YakimaTankSetupSettingsV0_8 settings)
         {
             string firePath = YakimaTankSetupService.MuzzleName + "/" + YakimaTankSetupService.FireEffectsName;
             yield return (firePath, YakimaTankSetupService.FireEffectsName,

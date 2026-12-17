@@ -94,7 +94,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public float RightCycleMeters;
 
         /// <summary>今の設定の周期を初めの値にした頼み。画面は、この値を見せて確かめさせてから渡す。</summary>
-        public static YakimaTankTrackClipApplyRequest For(YakimaTankSetupSettings settings)
+        public static YakimaTankTrackClipApplyRequest For(YakimaTankSetupSettingsV0_8 settings)
         {
             if (settings == null)
             {
@@ -134,7 +134,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>テストで、Writer に渡す前の頼みを変えるための口（Writer が断る頼みにする）。</summary>
         internal static Action<SettingsRequest> BeforeSettingsWriteForTests;
 
-        public static string ClipPathFor(YakimaTankSetupSettings settings, YakimaTankTrackSides side, string root = YakimaTankTrackClipRecipe.OutputRoot)
+        public static string ClipPathFor(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackSides side, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
             string folder = YakimaTankTrackClipRecipe.FolderFor(settings, root);
             return folder == null ? null : folder + "/" + YakimaTankTrackClipGenerator.ClipName(side) + ".anim";
@@ -145,7 +145,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 正規の場所のレシピが出力として記録したものと同じとき。レシピがない・移された、記録した出力が移された、記録にないアセットがあるときは止める。
         /// </summary>
         public static YakimaTankTrackClipOutputPlan Plan(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe,
             YakimaTankTrackSides sides,
             string root = YakimaTankTrackClipRecipe.OutputRoot)
@@ -236,7 +236,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 失敗しても同じ結果で保存し直せる。使い終えたら Dispose する。
         /// </summary>
         public static YakimaTankTrackClipSaveResult Save(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe,
             YakimaTankTrackClipBuild build,
             string root = YakimaTankTrackClipRecipe.OutputRoot)
@@ -269,7 +269,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 作る側でも外す側でもない側のクリップ・周期・対象には触れない。外すだけなら、クリップとレシピには触れない（recipe は null でよい）。
         /// </summary>
         public static YakimaTankTrackClipSaveResult Apply(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe,
             YakimaTankTrackClipApplyRequest request,
             string root = YakimaTankTrackClipRecipe.OutputRoot)
@@ -361,7 +361,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 所有と書き込み先を確かめてから書く。beforeRecipe は、クリップを保存して読み直した後・レシピを保存する前に、同じ戻しの中で呼ぶ（適用の設定の書き込み）。
         /// </summary>
         private static void Store(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe,
             YakimaTankTrackClipBuild build,
             string root,
@@ -392,7 +392,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         private static YakimaTankTrackClipOutput PlanSide(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe,
             YakimaTankTrackSides side,
             string root,
@@ -556,7 +556,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// どちらでもない側は、書く前のメモリの値（クリップ・周期）のままであることも確かめる。書く前に、設定のファイルとメモリを戻しに控える。
         /// </summary>
         private static void WriteSettings(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             string settingsPath,
             YakimaTankTrackClipApplyRequest request,
             YakimaTankTrackSides clear,
@@ -579,7 +579,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 if (request.TargetsBeforeApply.ContainsKey(output.Side))
                 {
                     string field = output.Side == YakimaTankTrackSides.Left
-                        ? nameof(YakimaTankSetupSettings.leftTrackTarget) : nameof(YakimaTankSetupSettings.rightTrackTarget);
+                        ? nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget) : nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget);
                     write.ModelReferences[field] = YakimaTankModelPaths.GetPath(target.transform, settings.modelPrefab.transform);
                 }
                 expected[output.Side] = (output.Clip, cycle, target);
@@ -619,14 +619,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// InternalEditorUtility.LoadSerializedFileAndForget で別に読む。Unity の版を上げるときは、この API が残っているかを確かめる。
         /// </summary>
         private static void CheckSettings(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             string settingsPath,
             Dictionary<YakimaTankTrackSides, (AnimationClip clip, float cycle, SkinnedMeshRenderer target)> expected)
         {
             Object[] loaded = InternalEditorUtility.LoadSerializedFileAndForget(settingsPath);
             try
             {
-                YakimaTankSetupSettings stored = loaded.OfType<YakimaTankSetupSettings>().FirstOrDefault();
+                YakimaTankSetupSettingsV0_8 stored = loaded.OfType<YakimaTankSetupSettingsV0_8>().FirstOrDefault();
                 Require(stored != null, $"保存した設定を {settingsPath} から読み直せません。");
                 foreach (KeyValuePair<YakimaTankTrackSides, (AnimationClip clip, float cycle, SkinnedMeshRenderer target)> want in expected)
                 {
@@ -643,7 +643,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void CheckSide(string what, YakimaTankSetupSettings actual, YakimaTankTrackSides side, (AnimationClip clip, float cycle, SkinnedMeshRenderer target) want)
+        private static void CheckSide(string what, YakimaTankSetupSettingsV0_8 actual, YakimaTankTrackSides side, (AnimationClip clip, float cycle, SkinnedMeshRenderer target) want)
         {
             string label = YakimaTankTrackClipGenerator.Label(side);
             AnimationClip clip = YakimaTankTrackClipGenerator.Clip(actual, side);
@@ -672,19 +672,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return clip == null ? "（なし）" : $"「{clip.name}」";
         }
 
-        private static float Cycle(YakimaTankSetupSettings settings, YakimaTankTrackSides side)
+        private static float Cycle(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackSides side)
         {
             return side == YakimaTankTrackSides.Left ? settings.leftTrackCycleMeters : settings.rightTrackCycleMeters;
         }
 
         private static string ClipField(YakimaTankTrackSides side)
         {
-            return side == YakimaTankTrackSides.Left ? nameof(YakimaTankSetupSettings.leftTrackClip) : nameof(YakimaTankSetupSettings.rightTrackClip);
+            return side == YakimaTankTrackSides.Left ? nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) : nameof(YakimaTankSetupSettingsV0_8.rightTrackClip);
         }
 
         private static string CycleField(YakimaTankTrackSides side)
         {
-            return side == YakimaTankTrackSides.Left ? nameof(YakimaTankSetupSettings.leftTrackCycleMeters) : nameof(YakimaTankSetupSettings.rightTrackCycleMeters);
+            return side == YakimaTankTrackSides.Left ? nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters) : nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters);
         }
 
         private static AnimationClip ReloadAndCheck(YakimaTankTrackClipOutput output, string expected, YakimaTankAssetIdentity before)
@@ -803,7 +803,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             private byte[] _recipeBytes;
             private string _recipeJson;
             private bool _recipeWasDirty;
-            private YakimaTankSetupSettings _settings;
+            private YakimaTankSetupSettingsV0_8 _settings;
             private string _settingsPath;
             private byte[] _settingsBytes;
             private string _settingsJson;
@@ -827,7 +827,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             /// <summary>設定も、ファイルと、画面がまだ保存していない値を含むメモリの中身の両方を控える（Writer はメモリの値ごと保存するため）。</summary>
-            public void KeepSettings(YakimaTankSetupSettings settings, string path)
+            public void KeepSettings(YakimaTankSetupSettingsV0_8 settings, string path)
             {
                 _settings = settings;
                 _settingsPath = path;

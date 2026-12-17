@@ -24,7 +24,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private const float Tolerance = 0.01f;
 
         private TestWorkspace _workspace;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
         private GameObject _vehicle;
 
         [SetUp]
@@ -190,7 +190,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             EditorUtility.SetDirty(existing);
             AssetDatabase.SaveAssetIfDirty(existing);
             AnimationClip replaced = ReloadClip(path);
-            YakimaTankSetupSettings settings = TestWorkspace.Reload(_settings);
+            YakimaTankSetupSettingsV0_8 settings = TestWorkspace.Reload(_settings);
 
             Assert.That(Ids(replaced), Is.EqualTo(before));
             Assert.That(settings.leftTrackClip, Is.SameAs(replaced));

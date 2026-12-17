@@ -56,7 +56,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void VRの調整値の初期値は仕様の仮の値()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             Assert.That(settings.gripThreshold, Is.EqualTo(0.5f));
             Assert.That(settings.maxTwistAngle, Is.EqualTo(45f));
             Assert.That(settings.maxPushDistance, Is.EqualTo(0.15f));
@@ -65,44 +65,97 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(settings.seatOffset, Is.EqualTo(Vector3.zero));
         }
 
-        [Test]
-        public void 版ごとに足した項目の表は今の版まであり版7は演出の25項目と車両構成の4項目()
+        [TestCase(1)]
+        [TestCase(6)]
+        [TestCase(7)]
+        [TestCase(9)]
+        public void 版8でない設定は読み込んでも版を変えずErrorになりファイルも書き換えない(int version)
         {
-            Assert.That(TestWorkspace.AddedInVersion, Has.Length.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion + 1), "版を上げたら、足した項目を表に足す");
-            Assert.That(TestWorkspace.AddedEffectsInVersion7.Distinct().Count(), Is.EqualTo(25));
-            Assert.That(TestWorkspace.AddedStructureInVersion7.Distinct().Count(), Is.EqualTo(4));
-            foreach (string name in TestWorkspace.AddedInVersion.SelectMany(names => names))
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model, "Unsupported" + version);
+            string path = TestWorkspace.Save(settings);
+            TestWorkspace.RewriteAsVersion(path, version);
+            string before = System.IO.File.ReadAllText(path);
+
+            YakimaTankSetupSettingsV0_8 reloaded = TestWorkspace.Reload(settings);
+
+            Assert.That(reloaded.schemaVersion, Is.EqualTo(version), "読み込みで版を進めた");
+            Assert.That(YakimaTankSetupValidator.Validate(reloaded).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(reloaded.schemaVersion)), Is.True);
+            Assert.That(System.IO.File.ReadAllText(path), Is.EqualTo(before), "読み込みだけでファイルを書き換えた");
+        }
+
+        [Test]
+        public void 旧設定は読み込んでも版と値と古い砲塔の参照を変えずファイルも書き換えない()
+        {
+            var legacy = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            legacy.schemaVersion = 6;
+            legacy.mass = 1234f;
+            legacy.turret = _model.transform.Find(TestWorkspace.TurretPath);
+            legacy.barrel = _model.transform.Find(TestWorkspace.BarrelPath);
+            string path = _workspace.Folder + "/LegacySettings.asset";
+            AssetDatabase.CreateAsset(legacy, path);
+            AssetDatabase.SaveAssetIfDirty(legacy);
+            string before = System.IO.File.ReadAllText(path);
+
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            var reloaded = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+
+            Assert.That(reloaded.schemaVersion, Is.EqualTo(6), "読み込みで版を進めた");
+            Assert.That(reloaded.mass, Is.EqualTo(1234f));
+            Assert.That(reloaded.turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)), "古い砲塔の参照を移した・消した");
+            Assert.That(reloaded.barrel, Is.SameAs(_model.transform.Find(TestWorkspace.BarrelPath)));
+            Assert.That(reloaded.turrets, Is.Empty, "読み込みで砲塔のリストへ移した");
+            Assert.That(System.IO.File.ReadAllText(path), Is.EqualTo(before), "読み込みだけでファイルを書き換えた");
+        }
+
+        [Test]
+        public void 版8の項目は旧型から移行専用の2項目を除いたものと一致し既定値も同じ()
+        {
+            var legacy = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var current = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
+            try
             {
-                Assert.That(typeof(YakimaTankSetupSettings).GetField(name), Is.Not.Null, name + " が設定の公開の項目にない");
+                Assert.That(current.schemaVersion, Is.EqualTo(8));
+                var legacyFields = typeof(YakimaTankSetupSettings).GetFields().ToDictionary(f => f.Name);
+                var currentFields = typeof(YakimaTankSetupSettingsV0_8).GetFields().ToDictionary(f => f.Name);
+                Assert.That(legacyFields.Keys.Except(currentFields.Keys), Is.EquivalentTo(new[] { "turret", "barrel" }));
+                Assert.That(currentFields.Keys.Except(legacyFields.Keys), Is.Empty);
+                foreach (string name in currentFields.Keys.Where(name => name != nameof(current.schemaVersion)))
+                {
+                    object expected = legacyFields[name].GetValue(legacy);
+                    object actual = currentFields[name].GetValue(current);
+                    if (expected is System.Array expectedArray)
+                    {
+                        Assert.That(actual, Is.EqualTo(expectedArray), name);
+                    }
+                    else
+                    {
+                        Assert.That(actual, Is.EqualTo(expected), name);
+                    }
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(legacy);
+                Object.DestroyImmediate(current);
             }
         }
 
         [Test]
-        public void 版5の設定を読み込むと今の版に移り値と参照を保って足したHPと復活の項目は既定値になる()
+        public void 版ごとに足した項目の表は今の版まであり版8は項目を足さず旧型との差は移行専用の2項目だけ()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Version5");
-            settings.mass = 1234f;
-            settings.reloadTime = 9f;
-            settings.maxHealth = 7f;
-            settings.damage = 1f;
-            settings.respawnDelay = 60f;
-
-            YakimaTankSetupSettings migrated = TestWorkspace.ReloadAsLegacyVersion(settings, 5);
-
-            Assert.That(migrated.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
-            Assert.That(migrated.mass, Is.EqualTo(1234f));
-            Assert.That(migrated.reloadTime, Is.EqualTo(9f));
-            Assert.That(migrated.FirstTurret.barrel, Is.SameAs(_model.transform.Find(TestWorkspace.BarrelPath)));
-            Assert.That(migrated.maxHealth, Is.EqualTo(100f), "足した項目が既定値になっていない");
-            Assert.That(migrated.damage, Is.EqualTo(25f));
-            Assert.That(migrated.respawnDelay, Is.EqualTo(5f));
-            Assert.That(YakimaTankSetupValidator.Validate(migrated).Where(d => d.Severity == SetupSeverity.Error), Is.Empty);
+            Assert.That(TestWorkspace.AddedInVersion, Has.Length.EqualTo(YakimaTankSetupSettingsV0_8.CurrentSchemaVersion + 1), "版を上げたら、足した項目を表に足す");
+            Assert.That(TestWorkspace.AddedEffectsInVersion7.Distinct().Count(), Is.EqualTo(25));
+            Assert.That(TestWorkspace.AddedStructureInVersion7.Distinct().Count(), Is.EqualTo(4));
+            foreach (string name in TestWorkspace.AddedInVersion.SelectMany(names => names))
+            {
+                Assert.That(typeof(YakimaTankSetupSettingsV0_8).GetField(name), Is.Not.Null, name + " が設定の公開の項目にない");
+            }
         }
 
         [Test]
         public void HPと復活の調整値の初期値は仕様の仮の値()
         {
-            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
             try
             {
                 Assert.That(settings.maxHealth, Is.EqualTo(100f));
@@ -115,22 +168,22 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
         }
 
-        [TestCase(nameof(YakimaTankSetupSettings.maxHealth), 0.99f)]
-        [TestCase(nameof(YakimaTankSetupSettings.maxHealth), float.NaN)]
-        [TestCase(nameof(YakimaTankSetupSettings.damage), -0.01f)]
-        [TestCase(nameof(YakimaTankSetupSettings.damage), float.PositiveInfinity)]
-        [TestCase(nameof(YakimaTankSetupSettings.respawnDelay), -0.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.maxHealth), 0.99f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.maxHealth), float.NaN)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.damage), -0.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.damage), float.PositiveInfinity)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.respawnDelay), -0.01f)]
         public void HPと復活の調整値が範囲外ならErrorになる(string field, float value)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
-            typeof(YakimaTankSetupSettings).GetField(field).SetValue(settings, value);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            typeof(YakimaTankSetupSettingsV0_8).GetField(field).SetValue(settings, value);
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == field), Is.True);
         }
 
         [Test]
         public void HPと復活の調整値は範囲の端なら通る()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.maxHealth = 1f;
             settings.damage = 0f;
             settings.respawnDelay = 0f;
@@ -138,29 +191,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 版4の設定を読み込むと今の版に移り値と参照を保って足した砲塔と武器の項目は既定値になる()
-        {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Version4");
-            settings.mass = 1234f;
-            settings.contactMaxPushAcceleration = 3f;
-            settings.turretTurnRate = 1f;
-            settings.reloadTime = 9f;
-
-            YakimaTankSetupSettings migrated = TestWorkspace.ReloadAsLegacyVersion(settings, 4);
-
-            Assert.That(migrated.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
-            Assert.That(migrated.mass, Is.EqualTo(1234f));
-            Assert.That(migrated.contactMaxPushAcceleration, Is.EqualTo(3f));
-            Assert.That(migrated.FirstTurret.barrel, Is.SameAs(_model.transform.Find(TestWorkspace.BarrelPath)));
-            Assert.That(migrated.turretTurnRate, Is.EqualTo(30f), "足した項目が既定値になっていない");
-            Assert.That(migrated.reloadTime, Is.EqualTo(3f));
-            Assert.That(YakimaTankSetupValidator.Validate(migrated).Where(d => d.Severity == SetupSeverity.Error), Is.Empty);
-        }
-
-        [Test]
         public void 砲塔と武器の調整値の初期値は仕様の仮の値()
         {
-            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
             try
             {
                 Assert.That(settings.turretTurnRate, Is.EqualTo(30f));
@@ -178,27 +211,27 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
         }
 
-        [TestCase(nameof(YakimaTankSetupSettings.turretTurnRate), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.gunTurnRate), -1f)]
-        [TestCase(nameof(YakimaTankSetupSettings.gunPitchMin), 1f)]
-        [TestCase(nameof(YakimaTankSetupSettings.gunPitchMin), -91f)]
-        [TestCase(nameof(YakimaTankSetupSettings.gunPitchMax), -1f)]
-        [TestCase(nameof(YakimaTankSetupSettings.gunPitchMax), 91f)]
-        [TestCase(nameof(YakimaTankSetupSettings.shellSpeed), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.shellGravity), -0.01f)]
-        [TestCase(nameof(YakimaTankSetupSettings.shellLifetime), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.reloadTime), float.NaN)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.turretTurnRate), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.gunTurnRate), -1f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.gunPitchMin), 1f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.gunPitchMin), -91f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.gunPitchMax), -1f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.gunPitchMax), 91f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.shellSpeed), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.shellGravity), -0.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.shellLifetime), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.reloadTime), float.NaN)]
         public void 砲塔と武器の調整値が範囲外ならErrorになる(string field, float value)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
-            typeof(YakimaTankSetupSettings).GetField(field).SetValue(settings, value);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            typeof(YakimaTankSetupSettingsV0_8).GetField(field).SetValue(settings, value);
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == field), Is.True);
         }
 
         [Test]
         public void 装填の時間が同期の送る間隔以下ならErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.sendInterval = 0.5f;
             settings.reloadTime = 0.5f;
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(settings.reloadTime)), Is.True);
@@ -211,7 +244,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 砲身の下にメッシュも砲口の印もなければErrorになり砲口の印があれば通る()
         {
             GameObject rigged = _workspace.CreateRiggedModel();
-            YakimaTankSetupSettings settings = _workspace.CreateRiggedSettings(rigged);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateRiggedSettings(rigged);
             Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False, "砲口の印がある");
 
             string path = AssetDatabase.GetAssetPath(rigged);
@@ -226,7 +259,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 砲身が砲塔の下になければErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.FirstTurret.barrel = _model.transform.Find("Hull");
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == YakimaTankSetupValidator.BarrelField), Is.True);
 
@@ -235,33 +268,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 版3の設定を読み込むと今の版に移り値と参照を保って足した接触の項目は既定値になる()
-        {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Version3");
-            settings.mass = 1234f;
-            settings.sendInterval = 0.5f;
-            settings.maxExtrapolation = 0.9f;
-            settings.contactStopRate = 1f;
-            settings.contactPushStrength = 2f;
-            settings.contactMaxPushAcceleration = 3f;
-
-            YakimaTankSetupSettings migrated = TestWorkspace.ReloadAsLegacyVersion(settings, 3);
-
-            Assert.That(migrated.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
-            Assert.That(migrated.mass, Is.EqualTo(1234f));
-            Assert.That(migrated.sendInterval, Is.EqualTo(0.5f));
-            Assert.That(migrated.maxExtrapolation, Is.EqualTo(0.9f));
-            Assert.That(migrated.body, Is.SameAs(_model.transform.Find("Hull")));
-            Assert.That(migrated.contactStopRate, Is.EqualTo(10f), "足した項目が既定値になっていない");
-            Assert.That(migrated.contactPushStrength, Is.EqualTo(20f));
-            Assert.That(migrated.contactMaxPushAcceleration, Is.EqualTo(5f));
-            Assert.That(YakimaTankSetupValidator.Validate(migrated).Where(d => d.Severity == SetupSeverity.Error), Is.Empty);
-        }
-
-        [Test]
         public void 接触の調整値の初期値は仕様の仮の値()
         {
-            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
             try
             {
                 Assert.That(settings.contactStopRate, Is.EqualTo(10f));
@@ -274,22 +283,22 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
         }
 
-        [TestCase(nameof(YakimaTankSetupSettings.contactStopRate), -0.01f)]
-        [TestCase(nameof(YakimaTankSetupSettings.contactPushStrength), -0.01f)]
-        [TestCase(nameof(YakimaTankSetupSettings.contactMaxPushAcceleration), -0.01f)]
-        [TestCase(nameof(YakimaTankSetupSettings.contactStopRate), float.NaN)]
-        [TestCase(nameof(YakimaTankSetupSettings.contactMaxPushAcceleration), float.PositiveInfinity)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.contactStopRate), -0.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.contactPushStrength), -0.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.contactMaxPushAcceleration), -0.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.contactStopRate), float.NaN)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.contactMaxPushAcceleration), float.PositiveInfinity)]
         public void 接触の調整値が負か数でなければErrorになる(string field, float value)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
-            typeof(YakimaTankSetupSettings).GetField(field).SetValue(settings, value);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            typeof(YakimaTankSetupSettingsV0_8).GetField(field).SetValue(settings, value);
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == field), Is.True);
         }
 
         [Test]
         public void 接触の調整値は0なら通る()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.contactStopRate = 0f;
             settings.contactPushStrength = 0f;
             settings.contactMaxPushAcceleration = 0f;
@@ -297,32 +306,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 版2の設定を読み込むと今の版に移り値と参照を保って足した同期の項目は既定値になる()
-        {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Version2");
-            settings.mass = 1234f;
-            settings.gripThreshold = 0.9f;
-            settings.seatOffset = Vector3.one;
-            settings.sendInterval = 0.5f;
-            settings.maxExtrapolation = 0.9f;
-
-            YakimaTankSetupSettings migrated = TestWorkspace.ReloadAsLegacyVersion(settings, 2);
-
-            Assert.That(migrated.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
-            Assert.That(migrated.mass, Is.EqualTo(1234f));
-            Assert.That(migrated.gripThreshold, Is.EqualTo(0.9f));
-            Assert.That(migrated.seatOffset, Is.EqualTo(Vector3.one));
-            Assert.That(migrated.body, Is.SameAs(_model.transform.Find("Hull")));
-            Assert.That(migrated.FirstTurret.turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)));
-            Assert.That(migrated.sendInterval, Is.EqualTo(0.1f), "足した項目が既定値になっていない");
-            Assert.That(migrated.maxExtrapolation, Is.EqualTo(0.25f));
-            Assert.That(YakimaTankSetupValidator.Validate(migrated).Where(d => d.Severity == SetupSeverity.Error), Is.Empty);
-        }
-
-        [Test]
         public void 同期の調整値の初期値は仕様の仮の値()
         {
-            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
             try
             {
                 Assert.That(settings.sendInterval, Is.EqualTo(0.1f));
@@ -334,52 +320,29 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
         }
 
-        [TestCase(nameof(YakimaTankSetupSettings.sendInterval), 0.04f)]
-        [TestCase(nameof(YakimaTankSetupSettings.sendInterval), 1.01f)]
-        [TestCase(nameof(YakimaTankSetupSettings.maxExtrapolation), -0.01f)]
-        [TestCase(nameof(YakimaTankSetupSettings.maxExtrapolation), 1.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.sendInterval), 0.04f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.sendInterval), 1.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.maxExtrapolation), -0.01f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.maxExtrapolation), 1.01f)]
         public void 同期の調整値が範囲外ならErrorになる(string field, float value)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
-            typeof(YakimaTankSetupSettings).GetField(field).SetValue(settings, value);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            typeof(YakimaTankSetupSettingsV0_8).GetField(field).SetValue(settings, value);
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == field), Is.True);
-        }
-
-        [Test]
-        public void 版1の設定を読み込むと今の版に移り走行と足回りの値と参照を保って足した項目は既定値になる()
-        {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Old");
-            settings.mass = 1234f;
-            settings.suspensionDistance = 0.3f;
-            settings.gripThreshold = 0.9f;
-            settings.seatOffset = Vector3.one;
-
-            YakimaTankSetupSettings migrated = TestWorkspace.ReloadAsLegacyVersion(settings, 1);
-
-            Assert.That(migrated.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
-            Assert.That(migrated.mass, Is.EqualTo(1234f));
-            Assert.That(migrated.suspensionDistance, Is.EqualTo(0.3f));
-            Assert.That(migrated.body, Is.SameAs(_model.transform.Find("Hull")));
-            Assert.That(migrated.leftWheels, Has.Length.EqualTo(3));
-            Assert.That(migrated.FirstTurret.turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)));
-            Assert.That(migrated.gripThreshold, Is.EqualTo(0.5f), "足した項目が既定値になっていない");
-            Assert.That(migrated.seatOffset, Is.EqualTo(Vector3.zero));
-            Assert.That(migrated.sendInterval, Is.EqualTo(0.1f));
-            Assert.That(YakimaTankSetupValidator.Validate(migrated).Where(d => d.Severity == SetupSeverity.Error), Is.Empty);
         }
 
         [Test]
         public void この版より新しい設定の版はErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
-            settings.schemaVersion = YakimaTankSetupSettings.CurrentSchemaVersion + 1;
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            settings.schemaVersion = YakimaTankSetupSettingsV0_8.CurrentSchemaVersion + 1;
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(settings.schemaVersion)), Is.True);
         }
 
         [Test]
         public void Walkthroughのレイヤーがなければ生成の前にErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             YakimaTankSetupValidator.LayerLookupForTests = name => -1;
 
             var diagnostics = YakimaTankSetupValidator.Validate(settings);
@@ -391,7 +354,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 元のモデルのトリガーでないコライダーは無効にするものを一覧にしたWarningになる()
         {
             GameObject withColliders = _workspace.CreateModel("ColliderTank", withColliders: true);
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(withColliders, "ColliderSettings");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(withColliders, "ColliderSettings");
 
             var diagnostics = YakimaTankSetupValidator.Validate(settings);
 
@@ -401,17 +364,17 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             StringAssert.DoesNotContain("SphereCollider", warning.Message, "トリガーのコライダーは無効にしない");
         }
 
-        [TestCase(nameof(YakimaTankSetupSettings.gripThreshold), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.gripThreshold), 1.5f)]
-        [TestCase(nameof(YakimaTankSetupSettings.maxTwistAngle), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.maxPushDistance), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.reverseThreshold), 1f)]
-        [TestCase(nameof(YakimaTankSetupSettings.deadzone), -0.1f)]
-        [TestCase(nameof(YakimaTankSetupSettings.deadzone), 1f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.gripThreshold), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.gripThreshold), 1.5f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.maxTwistAngle), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.maxPushDistance), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.reverseThreshold), 1f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.deadzone), -0.1f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.deadzone), 1f)]
         public void VRの調整値が範囲外ならErrorになる(string field, float value)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
-            typeof(YakimaTankSetupSettings).GetField(field).SetValue(settings, value);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            typeof(YakimaTankSetupSettingsV0_8).GetField(field).SetValue(settings, value);
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == field), Is.True);
         }
 
@@ -487,26 +450,26 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 対応を全部埋めた設定は検証を通る()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             Assert.That(YakimaTankSetupValidator.Validate(settings), Is.Empty);
         }
 
         [Test]
         public void 車体と転輪がない設定は生成の前にErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.body = null;
             settings.leftWheels = new Transform[0];
             var errors = YakimaTankSetupValidator.Validate(settings).Where(d => d.Severity == SetupSeverity.Error).Select(d => d.Field).ToList();
-            Assert.That(errors, Does.Contain(nameof(YakimaTankSetupSettings.body)));
-            Assert.That(errors, Does.Contain(nameof(YakimaTankSetupSettings.leftWheels)));
+            Assert.That(errors, Does.Contain(nameof(YakimaTankSetupSettingsV0_8.body)));
+            Assert.That(errors, Does.Contain(nameof(YakimaTankSetupSettingsV0_8.leftWheels)));
         }
 
         [Test]
         public void 元のモデルの外を指す対応はErrorになる()
         {
             GameObject other = _workspace.CreateModel("OtherTank");
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.body = other.transform.Find("Hull");
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(settings.body)), Is.True);
         }
@@ -514,19 +477,19 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 同じ転輪が左右に重なるとErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.rightWheels = settings.rightWheels.Take(2).Concat(new[] { settings.leftWheels[0] }).ToArray();
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Message.Contains("左右の両方")), Is.True);
         }
 
-        [TestCase(nameof(YakimaTankSetupSettings.mass), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.driveTorque), -1f)]
-        [TestCase(nameof(YakimaTankSetupSettings.suspensionDistance), 0f)]
-        [TestCase(nameof(YakimaTankSetupSettings.brakeTorque), float.NaN)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.mass), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.driveTorque), -1f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.suspensionDistance), 0f)]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.brakeTorque), float.NaN)]
         public void 範囲外の値はErrorになる(string field, float value)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
-            typeof(YakimaTankSetupSettings).GetField(field).SetValue(settings, value);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            typeof(YakimaTankSetupSettingsV0_8).GetField(field).SetValue(settings, value);
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == field), Is.True);
         }
 
@@ -535,7 +498,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [TestCase("")]
         public void 出力先がAssetsの下のprefabでなければErrorになる(string path)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.outputPrefabPath = path;
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(settings.outputPrefabPath)), Is.True);
         }
@@ -548,7 +511,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             new GameObject("Empty").transform.SetParent(contents.transform.Find("Left"), false);
             PrefabUtility.SaveAsPrefabAsset(contents, path);
             PrefabUtility.UnloadPrefabContents(contents);
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             Assert.That(settings.leftWheels.Any(w => w.name == "Empty"), Is.True, "メッシュのない転輪を選べていない（判定にならない）");
 
             settings.wheelRadius = 0f;
@@ -563,7 +526,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 左右の転輪の数が違えばWarningになるが生成は止めない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.rightWheels = settings.rightWheels.Take(2).ToArray();
 
             var diagnostics = YakimaTankSetupValidator.Validate(settings);
@@ -575,7 +538,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 車体自身にメッシュがなく砲塔と砲身を除くと車体の下にメッシュがなければ生成の前にErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateMeshlessParentSettings(_workspace.CreateMeshlessParentModel(withHullMesh: false));
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateMeshlessParentSettings(_workspace.CreateMeshlessParentModel(withHullMesh: false));
 
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(settings.body)), Is.True);
         }
@@ -583,7 +546,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 車体自身にメッシュがなくても砲塔と砲身を除いて車体のメッシュがあれば検証を通る()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateMeshlessParentSettings(_workspace.CreateMeshlessParentModel());
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateMeshlessParentSettings(_workspace.CreateMeshlessParentModel());
 
             Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False);
         }
@@ -591,7 +554,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 砲塔か砲身の対応がなければErrorになる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.FirstTurret.turret = null;
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Field == YakimaTankSetupValidator.TurretField), Is.True);
 
@@ -627,7 +590,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             SettingsWriteResult result = YakimaTankSettingsWriter.Write(path, request);
 
             Assert.That(result.Errors, Is.Empty);
-            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(path);
             Assert.That(settings.leftWheels[2], Is.SameAs(_model.transform.Find("Left").GetChild(2)));
             Assert.That(settings.turrets, Has.Length.EqualTo(1), "砲塔と砲身は砲塔のリストの要素 0 に書く");
             Assert.That(settings.FirstTurret.turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)));
@@ -640,7 +603,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 解決できないパスが1つでもあれば何も書かない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             float massBefore = settings.mass;
             var request = new SettingsRequest { BodyPath = "Left/Wheel" };
             request.Values["mass"] = 1.0;
@@ -655,7 +618,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 配置IDは設定の書き込みからは変えられない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             var request = new SettingsRequest();
             request.Values["placementId"] = 1.0;
             Assert.That(YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), request).Succeeded, Is.False);
@@ -666,7 +629,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 演出と車両構成の項目の初期値は仕様の既定値()
         {
-            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
             try
             {
                 AssertAddedInVersion7AreDefaults(settings);
@@ -678,7 +641,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         /// <summary>基本演出 SPEC 第 2 節の既定値。</summary>
-        private static void AssertAddedInVersion7AreDefaults(YakimaTankSetupSettings settings)
+        private static void AssertAddedInVersion7AreDefaults(YakimaTankSetupSettingsV0_8 settings)
         {
             Assert.That(settings.animateRoadWheels, Is.False);
             Assert.That(settings.leftExtraWheels, Is.Empty);
@@ -711,68 +674,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 版6の設定を読み込むと今の版に移り値と参照と順序と配置を保ち砲塔と砲身は砲塔のリストの要素0に移る()
-        {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Version6");
-            settings.mass = 1234f;
-            settings.maxForwardSpeed = 7f;
-            settings.shellSpeed = 150f;
-            settings.reloadTime = 9f;
-            settings.maxHealth = 80f;
-            settings.rightWheels = settings.rightWheels.Reverse().ToArray();
-            settings.outputPrefabPath = _workspace.Folder + "/Generated/Other.prefab";
-            settings.placementId = "placement-6";
-            settings.hasPlacement = true;
-            settings.placementPosition = new Vector3(1f, 2f, 3f);
-            settings.placementRotation = new Vector3(0f, 90f, 0f);
-            Transform[] left = settings.leftWheels.ToArray();
-            Transform[] right = settings.rightWheels.ToArray();
-            Transform turret = _model.transform.Find(TestWorkspace.TurretPath);
-            Transform barrel = _model.transform.Find(TestWorkspace.BarrelPath);
-
-            YakimaTankSetupSettings migrated = TestWorkspace.ReloadAsLegacyVersion(settings, 6);
-
-            Assert.That(migrated.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
-            Assert.That(migrated.mass, Is.EqualTo(1234f));
-            Assert.That(migrated.maxForwardSpeed, Is.EqualTo(7f));
-            Assert.That(migrated.shellSpeed, Is.EqualTo(150f));
-            Assert.That(migrated.reloadTime, Is.EqualTo(9f));
-            Assert.That(migrated.maxHealth, Is.EqualTo(80f));
-            Assert.That(migrated.modelPrefab, Is.SameAs(_model));
-            Assert.That(migrated.body, Is.SameAs(_model.transform.Find("Hull")));
-            Assert.That(migrated.leftWheels, Is.EqualTo(left));
-            Assert.That(migrated.rightWheels, Is.EqualTo(right), "転輪の順序");
-            Assert.That(migrated.outputPrefabPath, Is.EqualTo(_workspace.Folder + "/Generated/Other.prefab"));
-            Assert.That(migrated.placementId, Is.EqualTo("placement-6"));
-            Assert.That(migrated.hasPlacement, Is.True);
-            Assert.That(migrated.placementPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
-            Assert.That(migrated.placementRotation, Is.EqualTo(new Vector3(0f, 90f, 0f)));
-            Assert.That(migrated.turrets, Has.Length.EqualTo(1));
-            Assert.That(migrated.FirstTurret.turret, Is.SameAs(turret));
-            Assert.That(migrated.FirstTurret.barrel, Is.SameAs(barrel));
-            Assert.That(migrated.FirstTurret.muzzle == null, Is.True, "砲口は空（今までどおり砲身から求める）");
-            Assert.That(migrated.turret == null && migrated.barrel == null, Is.True, "移した古いフィールドは空にする");
-            AssertAddedInVersion7AreDefaults(migrated);
-            Assert.That(YakimaTankSetupValidator.Validate(migrated).Where(d => d.Severity == SetupSeverity.Error), Is.Empty);
-
-            string path = AssetDatabase.GetAssetPath(migrated);
-            Assert.That(System.IO.File.ReadAllLines(path).Any(line => line == "  schemaVersion: 6"), Is.True, "読み込みだけでファイルを書き換えた");
-
-            TestWorkspace.Save(migrated);
-            string[] saved = System.IO.File.ReadAllLines(path);
-            Assert.That(saved, Does.Contain("  schemaVersion: " + YakimaTankSetupSettings.CurrentSchemaVersion), "明示の保存で今の版を書く");
-            Assert.That(saved, Does.Contain("  turret: {fileID: 0}"), "明示の保存の後は古いフィールドに参照を残さない");
-            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(migrated);
-            Assert.That(reloaded.FirstTurret.turret, Is.SameAs(turret));
-            Assert.That(reloaded.FirstTurret.barrel, Is.SameAs(barrel));
-            Assert.That(reloaded.rightWheels, Is.EqualTo(right));
-            Assert.That(reloaded.placementId, Is.EqualTo("placement-6"));
-        }
-
-        [Test]
         public void 今の版の設定は保存して読み直しても演出と車両構成の指定と砲塔のリストを変えない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Version7");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model, "Version7");
             var clip = new AnimationClip();
             AssetDatabase.CreateAsset(clip, _workspace.Folder + "/LeftTrack.anim");
             Transform hull = _model.transform.Find("Hull");
@@ -794,11 +698,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 new YakimaTankTurretEntry { turret = hull, barrel = turret }
             };
 
-            YakimaTankSetupSettings first = TestWorkspace.ReloadAsVersion(settings, YakimaTankSetupSettings.CurrentSchemaVersion);
+            YakimaTankSetupSettingsV0_8 first = TestWorkspace.ReloadAsVersion(settings, YakimaTankSetupSettingsV0_8.CurrentSchemaVersion);
             TestWorkspace.Save(first);
-            YakimaTankSetupSettings second = TestWorkspace.Reload(first);
+            YakimaTankSetupSettingsV0_8 second = TestWorkspace.Reload(first);
 
-            Assert.That(second.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
+            Assert.That(second.schemaVersion, Is.EqualTo(YakimaTankSetupSettingsV0_8.CurrentSchemaVersion));
             Assert.That(second.animateRoadWheels, Is.True);
             Assert.That(second.leftExtraWheels, Is.EqualTo(new[] { _model.transform.Find("Left").GetChild(0) }));
             Assert.That(second.leftWheelAxis, Is.EqualTo(Vector3.up));
@@ -823,71 +727,22 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 新しく作った空の砲塔のリストは読み込みだけでは要素を足さない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "NoTurret");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model, "NoTurret");
             settings.turrets = new YakimaTankTurretEntry[0];
 
-            YakimaTankSetupSettings reloaded = TestWorkspace.ReloadAsVersion(settings, YakimaTankSetupSettings.CurrentSchemaVersion);
+            YakimaTankSetupSettingsV0_8 reloaded = TestWorkspace.ReloadAsVersion(settings, YakimaTankSetupSettingsV0_8.CurrentSchemaVersion);
 
             Assert.That(reloaded.turrets, Is.Empty);
             Assert.That(YakimaTankSetupValidator.Validate(reloaded).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(reloaded.turrets)), Is.True);
         }
 
-        [Test]
-        public void 砲塔のリストに要素があれば古いフィールドがあっても移さない()
-        {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "BothShapes");
-            Transform hull = _model.transform.Find("Hull");
-            settings.turret = hull;
-            settings.barrel = hull;
-
-            YakimaTankSetupSettings reloaded = TestWorkspace.ReloadAsVersion(settings, 6);
-
-            Assert.That(reloaded.turrets, Has.Length.EqualTo(1));
-            Assert.That(reloaded.FirstTurret.turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)), "要素 0 を古いフィールドで上書きした");
-            Assert.That(reloaded.FirstTurret.barrel, Is.SameAs(_model.transform.Find(TestWorkspace.BarrelPath)));
-            Assert.That(reloaded.turret, Is.SameAs(hull), "移さないときは古いフィールドも変えない");
-        }
-
-        [Test]
-        public void 移せない古い砲塔と砲身は要素0個のまま砲塔が1つでないErrorになり保存しても古いフィールドの参照を残す()
-        {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Unmovable");
-            Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(_model.transform.Find(TestWorkspace.TurretPath), out string guid, out long turretId), Is.True);
-            Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(_model.transform.Find(TestWorkspace.BarrelPath), out _, out long barrelId), Is.True);
-            TestWorkspace.ToLegacyTurret(settings);
-            string path = TestWorkspace.Save(settings);
-            TestWorkspace.RewriteAsVersion(path, 6, TestWorkspace.AddedInVersion[7]);
-
-            // 元のモデルから砲塔（と下の砲身）を消し、古いフィールドの参照先をなくす（Missing）。
-            string modelPath = AssetDatabase.GetAssetPath(_model);
-            GameObject contents = PrefabUtility.LoadPrefabContents(modelPath);
-            Object.DestroyImmediate(contents.transform.Find(TestWorkspace.TurretPath).gameObject);
-            PrefabUtility.SaveAsPrefabAsset(contents, modelPath);
-            PrefabUtility.UnloadPrefabContents(contents);
-
-            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
-
-            Assert.That(reloaded.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
-            Assert.That(reloaded.turrets, Is.Empty, "移せないときは要素を作らない");
-            var diagnostics = YakimaTankSetupValidator.Validate(reloaded);
-            SetupDiagnostic error = diagnostics.Single(d => d.Field == nameof(reloaded.turrets));
-            Assert.That(error.Severity, Is.EqualTo(SetupSeverity.Error));
-            Assert.That(error.Reason, Is.EqualTo(SetupDiagnosticReason.AfterPrototype));
-            Assert.That(diagnostics.Any(d => d.Field == YakimaTankSetupValidator.TurretField || d.Field == YakimaTankSetupValidator.BarrelField), Is.False, "要素がないので要素の中の診断は出さない");
-
-            TestWorkspace.Save(reloaded);
-            string[] saved = System.IO.File.ReadAllLines(path);
-            Assert.That(saved.Any(line => TestWorkspace.IsField(line, "turret") && line.Contains(turretId.ToString()) && line.Contains(guid)), Is.True, "古い砲塔の参照を消した");
-            Assert.That(saved.Any(line => TestWorkspace.IsField(line, "barrel") && line.Contains(barrelId.ToString()) && line.Contains(guid)), Is.True, "古い砲身の参照を消した");
-        }
-
         [TestCase(0)]
-        [TestCase(YakimaTankSetupSettings.CurrentSchemaVersion + 1)]
+        [TestCase(YakimaTankSetupSettingsV0_8.CurrentSchemaVersion + 1)]
         public void 版0と今より新しい版の設定は読み込んでも版を変えずErrorになる(int version)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model, "Unsupported");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model, "Unsupported");
 
-            YakimaTankSetupSettings reloaded = TestWorkspace.ReloadAsVersion(settings, version);
+            YakimaTankSetupSettingsV0_8 reloaded = TestWorkspace.ReloadAsVersion(settings, version);
 
             Assert.That(reloaded.schemaVersion, Is.EqualTo(version));
             Assert.That(YakimaTankSetupValidator.Validate(reloaded).Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(reloaded.schemaVersion)), Is.True);
@@ -897,7 +752,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [TestCase(2)]
         public void 砲塔が1組でなければプロトタイプ以降の理由でErrorになり検証では組を変えない(int count)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             YakimaTankTurretEntry entry = settings.FirstTurret;
             settings.turrets = Enumerable.Repeat(entry, count).ToArray();
 
@@ -912,7 +767,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 駆動方式がWheelCollider以外ならプロトタイプ以降の理由でErrorになり入力の誤りと理由を分ける()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.driveType = YakimaTankDriveType.TrackDirect;
             settings.body = null;
 
@@ -930,7 +785,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [TestCase((YakimaTankCrewRoles)0)]
         public void 座席のロールに操縦か砲手がなければプロトタイプ以降の理由でErrorになる(YakimaTankCrewRoles roles)
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.seatRoles = roles;
 
             SetupDiagnostic error = YakimaTankSetupValidator.Validate(settings).Single(d => d.Field == nameof(settings.seatRoles));
@@ -942,7 +797,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 座席のロールが操縦と砲手だけでも通る()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.seatRoles = YakimaTankCrewRoles.Driver | YakimaTankCrewRoles.Gunner;
             Assert.That(YakimaTankSetupValidator.Validate(settings), Is.Empty);
         }
@@ -960,7 +815,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 装甲の要素があれば今は使わない理由のWarningになり生成は止めない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.armorZones = new[] { new YakimaTankArmorZone { part = _model.transform.Find("Hull"), face = YakimaTankArmorFace.Front, value = 100f } };
 
             var diagnostics = YakimaTankSetupValidator.Validate(settings);
@@ -974,7 +829,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 砲身だけの書き込みは要素0の砲身だけを変え砲塔と砲口と2組目は残す()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             Transform hull = _model.transform.Find("Hull");
             Transform turret = _model.transform.Find(TestWorkspace.TurretPath);
             Transform barrel = _model.transform.Find(TestWorkspace.BarrelPath);
@@ -999,7 +854,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 砲塔のリストが空なら砲塔の書き込みがないか両方を空にする書き込みでは要素を作らない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.turrets = new YakimaTankTurretEntry[0];
             TestWorkspace.Save(settings);
             string path = AssetDatabase.GetAssetPath(settings);
@@ -1057,18 +912,18 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private static SettingsRequest FullEffectsRequest(EffectAssets assets)
         {
             var request = new SettingsRequest();
-            request.Assets[nameof(YakimaTankSetupSettings.engineLoopClip)] = Ref(assets.Engine);
-            request.Assets[nameof(YakimaTankSetupSettings.fireClip)] = Ref(assets.Fire);
-            request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = Ref(assets.LeftClip, "LeftTrack");
-            request.Assets[nameof(YakimaTankSetupSettings.rightTrackClip)] = Ref(assets.RightClip, "RightTrack");
-            request.Assets[nameof(YakimaTankSetupSettings.muzzleFlashPrefab)] = Ref(assets.Flash);
-            request.Assets[nameof(YakimaTankSetupSettings.impactEffectPrefab)] = Ref(assets.Impact);
-            request.Assets[nameof(YakimaTankSetupSettings.destroyedEffectPrefab)] = Ref(assets.Destroyed);
-            request.Assets[nameof(YakimaTankSetupSettings.destroyedBurstPrefab)] = Ref(assets.Burst);
-            request.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
-            request.ModelReferences[nameof(YakimaTankSetupSettings.rightTrackTarget)] = TestWorkspace.RightTrackPath;
-            request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "LeftExtra/Wheel[1]", "LeftExtra/Wheel[0]" };
-            request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.rightExtraWheels)] = new[] { "RightExtra/Wheel" };
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.engineLoopClip)] = Ref(assets.Engine);
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.fireClip)] = Ref(assets.Fire);
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.leftTrackClip)] = Ref(assets.LeftClip, "LeftTrack");
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.rightTrackClip)] = Ref(assets.RightClip, "RightTrack");
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.muzzleFlashPrefab)] = Ref(assets.Flash);
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.impactEffectPrefab)] = Ref(assets.Impact);
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.destroyedEffectPrefab)] = Ref(assets.Destroyed);
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.destroyedBurstPrefab)] = Ref(assets.Burst);
+            request.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
+            request.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget)] = TestWorkspace.RightTrackPath;
+            request.ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels)] = new[] { "LeftExtra/Wheel[1]", "LeftExtra/Wheel[0]" };
+            request.ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.rightExtraWheels)] = new[] { "RightExtra/Wheel" };
             return request;
         }
 
@@ -1076,19 +931,19 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 音と複数のクリップとエフェクトと左右の対象と回すだけの輪を書くと保存して読み直しても同じ参照になる()
         {
             EffectAssets assets = CreateEffectAssets();
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(assets.Model, "Effects");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(assets.Model, "Effects");
             Transform root = assets.Model.transform;
             Transform[] leftWheels = settings.leftWheels.ToArray();
             SettingsRequest request = FullEffectsRequest(assets);
-            request.Values[nameof(YakimaTankSetupSettings.animateRoadWheels)] = true;
-            request.Values[nameof(YakimaTankSetupSettings.invertRightWheels)] = true;
-            request.Values[nameof(YakimaTankSetupSettings.rightTrackCycleMeters)] = 2.5;
-            request.Values[nameof(YakimaTankSetupSettings.leftWheelAxis)] = new object[] { 0, 1, 0 };
+            request.Values[nameof(YakimaTankSetupSettingsV0_8.animateRoadWheels)] = true;
+            request.Values[nameof(YakimaTankSetupSettingsV0_8.invertRightWheels)] = true;
+            request.Values[nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters)] = 2.5;
+            request.Values[nameof(YakimaTankSetupSettingsV0_8.leftWheelAxis)] = new object[] { 0, 1, 0 };
 
             SettingsWriteResult result = YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), request);
 
             Assert.That(result.Errors, Is.Empty);
-            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+            YakimaTankSetupSettingsV0_8 reloaded = TestWorkspace.Reload(settings);
             Assert.That(reloaded.engineLoopClip, Is.SameAs(assets.Engine));
             Assert.That(reloaded.fireClip, Is.SameAs(assets.Fire));
             Assert.That(reloaded.leftTrackClip, Is.SameAs(assets.LeftClip), "同じファイルの中のクリップを名前で選ぶ");
@@ -1113,22 +968,22 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 省略した項目は今の値を残し値をnullにした項目は空にする()
         {
             EffectAssets assets = CreateEffectAssets();
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(assets.Model, "Effects");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(assets.Model, "Effects");
             string path = AssetDatabase.GetAssetPath(settings);
             Assert.That(YakimaTankSettingsWriter.Write(path, FullEffectsRequest(assets)).Errors, Is.Empty);
             Transform turret = assets.Model.transform.Find(TestWorkspace.TurretPath);
 
             var clear = new SettingsRequest();
-            clear.Assets[nameof(YakimaTankSetupSettings.engineLoopClip)] = null;
-            clear.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = null;
-            clear.Assets[nameof(YakimaTankSetupSettings.muzzleFlashPrefab)] = null;
-            clear.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = null;
-            clear.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = null;
+            clear.Assets[nameof(YakimaTankSetupSettingsV0_8.engineLoopClip)] = null;
+            clear.Assets[nameof(YakimaTankSetupSettingsV0_8.leftTrackClip)] = null;
+            clear.Assets[nameof(YakimaTankSetupSettingsV0_8.muzzleFlashPrefab)] = null;
+            clear.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget)] = null;
+            clear.ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels)] = null;
             clear.ModelReferences[YakimaTankSetupValidator.BarrelField] = null;
             SettingsWriteResult result = YakimaTankSettingsWriter.Write(path, clear);
 
             Assert.That(result.Errors, Is.Empty);
-            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+            YakimaTankSetupSettingsV0_8 reloaded = TestWorkspace.Reload(settings);
             Assert.That(reloaded.engineLoopClip == null, Is.True);
             Assert.That(reloaded.leftTrackClip == null, Is.True);
             Assert.That(reloaded.muzzleFlashPrefab == null, Is.True);
@@ -1162,68 +1017,68 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 不正な指定が1つでもあればほかの項目もファイルも変えない(string invalid)
         {
             EffectAssets assets = CreateEffectAssets();
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(assets.Model, "Effects");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(assets.Model, "Effects");
             string path = TestWorkspace.Save(settings);
             string before = TestWorkspace.Hash(path);
             float massBefore = settings.mass;
             Transform barrelBefore = settings.FirstTurret.barrel;
 
             var request = new SettingsRequest { BarrelPath = "Hull" };
-            request.Values[nameof(YakimaTankSetupSettings.mass)] = 1500.0;
-            request.Values[nameof(YakimaTankSetupSettings.animateRoadWheels)] = true;
-            request.Assets[nameof(YakimaTankSetupSettings.fireClip)] = Ref(assets.Fire);
-            request.Assets[nameof(YakimaTankSetupSettings.rightTrackClip)] = Ref(assets.RightClip, "RightTrack");
-            request.ModelReferences[nameof(YakimaTankSetupSettings.rightTrackTarget)] = TestWorkspace.RightTrackPath;
-            request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.rightExtraWheels)] = new[] { "RightExtra/Wheel" };
+            request.Values[nameof(YakimaTankSetupSettingsV0_8.mass)] = 1500.0;
+            request.Values[nameof(YakimaTankSetupSettingsV0_8.animateRoadWheels)] = true;
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.fireClip)] = Ref(assets.Fire);
+            request.Assets[nameof(YakimaTankSetupSettingsV0_8.rightTrackClip)] = Ref(assets.RightClip, "RightTrack");
+            request.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget)] = TestWorkspace.RightTrackPath;
+            request.ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.rightExtraWheels)] = new[] { "RightExtra/Wheel" };
             switch (invalid)
             {
                 case "型の違う素材":
-                    request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = Ref(assets.Engine);
+                    request.Assets[nameof(YakimaTankSetupSettingsV0_8.leftTrackClip)] = Ref(assets.Engine);
                     break;
                 case "1つに決まらないクリップ":
-                    request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = assets.ClipsPath };
+                    request.Assets[nameof(YakimaTankSetupSettingsV0_8.leftTrackClip)] = new SettingsAssetReference { Path = assets.ClipsPath };
                     break;
                 case "ないサブアセット":
-                    request.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = assets.ClipsPath, Name = "NoSuchClip" };
+                    request.Assets[nameof(YakimaTankSetupSettingsV0_8.leftTrackClip)] = new SettingsAssetReference { Path = assets.ClipsPath, Name = "NoSuchClip" };
                     break;
                 case "ないファイルの素材":
-                    request.Assets[nameof(YakimaTankSetupSettings.engineLoopClip)] = new SettingsAssetReference { Path = _workspace.Folder + "/NoSuch.wav" };
+                    request.Assets[nameof(YakimaTankSetupSettingsV0_8.engineLoopClip)] = new SettingsAssetReference { Path = _workspace.Folder + "/NoSuch.wav" };
                     break;
                 case "書けない素材の項目":
-                    request.Assets[nameof(YakimaTankSetupSettings.modelPrefab)] = Ref(assets.Model);
+                    request.Assets[nameof(YakimaTankSetupSettingsV0_8.modelPrefab)] = Ref(assets.Model);
                     break;
                 case "Prefabの項目にクリップ":
-                    request.Assets[nameof(YakimaTankSetupSettings.impactEffectPrefab)] = Ref(assets.LeftClip, "LeftTrack");
+                    request.Assets[nameof(YakimaTankSetupSettingsV0_8.impactEffectPrefab)] = Ref(assets.LeftClip, "LeftTrack");
                     break;
                 case "解けない回すだけの輪":
-                    request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "LeftExtra/Wheel" };
+                    request.ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels)] = new[] { "LeftExtra/Wheel" };
                     break;
                 case "回すだけの輪の配列の中の空":
-                    request.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "LeftExtra/Wheel[0]", null };
+                    request.ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels)] = new[] { "LeftExtra/Wheel[0]", null };
                     break;
                 case "SkinnedMeshRendererのない対象":
-                    request.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = "Hull";
+                    request.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget)] = "Hull";
                     break;
                 case "要素0の砲口":
-                    request.ModelReferences[YakimaTankSetupValidator.ElementField(nameof(YakimaTankSetupSettings.turrets), 0, nameof(YakimaTankTurretEntry.muzzle))] = TestWorkspace.BarrelPath;
+                    request.ModelReferences[YakimaTankSetupValidator.ElementField(nameof(YakimaTankSetupSettingsV0_8.turrets), 0, nameof(YakimaTankTurretEntry.muzzle))] = TestWorkspace.BarrelPath;
                     break;
                 case "要素1の砲身":
-                    request.ModelReferences[YakimaTankSetupValidator.ElementField(nameof(YakimaTankSetupSettings.turrets), 1, nameof(YakimaTankTurretEntry.barrel))] = TestWorkspace.BarrelPath;
+                    request.ModelReferences[YakimaTankSetupValidator.ElementField(nameof(YakimaTankSetupSettingsV0_8.turrets), 1, nameof(YakimaTankTurretEntry.barrel))] = TestWorkspace.BarrelPath;
                     break;
                 case "2通りで指した砲塔":
                     request.ModelReferences[YakimaTankSetupValidator.BarrelField] = TestWorkspace.BarrelPath;
                     break;
                 case "書けない参照の項目":
-                    request.ModelReferences[nameof(YakimaTankSetupSettings.body)] = "Hull";
+                    request.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.body)] = "Hull";
                     break;
                 case "boolの項目に数":
-                    request.Values[nameof(YakimaTankSetupSettings.invertLeftWheels)] = 1.0;
+                    request.Values[nameof(YakimaTankSetupSettingsV0_8.invertLeftWheels)] = 1.0;
                     break;
                 case "数の項目にbool":
-                    request.Values[nameof(YakimaTankSetupSettings.engineFullPitch)] = true;
+                    request.Values[nameof(YakimaTankSetupSettingsV0_8.engineFullPitch)] = true;
                     break;
                 case "許していないbool":
-                    request.Values[nameof(YakimaTankSetupSettings.hasPlacement)] = true;
+                    request.Values[nameof(YakimaTankSetupSettingsV0_8.hasPlacement)] = true;
                     break;
                 default:
                     Assert.Fail("テストの場合がない: " + invalid);
@@ -1246,7 +1101,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 配置の情報は値と参照と素材のどの書き方でも書けない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.placementId = "placement-t3";
             settings.hasPlacement = true;
             settings.placementPosition = new Vector3(1f, 2f, 3f);
@@ -1259,14 +1114,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 new SettingsRequest(), new SettingsRequest(), new SettingsRequest(), new SettingsRequest(),
                 new SettingsRequest(), new SettingsRequest(), new SettingsRequest(), new SettingsRequest()
             };
-            requests[0].Values[nameof(YakimaTankSetupSettings.hasPlacement)] = false;
-            requests[1].Values[nameof(YakimaTankSetupSettings.placementPosition)] = new object[] { 0, 0, 0 };
-            requests[2].Values[nameof(YakimaTankSetupSettings.placementRotation)] = new object[] { 0, 0, 0 };
-            requests[3].Values[nameof(YakimaTankSetupSettings.placementId)] = "other";
-            requests[4].Values[nameof(YakimaTankSetupSettings.schemaVersion)] = 6.0;
-            requests[5].ModelReferences[nameof(YakimaTankSetupSettings.placementId)] = "Hull";
-            requests[6].ModelReferenceArrays[nameof(YakimaTankSetupSettings.placementPosition)] = new[] { "Hull" };
-            requests[7].Assets[nameof(YakimaTankSetupSettings.placementId)] = Ref(_model);
+            requests[0].Values[nameof(YakimaTankSetupSettingsV0_8.hasPlacement)] = false;
+            requests[1].Values[nameof(YakimaTankSetupSettingsV0_8.placementPosition)] = new object[] { 0, 0, 0 };
+            requests[2].Values[nameof(YakimaTankSetupSettingsV0_8.placementRotation)] = new object[] { 0, 0, 0 };
+            requests[3].Values[nameof(YakimaTankSetupSettingsV0_8.placementId)] = "other";
+            requests[4].Values[nameof(YakimaTankSetupSettingsV0_8.schemaVersion)] = 6.0;
+            requests[5].ModelReferences[nameof(YakimaTankSetupSettingsV0_8.placementId)] = "Hull";
+            requests[6].ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.placementPosition)] = new[] { "Hull" };
+            requests[7].Assets[nameof(YakimaTankSetupSettingsV0_8.placementId)] = Ref(_model);
 
             for (int i = 0; i < requests.Length; i++)
             {
@@ -1277,14 +1132,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(settings.hasPlacement, Is.True);
             Assert.That(settings.placementPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
             Assert.That(settings.placementRotation, Is.EqualTo(new Vector3(0f, 90f, 0f)));
-            Assert.That(settings.schemaVersion, Is.EqualTo(YakimaTankSetupSettings.CurrentSchemaVersion));
+            Assert.That(settings.schemaVersion, Is.EqualTo(YakimaTankSetupSettingsV0_8.CurrentSchemaVersion));
             Assert.That(TestWorkspace.Hash(path), Is.EqualTo(before));
         }
 
         [Test]
         public void 砲塔のリストの要素0は要素を指す名前でも書け空のリストには要素0を作る()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             string path = AssetDatabase.GetAssetPath(settings);
             Transform hull = _model.transform.Find("Hull");
             Transform turret = _model.transform.Find(TestWorkspace.TurretPath);
@@ -1308,7 +1163,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             both.ModelReferences[YakimaTankSetupValidator.TurretField] = TestWorkspace.TurretPath;
             both.ModelReferences[YakimaTankSetupValidator.BarrelField] = TestWorkspace.BarrelPath;
             Assert.That(YakimaTankSettingsWriter.Write(path, both).Errors, Is.Empty);
-            YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+            YakimaTankSetupSettingsV0_8 reloaded = TestWorkspace.Reload(settings);
             Assert.That(reloaded.turrets, Has.Length.EqualTo(1));
             Assert.That(reloaded.FirstTurret.turret, Is.SameAs(turret));
             Assert.That(reloaded.FirstTurret.barrel, Is.SameAs(barrel));
@@ -1318,21 +1173,21 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 同じ名前のクリップが並ぶときは名前では決めずlocal_file_IDで1つに決められる()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             string path = AssetDatabase.GetAssetPath(settings);
             AnimationClip[] clips = _workspace.CreateClips("Duplicated", "Track", "Track");
             string clipsPath = AssetDatabase.GetAssetPath(clips[0]);
             Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(clips[1], out string _, out long secondId), Is.True);
 
             var byName = new SettingsRequest();
-            byName.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = clipsPath, Name = "Track" };
+            byName.Assets[nameof(YakimaTankSetupSettingsV0_8.leftTrackClip)] = new SettingsAssetReference { Path = clipsPath, Name = "Track" };
             SettingsWriteResult ambiguous = YakimaTankSettingsWriter.Write(path, byName);
             Assert.That(ambiguous.Succeeded, Is.False);
             StringAssert.Contains(secondId.ToString(), ambiguous.Errors.Single(), "候補の local file ID を返す");
             Assert.That(settings.leftTrackClip == null, Is.True);
 
             var byId = new SettingsRequest();
-            byId.Assets[nameof(YakimaTankSetupSettings.leftTrackClip)] = new SettingsAssetReference { Path = clipsPath, Name = "Track", LocalFileId = secondId };
+            byId.Assets[nameof(YakimaTankSetupSettingsV0_8.leftTrackClip)] = new SettingsAssetReference { Path = clipsPath, Name = "Track", LocalFileId = secondId };
             Assert.That(YakimaTankSettingsWriter.Write(path, byId).Errors, Is.Empty);
             Assert.That(TestWorkspace.Reload(settings).leftTrackClip, Is.SameAs(clips[1]));
         }
@@ -1340,16 +1195,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 元のモデルがない設定には砲塔も演出の対象も書けない()
         {
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(_model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
             settings.modelPrefab = null;
             string path = TestWorkspace.Save(settings);
             Transform barrel = settings.FirstTurret.barrel;
 
             var turret = new SettingsRequest { BarrelPath = "Hull" };
             var target = new SettingsRequest();
-            target.ModelReferences[nameof(YakimaTankSetupSettings.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
+            target.ModelReferences[nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget)] = TestWorkspace.LeftTrackPath;
             var wheels = new SettingsRequest();
-            wheels.ModelReferenceArrays[nameof(YakimaTankSetupSettings.leftExtraWheels)] = new[] { "Left/Wheel[0]" };
+            wheels.ModelReferenceArrays[nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels)] = new[] { "Left/Wheel[0]" };
 
             foreach (SettingsRequest request in new[] { turret, target, wheels })
             {

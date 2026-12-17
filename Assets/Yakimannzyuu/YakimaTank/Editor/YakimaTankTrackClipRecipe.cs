@@ -30,7 +30,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         public const string RecipeFileName = "TrackRecipe.asset";
 
-        public YakimaTankSetupSettings settings;
+        public YakimaTankSetupSettingsV0_8 settings;
         public YakimaTankTrackClipSideRecipe left = new YakimaTankTrackClipSideRecipe();
         public YakimaTankTrackClipSideRecipe right = new YakimaTankTrackClipSideRecipe();
 
@@ -48,7 +48,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>保存していない新しいレシピ。保存は、クリップと設定と一緒に行う。</summary>
-        public static YakimaTankTrackClipRecipe CreateFor(YakimaTankSetupSettings settings)
+        public static YakimaTankTrackClipRecipe CreateFor(YakimaTankSetupSettingsV0_8 settings)
         {
             var recipe = CreateInstance<YakimaTankTrackClipRecipe>();
             recipe.name = "TrackRecipe";
@@ -60,20 +60,20 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 設定アセットの GUID のフォルダ。設定・モデルの表示名や Prefab の出力名を変えても変わらず、複製した設定は別になる。
         /// 設定がアセットでなければ null。
         /// </summary>
-        public static string FolderFor(YakimaTankSetupSettings settings, string root = OutputRoot)
+        public static string FolderFor(YakimaTankSetupSettingsV0_8 settings, string root = OutputRoot)
         {
             string guid = settings == null ? null : AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(settings));
             return string.IsNullOrEmpty(guid) ? null : root + "/" + guid;
         }
 
-        public static string PathFor(YakimaTankSetupSettings settings, string root = OutputRoot)
+        public static string PathFor(YakimaTankSetupSettingsV0_8 settings, string root = OutputRoot)
         {
             string folder = FolderFor(settings, root);
             return folder == null ? null : folder + "/Editor/" + RecipeFileName;
         }
 
         /// <summary>設定のフォルダにあるレシピ。なければ null。中の設定がこの設定かは <see cref="YakimaTankTrackClipGenerator.Resolve"/> が確かめる。</summary>
-        public static YakimaTankTrackClipRecipe Find(YakimaTankSetupSettings settings, string root = OutputRoot)
+        public static YakimaTankTrackClipRecipe Find(YakimaTankSetupSettingsV0_8 settings, string root = OutputRoot)
         {
             string path = PathFor(settings, root);
             return path == null ? null : AssetDatabase.LoadAssetAtPath<YakimaTankTrackClipRecipe>(path);
