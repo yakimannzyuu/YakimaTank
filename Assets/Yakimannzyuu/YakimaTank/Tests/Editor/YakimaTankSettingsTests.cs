@@ -115,8 +115,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             try
             {
                 Assert.That(current.schemaVersion, Is.EqualTo(8));
-                var legacyFields = typeof(YakimaTankSetupSettings).GetFields().ToDictionary(f => f.Name);
-                var currentFields = typeof(YakimaTankSetupSettingsV0_8).GetFields().ToDictionary(f => f.Name);
+                // 移行専用の turret・barrel は internal の SerializeField なので、非 public も含めて
+                // 宣言されたインスタンス項目だけを数える（既定の GetFields は public のみで、
+                // 定数 CurrentSchemaVersion まで拾う）。
+                const System.Reflection.BindingFlags itemFlags =
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly;
+                var legacyFields = typeof(YakimaTankSetupSettings).GetFields(itemFlags).ToDictionary(f => f.Name);
+                var currentFields = typeof(YakimaTankSetupSettingsV0_8).GetFields(itemFlags).ToDictionary(f => f.Name);
                 Assert.That(legacyFields.Keys.Except(currentFields.Keys), Is.EquivalentTo(new[] { "turret", "barrel" }));
                 Assert.That(currentFields.Keys.Except(legacyFields.Keys), Is.Empty);
                 foreach (string name in currentFields.Keys.Where(name => name != nameof(current.schemaVersion)))
