@@ -211,11 +211,37 @@ namespace Yakimannzyuu.YakimaTank.Editor
         internal static SetupResult GenerateVehicle(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipChoice left,
             YakimaTankTrackClipChoice right, out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
+            return GenerateVehicle(settings, left, right, null, out trackMessages, root);
+        }
+
+        /// <summary>
+        /// 画面経由の生成。出力先が旧出力の場合は、前段（設定保存・履帯クリップ適用）の前に
+        /// 明示上書きの確認を確かめ、確認がなければ前段も含めて何も書かない（2C-2、RF-10）。
+        /// </summary>
+        internal static SetupResult GenerateVehicle(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipChoice left,
+            YakimaTankTrackClipChoice right, YakimaTankOverwriteConfirmation confirmation,
+            out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
+        {
+            YakimaTankGenerationPlan plan = PlanVehicle(settings, left, right, root);
+            if (plan.RequiresExplicitOverwrite && confirmation == null)
+            {
+                trackMessages = new List<string>();
+                var stopped = new SetupResult
+                {
+                    OutputPath = plan.OutputPath,
+                    RequiresExplicitOverwrite = true,
+                    Error = $"出力先 {plan.OutputPath} は旧出力（この設定との対応が未記録の生成物）です。" +
+                            "通常の生成では上書きしません。対象を確認した明示上書きか、別の出力先を使ってください。"
+                };
+                stopped.Diagnostics.AddRange(plan.Diagnostics);
+                return stopped;
+            }
+
             AssetDatabase.SaveAssetIfDirty(settings);
             var diagnostics = YakimaTankSetupValidator.Validate(settings);
             trackMessages = YakimaTankSetupValidator.HasErrors(diagnostics)
                 ? new List<string>() : Apply(settings, left, right, root: root);
-            return YakimaTankSetupService.Generate(settings);
+            return YakimaTankSetupService.Generate(settings, confirmation);
         }
 
         internal static List<string> Apply(

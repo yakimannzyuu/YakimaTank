@@ -342,10 +342,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (GUILayout.Button("生成"))
             {
-                SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, _leftTrackSelection,
-                    _rightTrackSelection, out List<string> trackMessages);
-                Show(result.Diagnostics, result);
-                _messages.AddRange(trackMessages);
+                // 旧出力への上書きは、対象と影響を示した今回限りの明示操作だけを許可する（2C-2）。
+                // 取消では前段（設定保存・履帯クリップ適用）も含めて何も書かない。
+                YakimaTankOverwriteConfirmation confirmation =
+                    YakimaTankSetupService.CreateOverwriteConfirmation(settings);
+                if (confirmation != null &&
+                    !EditorUtility.DisplayDialog("旧出力の明示上書き", confirmation.Summary,
+                        "この対象を上書きする", "取消"))
+                {
+                    _messages.Clear();
+                    _messages.Add("旧出力の上書きを取り消しました。何も書いていません。");
+                }
+                else
+                {
+                    SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, _leftTrackSelection,
+                        _rightTrackSelection, confirmation, out List<string> trackMessages);
+                    Show(result.Diagnostics, result);
+                    _messages.AddRange(trackMessages);
+                }
             }
 
             if (GUILayout.Button("今のシーンに配置・更新"))
@@ -397,7 +411,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 _messages.Add(_messages.Any(m => m.StartsWith("Error")) ? "検証：Error があります。" : "検証：生成できます。");
                 if (plan != null)
                 {
-                    _messages.Add(plan.CanWrite
+                    _messages.Add(plan.RequiresExplicitOverwrite
+                        ? $"計画：旧出力（対応未記録）のため明示上書きが要ります（出力先 {plan.OutputPath}）。" +
+                          $"参照する配置：{string.Join(", ", plan.PlacementReferences)}。" +
+                          $"未確認の範囲：{string.Join("。", plan.UnconfirmedScopes)}。"
+                        : plan.CanWrite
                         ? $"計画：書き込めます（出力先 {plan.OutputPath}、既存 {(plan.OutputExists ? "あり" : "なし")}）。" +
                           $"前段で書く：{string.Join(", ", plan.FrontStageWrites)}。" +
                           $"作る：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Create).Select(c => c.Path))}。" +
