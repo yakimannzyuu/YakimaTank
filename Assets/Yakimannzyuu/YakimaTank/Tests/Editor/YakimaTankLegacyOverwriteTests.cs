@@ -168,6 +168,30 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 画面経由でも確認後に設定が変わったら前段も含めて書き込まない()
+        {
+            GenerateOrFail();
+            MakeLegacy();
+            string settingsPath = AssetDatabase.GetAssetPath(_settings);
+            string settingsBefore = TestWorkspace.Hash(settingsPath);
+            string before = TestWorkspace.Hash(_settings.outputPrefabPath);
+            YakimaTankOverwriteConfirmation confirmation =
+                YakimaTankSetupService.CreateOverwriteConfirmation(_settings);
+            Assert.That(confirmation, Is.Not.Null);
+            _settings.mass = 4321f;
+            EditorUtility.SetDirty(_settings);
+
+            SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(
+                _settings, null, null, confirmation, out _, root: _workspace.Folder);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Error, Does.Contain("再確認"));
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before));
+            Assert.That(TestWorkspace.Hash(settingsPath), Is.EqualTo(settingsBefore),
+                "確認後の変更で前段の設定保存が走った");
+        }
+
+        [Test]
         public void 明示上書きの保存後失敗では旧Prefabとメタ情報を復元し対応は未確定のまま()
         {
             GenerateOrFail();

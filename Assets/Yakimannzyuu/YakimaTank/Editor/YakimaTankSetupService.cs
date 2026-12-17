@@ -210,15 +210,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
-            if (plan.RequiresExplicitOverwrite &&
-                (confirmation == null || confirmation.OutputPath != plan.OutputPath ||
-                 confirmation.Fingerprint != OverwriteFingerprint(settings, plan)))
+            string overwriteError = OverwriteStopError(settings, plan, confirmation);
+            if (overwriteError != null)
             {
-                result.Error = confirmation == null
-                    ? $"出力先 {plan.OutputPath} は旧出力（この設定との対応が未記録の生成物）です。" +
-                      "通常の生成では上書きしません。対象を確認した明示上書きか、別の出力先を使ってください。"
-                    : $"確認後に旧出力 {plan.OutputPath} または設定・変更予定が変わっています。" +
-                      "書き込まずに止めました。対象を再確認してください。";
+                result.Error = overwriteError;
                 return result;
             }
 
@@ -301,6 +296,33 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
+        /// 旧出力への書き込みを止める理由。止める必要がなければ null。
+        /// 確認がない場合と、確認後に旧出力・設定・変更予定が変わった場合の両方を止める。
+        /// 画面経由では前段（設定保存・履帯クリップ適用）の前にこれを確かめる（RF-10）。
+        /// </summary>
+        internal static string OverwriteStopError(
+            YakimaTankSetupSettingsV0_8 settings, YakimaTankGenerationPlan plan,
+            YakimaTankOverwriteConfirmation confirmation)
+        {
+            if (!plan.RequiresExplicitOverwrite)
+            {
+                return null;
+            }
+
+            if (confirmation != null && confirmation.OutputPath == plan.OutputPath &&
+                confirmation.Fingerprint == OverwriteFingerprint(settings, plan))
+            {
+                return null;
+            }
+
+            return confirmation == null
+                ? $"出力先 {plan.OutputPath} は旧出力（この設定との対応が未記録の生成物）です。" +
+                  "通常の生成では上書きしません。対象を確認した明示上書きか、別の出力先を使ってください。"
+                : $"確認後に旧出力 {plan.OutputPath} または設定・変更予定が変わっています。" +
+                  "書き込まずに止めました。対象を再確認してください。";
+        }
+
+        /// <summary>
         /// 明示上書きの指紋。対象（パス・GUID・中身）と設定の値と変更予定が、
         /// 確認時点から変わっていないことを確かめる。履帯クリップの割当・対象・周期は
         /// 画面経由の前段で確定するものなので除く（前段自体は確認の後にだけ走る）。
@@ -319,6 +341,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 builder.Append(change).Append('\n');
             }
 
+            // 設定アセット自体の同一性（対応の記録先）と、項目の値の両方を束ねる。
+            builder.Append(AssetDatabase.GetAssetPath(settings)).Append('\n');
             AppendSettingsFingerprint(builder, settings, 0);
             using (SHA256 sha = SHA256.Create())
             {
@@ -351,7 +375,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            if (value is Object unityObject)
+            // 設定そのものは ScriptableObject だが、パスと名前だけでは値の変更を検出できない。
+            // 設定だけは項目をたどり、それ以外の Unity オブジェクト（モデル・参照先）は
+            // パスと名前で表す。
+            if (value is Object unityObject && !(value is YakimaTankSetupSettingsV0_8))
             {
                 builder.Append(AssetDatabase.GetAssetPath(unityObject)).Append(':')
                     .Append(unityObject.name).Append(';');
