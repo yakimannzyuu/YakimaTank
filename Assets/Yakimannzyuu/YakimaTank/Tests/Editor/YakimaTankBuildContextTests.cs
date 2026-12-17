@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -126,6 +127,54 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 "名前が似ているだけの管理外を消せることになっている");
             Assert.That(context.CanRemove(builder, "Model"), Is.False);
             Assert.That(context.CanRemove(builder, null), Is.False);
+        }
+
+        [Test]
+        public void 生成のBuilder群はモデルと物理走行を切り出し残りを移行用が担う()
+        {
+            IReadOnlyList<IYakimaTankBuilder> builders = YakimaTankSetupService.CreateBuilders();
+
+            Assert.That(builders.Select(b => b.Kinds.ToArray()).ToArray(), Is.EqualTo(new[]
+            {
+                new[] { YakimaTankBuilderKind.Model },
+                new[] { YakimaTankBuilderKind.PhysicsAndDrive },
+                new[]
+                {
+                    YakimaTankBuilderKind.CrewAndInput,
+                    YakimaTankBuilderKind.GameFeatures,
+                    YakimaTankBuilderKind.Sync,
+                    YakimaTankBuilderKind.Presentation
+                }
+            }));
+
+            // 管理対象は Builder 間で重ならず、移行前の生成物全体を覆う。
+            string[] managed = builders.SelectMany(b => b.ManagedTargets).ToArray();
+            Assert.That(managed.Distinct().Count(), Is.EqualTo(managed.Length),
+                "管理対象が Builder 間で重なっている");
+            Assert.That(managed, Is.EquivalentTo(new[]
+            {
+                YakimaTankSetupService.ModelName,
+                YakimaTankSetupService.CollidersName,
+                YakimaTankSetupService.WheelsName,
+                YakimaTankSetupService.ControlsName,
+                YakimaTankSetupService.BoardingName,
+                YakimaTankSetupService.SeatName,
+                YakimaTankSetupService.SeatAnchorName,
+                YakimaTankSetupService.WeaponName,
+                YakimaTankSetupService.MuzzleName,
+                YakimaTankSetupService.HitboxName,
+                YakimaTankSetupService.TurretHitboxName,
+                YakimaTankSetupService.HealthBarName,
+                YakimaTankSetupService.EffectsName,
+                YakimaTankSetupService.TrackAnimatorName
+            }));
+            Assert.That(builders[0].ManagedTargets,
+                Is.EqualTo(new[] { YakimaTankSetupService.ModelName }));
+            Assert.That(builders[1].ManagedTargets, Is.EqualTo(new[]
+            {
+                YakimaTankSetupService.CollidersName,
+                YakimaTankSetupService.WheelsName
+            }));
         }
     }
 }
