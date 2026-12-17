@@ -358,9 +358,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 生成本体を Builder 群として回す（2A-2・2A-3）。モデルと物理・走行は
-        /// 区分ごとの Builder に移し、残り（乗員・入力〜表示）は移行用 Builder が
-        /// 担う（2A-4・2A-5 で切り出す）。生成順序と記録は従来どおり。
+        /// 生成本体を Builder 群として回し、最後に接続の共通工程を行う
+        /// （2A-2〜2A-5）。6区分すべてを区分ごとの Builder が担い、移行用
+        /// Builder はない。生成物の構成・記録・診断は従来どおりで、車両と
+        /// 同期の接続だけが区分の並びに合わせて後段へ移っている。
         /// </summary>
         private static void Build(
             YakimaTankSetupSettings settings, YakimaTankGenerationPlan plan,
@@ -368,6 +369,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             var context = new YakimaTankBuildContext(settings, plan, root, updating, result);
             YakimaTankBuildPipeline.Run(context, CreateBuilders());
+            Connect(context);
         }
 
         /// <summary>生成に使う Builder 群（実行順）。テストで区分と管理対象を確認するために公開する。</summary>
@@ -377,7 +379,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 new ModelBuilder(),
                 new PhysicsAndDriveBuilder(),
-                new CurrentBuildBuilder()
+                new CrewAndInputBuilder(),
+                new GameFeaturesBuilder(),
+                new SyncBuilder(),
+                new PresentationBuilder()
             };
         }
 
@@ -413,27 +418,68 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        /// <summary>移行前の生成本体の残り。担当区分は乗員・入力〜表示（2A-4・2A-5 で切り出す）。</summary>
-        private sealed class CurrentBuildBuilder : IYakimaTankBuilder
+        /// <summary>乗員・入力区分（2A-4）。入力部品、乗車の判定、座席を担う。</summary>
+        private sealed class CrewAndInputBuilder : IYakimaTankBuilder
         {
-            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } = new[]
-            {
-                YakimaTankBuilderKind.CrewAndInput,
-                YakimaTankBuilderKind.GameFeatures,
-                YakimaTankBuilderKind.Sync,
-                YakimaTankBuilderKind.Presentation
-            };
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } =
+                new[] { YakimaTankBuilderKind.CrewAndInput };
 
             public IReadOnlyList<string> ManagedTargets { get; } = new[]
             {
-                ControlsName, BoardingName, SeatName, SeatAnchorName,
-                WeaponName, MuzzleName, HitboxName, TurretHitboxName,
-                HealthBarName, EffectsName, TrackAnimatorName
+                ControlsName, BoardingName, SeatName, SeatAnchorName
             };
 
             public void Build(YakimaTankBuildContext context)
             {
-                BuildCore(context);
+                BuildCrewAndInput(context);
+            }
+        }
+
+        /// <summary>ゲーム機能区分（2A-4）。武器、命中用のトリガー、HP バーを担う。</summary>
+        private sealed class GameFeaturesBuilder : IYakimaTankBuilder
+        {
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } =
+                new[] { YakimaTankBuilderKind.GameFeatures };
+
+            public IReadOnlyList<string> ManagedTargets { get; } = new[]
+            {
+                WeaponName, MuzzleName, HitboxName, TurretHitboxName, HealthBarName
+            };
+
+            public void Build(YakimaTankBuildContext context)
+            {
+                BuildGameFeatures(context);
+            }
+        }
+
+        /// <summary>同期区分（2A-5）。同期部品はルートにあり、管理対象の階層はない。</summary>
+        private sealed class SyncBuilder : IYakimaTankBuilder
+        {
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } =
+                new[] { YakimaTankBuilderKind.Sync };
+
+            public IReadOnlyList<string> ManagedTargets { get; } = new string[0];
+
+            public void Build(YakimaTankBuildContext context)
+            {
+                BuildSync(context);
+            }
+        }
+
+        /// <summary>表示区分（2A-5）。演出と履帯表示を担う。表示は1区分のまま。</summary>
+        private sealed class PresentationBuilder : IYakimaTankBuilder
+        {
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } =
+                new[] { YakimaTankBuilderKind.Presentation };
+
+            public IReadOnlyList<string> ManagedTargets { get; } = new[]
+            {
+                EffectsName, TrackAnimatorName
+            };
+
+            public void Build(YakimaTankBuildContext context)
+            {
+                BuildPresentation(context);
             }
         }
 
@@ -607,33 +653,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
             context.RightColliders = rightColliders;
         }
 
-        private static void BuildCore(YakimaTankBuildContext context)
+        /// <summary>乗員・入力区分（2A-4）。入力部品、乗車の判定、座席と位置の参照を担う。</summary>
+        private static void BuildCrewAndInput(YakimaTankBuildContext context)
         {
             YakimaTankSetupSettings settings = context.Settings;
             GameObject root = context.Root;
-            bool updating = context.Updating;
-            SetupResult result = context.Result;
             Action<string, bool> Record = context.Record;
 
             GameObject modelInstance = context.ModelInstance;
-            Dictionary<Object, Transform> lookup = context.Lookup;
-            Func<Transform, Transform> ResolveOptional = context.ResolveOptional;
-            Transform[] leftShown = context.LeftShown;
-            Transform[] rightShown = context.RightShown;
-            List<YakimaTankWheelSpec> left = context.LeftWheels;
-            List<YakimaTankWheelSpec> right = context.RightWheels;
-            float wheelCenterHeight = context.WheelCenterHeight;
             Transform turret = context.Turret;
             Transform barrel = context.Barrel;
             Bounds box = context.Box;
-            BoxCollider boxCollider = context.BoxCollider;
-            Rigidbody body = context.Body;
             YakimaTankVehicle vehicle = context.Vehicle;
-            bool vehicleCreated = context.VehicleCreated;
-            YakimaTankVehicleSync sync = context.Sync;
-            bool syncCreated = context.SyncCreated;
-            WheelCollider[] leftColliders = context.LeftColliders;
-            WheelCollider[] rightColliders = context.RightColliders;
             YakimaTankSeat existingSeat = context.ExistingSeat;
 
             // 入力と共通操作値はルートに置かない。車両の Udon を同期させるとき（0.3.0 で Manual）に、
@@ -718,25 +749,34 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             boarding.seat = seat;
             boarding.area = area;
+            context.Control = control;
+            context.DesktopInput = desktop;
+            context.VrInput = vr;
+            context.Boarding = boarding;
+            context.Seat = seat;
+            context.ModelBounds = modelBounds;
 
-            YakimaTankRuntimeValues.WriteToProxy(settings, vehicle);
-            vehicle.baseCenterOfMass = new Vector3(box.center.x, wheelCenterHeight, box.center.z);
-            vehicle.body = body;
-            vehicle.leftWheels = leftColliders;
-            vehicle.rightWheels = rightColliders;
-            vehicle.applyOnStart = true;
-            vehicle.control = control;
-            vehicle.sync = sync;
-            Record(nameof(YakimaTankVehicle), vehicleCreated);
+            // 車両と同期の部品は物理・走行区分で作ってある。記録は従来の位置
+            // （座席の後）で付け、接続は同期区分と共通工程で行う。
+            Record(nameof(YakimaTankVehicle), context.VehicleCreated);
+            Record(nameof(YakimaTankVehicleSync), context.SyncCreated);
+        }
 
-            YakimaTankRuntimeValues.WriteToProxy(settings, sync);
-            sync.vehicle = vehicle;
-            sync.seat = seat;
-            sync.body = body;
-            sync.physicsColliders = new Collider[] { boxCollider }.Concat(leftColliders).Concat(rightColliders).ToArray();
-            sync.bodyCollider = boxCollider;
-            seat.sync = sync;
-            Record(nameof(YakimaTankVehicleSync), syncCreated);
+        /// <summary>ゲーム機能区分（2A-4）。武器、命中用のトリガー、生存の状態と HP バーを担う。</summary>
+        private static void BuildGameFeatures(YakimaTankBuildContext context)
+        {
+            YakimaTankSetupSettings settings = context.Settings;
+            GameObject root = context.Root;
+            Action<string, bool> Record = context.Record;
+
+            Transform turret = context.Turret;
+            Transform barrel = context.Barrel;
+            Bounds box = context.Box;
+            Bounds modelBounds = context.ModelBounds;
+            YakimaTankVehicle vehicle = context.Vehicle;
+            YakimaTankVehicleSync sync = context.Sync;
+            YakimaTankSeat seat = context.Seat;
+            YakimaTankControlState control = context.Control;
 
             YakimaTankWeaponSync weapon = BuildWeapon(settings, root.transform, turret, barrel, sync, seat, control, Record, out YakimaTankShell[] shells);
             seat.weapon = weapon;
@@ -760,6 +800,53 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Record(nameof(YakimaTankLife), lifeCreated);
+            context.Weapon = weapon;
+            context.Shells = shells;
+            context.Hitboxes = hitboxes;
+            context.Life = life;
+        }
+
+        /// <summary>同期区分（2A-5）。同期部品への値と参照の接続を担う。同期形式は形式2のまま。部品自体はルートに物理・走行区分で作ってあるため、管理対象の階層はない。</summary>
+        private static void BuildSync(YakimaTankBuildContext context)
+        {
+            YakimaTankSetupSettings settings = context.Settings;
+
+            BoxCollider boxCollider = context.BoxCollider;
+            Rigidbody body = context.Body;
+            YakimaTankVehicle vehicle = context.Vehicle;
+            YakimaTankVehicleSync sync = context.Sync;
+            YakimaTankSeat seat = context.Seat;
+            WheelCollider[] leftColliders = context.LeftColliders;
+            WheelCollider[] rightColliders = context.RightColliders;
+
+            YakimaTankRuntimeValues.WriteToProxy(settings, sync);
+            sync.vehicle = vehicle;
+            sync.seat = seat;
+            sync.body = body;
+            sync.physicsColliders = new Collider[] { boxCollider }.Concat(leftColliders).Concat(rightColliders).ToArray();
+            sync.bodyCollider = boxCollider;
+            seat.sync = sync;
+        }
+
+        /// <summary>表示区分（2A-5）。走行の演出、履帯表示、戦闘の演出とエンジン音を担う。表示は1区分のまま（履帯表示と演出は分けていない）。</summary>
+        private static void BuildPresentation(YakimaTankBuildContext context)
+        {
+            YakimaTankSetupSettings settings = context.Settings;
+            GameObject root = context.Root;
+            SetupResult result = context.Result;
+            Action<string, bool> Record = context.Record;
+
+            GameObject modelInstance = context.ModelInstance;
+            Dictionary<Object, Transform> lookup = context.Lookup;
+            Func<Transform, Transform> ResolveOptional = context.ResolveOptional;
+            Transform[] leftShown = context.LeftShown;
+            Transform[] rightShown = context.RightShown;
+            List<YakimaTankWheelSpec> left = context.LeftWheels;
+            List<YakimaTankWheelSpec> right = context.RightWheels;
+            Bounds box = context.Box;
+            YakimaTankVehicleSync sync = context.Sync;
+            YakimaTankWeaponSync weapon = context.Weapon;
+            YakimaTankLife life = context.Life;
 
             Transform[] leftExtra = (settings.leftExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
             Transform[] rightExtra = (settings.rightExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
@@ -768,6 +855,39 @@ namespace Yakimannzyuu.YakimaTank.Editor
             BuildCombatEffects(settings, box.center, weapon, effects, result, Record);
             weapon.effects = effects;
             life.effects = effects;
+            context.Effects = effects;
+        }
+
+        /// <summary>接続の共通工程（2A-5）。Builder 群が BuildContext に集めた参照を相互接続し、Udon へ写して同期方式をそろえる。検査は保存前の Inspect と保存後の InspectSaved が担う。</summary>
+        private static void Connect(YakimaTankBuildContext context)
+        {
+            YakimaTankSetupSettings settings = context.Settings;
+            Bounds box = context.Box;
+            float wheelCenterHeight = context.WheelCenterHeight;
+            Rigidbody body = context.Body;
+            YakimaTankVehicle vehicle = context.Vehicle;
+            YakimaTankVehicleSync sync = context.Sync;
+            WheelCollider[] leftColliders = context.LeftColliders;
+            WheelCollider[] rightColliders = context.RightColliders;
+            YakimaTankControlState control = context.Control;
+            YakimaTankDesktopInput desktop = context.DesktopInput;
+            YakimaTankVRInput vr = context.VrInput;
+            YakimaTankBoarding boarding = context.Boarding;
+            YakimaTankSeat seat = context.Seat;
+            YakimaTankWeaponSync weapon = context.Weapon;
+            YakimaTankShell[] shells = context.Shells;
+            YakimaTankHitbox[] hitboxes = context.Hitboxes;
+            YakimaTankLife life = context.Life;
+            YakimaTankVehicleEffects effects = context.Effects;
+
+            YakimaTankRuntimeValues.WriteToProxy(settings, vehicle);
+            vehicle.baseCenterOfMass = new Vector3(box.center.x, wheelCenterHeight, box.center.z);
+            vehicle.body = body;
+            vehicle.leftWheels = leftColliders;
+            vehicle.rightWheels = rightColliders;
+            vehicle.applyOnStart = true;
+            vehicle.control = control;
+            vehicle.sync = sync;
 
             foreach (UdonSharpBehaviour proxy in new UdonSharpBehaviour[] { vehicle, sync, life, control, desktop, vr, boarding, seat, weapon, effects }.Concat(shells).Concat(hitboxes))
             {
@@ -1592,6 +1712,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             };
         }
 
+        /// <summary>検査の共通工程（2A-5）。保存前に必須参照・個数・同期モード・元モデルとの対応を検査する。</summary>
         private static void Inspect(YakimaTankSetupSettings settings, GameObject root)
         {
             Require(root.GetComponentsInChildren<Rigidbody>(true).Length == 1, "Rigidbody はルートに 1 つだけのはずです。");
@@ -1763,7 +1884,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 : layer == index && state == YakimaTankTrackDisplay.StateHash(controller, index) && clip != null && motion == clip;
         }
 
-        // UdonSharp の値は裏の UdonBehaviour に写して初めて Prefab に残るので、保存した Prefab を読み直して確かめる。
+        // 検査の共通工程（2A-5）の保存後分。UdonSharp の値は裏の UdonBehaviour に写して初めて Prefab に残るので、保存した Prefab を読み直して確かめる。
         private static void InspectSaved(YakimaTankSetupSettings settings, string path)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);

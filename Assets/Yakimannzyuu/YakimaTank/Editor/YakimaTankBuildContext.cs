@@ -24,8 +24,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// 生成本体を共通の形で受け渡す。Builder 同士は直接参照し合わず、接続は
     /// <see cref="YakimaTankBuildContext"/> 経由にする。公開範囲は計画型と同じく
     /// Editor アセンブリ内の internal を基本とする。
-    /// 移行の途中では、まだ分けていない範囲を1つの Builder が複数区分として宣言してよい
-    /// （区分を移すたびに宣言を狭めていく）。
+    /// 6区分すべてを区分ごとの Builder が担う（2A-5 で移行完了）。
     /// </summary>
     internal interface IYakimaTankBuilder
     {
@@ -103,6 +102,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public bool SyncCreated { get; set; }
         public WheelCollider[] LeftColliders { get; set; }
         public WheelCollider[] RightColliders { get; set; }
+
+        // 2A-4・2A-5 で乗員・入力／ゲーム機能 Builder が置き、後段と接続の共通工程が読むもの。
+        public Bounds ModelBounds { get; set; }
+        public YakimaTankDesktopInput DesktopInput { get; set; }
+        public YakimaTankVRInput VrInput { get; set; }
+        public YakimaTankBoarding Boarding { get; set; }
+        public YakimaTankShell[] Shells { get; set; }
+        public YakimaTankHitbox[] Hitboxes { get; set; }
 
         /// <summary>作った・変えたものの記録。初回生成では作成として記録する（従来の記録の付け方と同じ）。</summary>
         public void Record(string item, bool created)
