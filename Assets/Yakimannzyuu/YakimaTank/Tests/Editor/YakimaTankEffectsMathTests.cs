@@ -514,6 +514,37 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Effects.EngineLoadTarget(left, right, 4f), Is.EqualTo(load).Within(Tolerance));
         }
 
+        [TestCase(800f, 0f)]
+        [TestCase(2000f, 0.5f)]
+        [TestCase(3200f, 1f)]
+        [TestCase(0f, 0f)]
+        [TestCase(4000f, 1f)]
+        [TestCase(float.NaN, 0f)]
+        public void 表示用回転数から負荷へ戻すと800で0で3200で1になる(float rpm, float load)
+        {
+            Assert.That(Effects.EngineLoadFromRpm(rpm), Is.EqualTo(load).Within(Tolerance));
+        }
+
+        [Test]
+        public void 使える回転数があれば速さがなくても負荷が上がり使えなければ速度由来へ戻る()
+        {
+            AttachEngine();
+            _effects.engineResponseSeconds = 0f;
+            _effects.presentationEngineRpmValid = true;
+            _effects.presentationEngineRpm = 3200f;
+            RunEngine(0f, 0f, true, 0.05f);
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f), "乗った最初はアイドル");
+            RunEngine(0f, 0f, true, 0.05f);
+            Assert.That(_effects.engineLoad, Is.EqualTo(1f), "踏み始めは回転数で上がる");
+
+            _effects.presentationEngineRpmValid = false;
+            _effects.presentationEngineRpm = 0f;
+            RunEngine(0f, 0f, true, 0.05f);
+            Assert.That(_effects.engineLoad, Is.EqualTo(0f), "拡張値が壊れたら速度由来（速さ0）へ戻し前の回転数を残さない");
+            RunEngine(4f, 4f, true, 0.05f);
+            Assert.That(_effects.engineLoad, Is.EqualTo(1f), "速度由来でも上がる");
+        }
+
         [TestCase(0f)]
         [TestCase(-4f)]
         [TestCase(float.NaN)]

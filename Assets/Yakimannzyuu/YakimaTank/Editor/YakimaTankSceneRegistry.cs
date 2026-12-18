@@ -79,8 +79,51 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             CheckSpawnPoses(vehicles, problems);
+            CheckSyncFormats(vehicles, problems);
             CheckResetControllers(registries, vehicles, FindResetControllers(scene), problems);
             return problems;
+        }
+
+        /// <summary>
+        /// 車両の生成 Prefab が同期形式3で生成された記録を持つか（#41 段階2）。
+        /// 旧形式の生成物と形式3を同じワールドへ混ぜないため、記録のない車両は再生成を案内して止める。
+        /// Prefab のインスタンスでない車両（unpack したもの等）は形式を確認できないので、同じく止める。
+        /// </summary>
+        private static void CheckSyncFormats(List<YakimaTankVehicleSync> vehicles, List<string> problems)
+        {
+            foreach (YakimaTankVehicleSync sync in vehicles)
+            {
+                string problem = SyncFormatProblem(sync.gameObject);
+                if (problem != null)
+                {
+                    problems.Add(problem + ": " + PathOf(sync));
+                }
+            }
+        }
+
+        /// <summary>生成 Prefab（アセットか、そのインスタンス）の同期形式3の記録の問題。なければ null。</summary>
+        internal static string SyncFormatProblem(GameObject root)
+        {
+            if (root == null)
+            {
+                return "車両がありません";
+            }
+
+            string path = AssetDatabase.GetAssetPath(root);
+            if (string.IsNullOrEmpty(path))
+            {
+                path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root);
+            }
+
+            Object asset = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadMainAssetAtPath(path);
+            if (asset == null)
+            {
+                return "車両の生成 Prefab を確認できません（unpack・ネスト・Variant を含む）。同期形式3で再生成した Prefab そのものを置き直してください";
+            }
+
+            return YakimaTankGenerationPlan.HasSyncFormat3Record(asset)
+                ? null
+                : $"車両の生成 Prefab（{path}）に同期形式3の記録がありません。旧形式の生成物とは混ぜられないので、同じ設定で再生成してから配置・ビルドしてください";
         }
 
         /// <summary>
@@ -399,8 +442,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return true;
             }
 
-            Debug.LogError("[YakimaTank] シーンの車両の一覧か車両の開始姿勢か全車両リセットの受付が実際の車両と合わないので、ビルドを止めました。" +
-                           "セットアップウィンドウの「シーンの車両一覧を更新」を押してから（受付は、その参照と部品を直してから）、もう一度ビルドしてください。\n" +
+            Debug.LogError("[YakimaTank] シーンの車両の一覧か車両の開始姿勢か同期形式か全車両リセットの受付が実際の車両と合わないので、ビルドを止めました。" +
+                           "セットアップウィンドウの「シーンの車両一覧を更新」を押してから（同期形式の記録がない車両は再生成、受付は参照と部品を直してから）、もう一度ビルドしてください。\n" +
                            string.Join("\n", problems));
             return false;
         }

@@ -22,6 +22,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 1f, -1f, 1f }));
                 vehicle.SetDriveInput(0.5f, 0.25f, -1f);
                 Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 0.5f, 0.25f, 0f }));
+                vehicle.SetDriveInput(float.NaN, float.PositiveInfinity, float.NaN);
+                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 0f, 1f, 0f }),
+                    "有限でない値は中立か上限にし、形式3へ壊れた値を流さない");
             }
             finally
             {

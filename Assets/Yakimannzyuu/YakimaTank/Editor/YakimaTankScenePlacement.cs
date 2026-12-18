@@ -99,6 +99,30 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
+            string formatProblem = YakimaTankSceneRegistry.SyncFormatProblem(prefab);
+            if (formatProblem != null)
+            {
+                result.Conflicts.Add(formatProblem);
+                result.Error = "生成 Prefab の同期形式が合わないので、変えずに止めました。";
+                return result;
+            }
+
+            // シーン内に旧形式の車両が残っている場合も、混在を避けて止める。
+            foreach (YakimaTankVehicleSync existing in YakimaTankSceneRegistry.FindVehicles(scene))
+            {
+                string existingProblem = YakimaTankSceneRegistry.SyncFormatProblem(existing.gameObject);
+                if (existingProblem != null)
+                {
+                    result.Conflicts.Add(existingProblem);
+                }
+            }
+
+            if (result.Conflicts.Count > 0)
+            {
+                result.Error = "シーン内の車両の同期形式が合わないので、変えずに止めました。";
+                return result;
+            }
+
             List<GameObject> roots = scene.GetRootGameObjects().Where(g => g.name == RootName).ToList();
             if (roots.Count > 1)
             {
@@ -582,6 +606,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (sync.vehicle == null || sync.vehicle.body == null || !sync.vehicle.transform.IsChildOf(sync.transform))
             {
                 conflicts.Add($"{label} の同期が、自分の車体を指していません。");
+                return false;
+            }
+
+            string formatProblem = YakimaTankSceneRegistry.SyncFormatProblem(root);
+            if (formatProblem != null)
+            {
+                conflicts.Add($"{label}: {formatProblem}");
                 return false;
             }
 

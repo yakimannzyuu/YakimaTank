@@ -1042,7 +1042,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             context.Life = life;
         }
 
-        /// <summary>同期区分（2A-5）。同期部品への値と参照の接続を担う。同期形式は形式2のまま。部品自体はルートに物理・走行区分で作ってあるため、管理対象の階層はない。</summary>
+        /// <summary>同期区分（2A-5、3C-2で形式3）。同期部品への値と参照の接続を担う。部品自体はルートに物理・走行区分で作ってあるため、管理対象の階層はない。</summary>
         private static void BuildSync(YakimaTankBuildContext context)
         {
             YakimaTankSetupSettingsV0_8 settings = context.Settings;
@@ -1059,6 +1059,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             sync.vehicle = vehicle;
             sync.seat = seat;
             sync.body = body;
+            sync.halfTrackWidth = HalfTrackWidth(context.LeftWheels, context.RightWheels);
             sync.physicsColliders = new Collider[] { boxCollider }.Concat(leftColliders).Concat(rightColliders).ToArray();
             sync.bodyCollider = boxCollider;
             seat.sync = sync;
@@ -2034,6 +2035,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(effects.transform.parent == root.transform && effects.name == EffectsName && effects.GetComponents<UdonBehaviour>().Length == 1,
                 "走行の演出の Udon が、ルートの子の Effects に 1 つだけではありません。");
             Require(effects.root == root.transform && effects.vehicleSync == sync && effects.life == life, "走行の演出の Udon の、ルート・車体の同期・生存の状態の参照が欠けています。");
+            Require(Mathf.Abs(sync.halfTrackWidth - effects.halfTrackWidth) <= 1e-4f &&
+                    Mathf.Approximately(sync.engineFullLoadSpeed, settings.engineFullLoadSpeed),
+                "同期の Udon に、表示用回転数の計算に使う左右の履帯の中心の間隔の半分と全負荷の速さが入っていません。");
             AudioSource engine = effects.engineSource;
 
             // 演出の素材の複製の中の音源（着弾音など）は素材の物なので数えない。
@@ -2219,6 +2223,29 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.contactMaxPushAcceleration), out float maxPush) &&
                     Mathf.Approximately(maxPush, settings.contactMaxPushAcceleration),
                 "保存した Prefab の同期の Udon に接触の値が入っていません。");
+            // UdonSharp はプログラムの既定値と同じ値を裏の Udon に書かないことがある。書かれていなければ既定値（形式3・拡張値 0）とみなす。
+            // 旧形式で生成した Prefab との判別は、生成成功時に付ける形式3の記録（アセットラベル）で行う。
+            byte savedFormat = savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.syncFormat), out byte format)
+                ? format
+                : YakimaTankVehicleSync.SyncFormat;
+            float SavedExtension(string name) =>
+                savedSync.publicVariables.TryGetVariableValue(name, out float value) ? value : 0f;
+            Require(savedFormat == YakimaTankVehicleSync.SyncFormat &&
+                    SavedExtension(nameof(YakimaTankVehicleSync.syncThrottle)) == 0f &&
+                    SavedExtension(nameof(YakimaTankVehicleSync.syncSteer)) == 0f &&
+                    SavedExtension(nameof(YakimaTankVehicleSync.syncBrake)) == 0f &&
+                    SavedExtension(nameof(YakimaTankVehicleSync.syncEngineRpm)) == 0f,
+                "保存した Prefab の同期の Udon が同期形式3の初期値になっていません。");
+            // 既定値と同じ値は書かれないことがある（engineFullLoadSpeed の既定は 4、halfTrackWidth の既定は 0）。
+            float savedFullLoadSpeed = savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.engineFullLoadSpeed), out float fullLoadSpeed)
+                ? fullLoadSpeed
+                : 4f;
+            float savedHalfTrackWidth = savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.halfTrackWidth), out float syncHalfTrackWidth)
+                ? syncHalfTrackWidth
+                : 0f;
+            Require(Mathf.Approximately(savedFullLoadSpeed, settings.engineFullLoadSpeed) &&
+                    savedHalfTrackWidth >= 0f && savedHalfTrackWidth <= float.MaxValue,
+                "保存した Prefab の同期の Udon に、表示用回転数の計算に使う値が入っていません。");
 
             UdonBehaviour boarding = SavedUdon(prefab, typeof(YakimaTankBoarding));
             Require(HasReference(boarding, nameof(YakimaTankBoarding.seat)) && HasReference(boarding, nameof(YakimaTankBoarding.area)),
@@ -2340,8 +2367,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             // b は保存した Prefab の転輪から求め直して比べる。保存の前の値が裏の Udon に写っていなければ、ここで分かる。
             float expected = HalfTrackWidth(leftWheels.Select(w => Wheel(w, prefab.transform, settings)), rightWheels.Select(w => Wheel(w, prefab.transform, settings)));
             Require(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.halfTrackWidth), out float halfTrackWidth) &&
-                    Mathf.Abs(halfTrackWidth - expected) <= 1e-4f,
-                "保存した Prefab の走行の演出の Udon に、左右の履帯の中心の間隔の半分が入っていません。");
+                    Mathf.Abs(halfTrackWidth - expected) <= 1e-4f &&
+                    Mathf.Abs(savedHalfTrackWidth - expected) <= 1e-4f,
+                "保存した Prefab の走行の演出と同期の Udon に、左右の履帯の中心の間隔の半分が入っていません。");
 
             // 保存した Prefab のルートの Animator と、保存した Controller を読み直して比べる。値が裏の Udon に写っていなければ、ここで分かる。
             Animator display = prefab.GetComponent<Animator>();

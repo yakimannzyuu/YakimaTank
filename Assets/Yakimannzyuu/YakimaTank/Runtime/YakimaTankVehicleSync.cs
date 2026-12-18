@@ -9,18 +9,32 @@ namespace Yakimannzyuu.YakimaTank
     /// 車体の同期（ADR 0009）。オーナーだけが物理を計算し、送る直前に Rigidbody の状態を同期変数に入れる。全車両リセットの適用済みの番号（#7）も同じ送信で送る。
     /// オーナー以外は、受けた状態を送った時刻つきの履歴にため、表示する時刻の前後から補間して車体を置く（物理の形は無効）。
     /// 車両同士の簡易衝突（仕様書 0.4.0）も受け持つ。相手の履歴を持つのがここなので、接触用の姿勢と速度の変化をここで求め、車両が速度に足す。
+    /// 同期形式3（#41 段階2、ADR 0012）では、有人車両の採用入力（スロットル・操舵・ブレーキ）と表示用エンジン回転数を車体と同じ標本で送る。
+    /// 拡張値だけが壊れていれば基本状態と適用済みの番号は受け付け、入力予測と回転数による音だけを止める（RF-08）。
+    /// 入力予測は表示の外挿区間だけに使い、接触・所有権の引き継ぎ・履歴へは予測値を入れない。
     /// 計算は静的な関数に分けて EditMode で確かめる。
     /// 内部の責任（3A-5、Behaviour は増やさない。コンポーネント分割は負荷実測の後に判断する）：
     /// 送信（_UpdateOwner・_CaptureSendSample）／受信の検査（ClassifyState）／保留（_StoreHeldSample・_UseHeldSampleFor、Start 前の候補も同じ標本）／
     /// 履歴（_AddSampleToHistory。検査済みの標本だけが入る）／補間（_InterpolatedPosition・_InterpolatedRotation。表示する時刻で読む）／
     /// 接触（_UpdateContactPose・_ContactVelocityChange。今の時刻で読む）。補間と接触は履歴を読むだけで、予測値を履歴へ戻さない。
-    /// 標本は（世代・送った時刻・位置・向き・速度・角速度・停止の印・運転手・適用済みの番号）の一組で、保留・Start 前・履歴で同じ並びを使う。
+    /// 標本は（世代・送った時刻・位置・向き・速度・角速度・停止の印・運転手・適用済みの番号・スロットル・操舵・ブレーキ・回転数・拡張値の有効性）の一組で、保留・Start 前・履歴で同じ並びを使う。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
     public class YakimaTankVehicleSync : UdonSharpBehaviour
     {
-        /// <summary>2 は #7 の適用済みの番号（syncResetApplied）を足した形式。</summary>
-        public const byte SyncFormat = 2;
+        /// <summary>3 は #41 段階2の形式。2 の項目を保ち、末尾に採用入力3値と表示用エンジン回転数を足した。旧形式とは混ぜて使わない。</summary>
+        public const byte SyncFormat = 3;
+
+        /// <summary>有人で稼働中の表示用エンジン回転数の範囲（rpm）。無人・破壊中は 0。実際のエンジン回転数ではない。</summary>
+        public const float IdleEngineRpm = 800f;
+        public const float MaxEngineRpm = 3200f;
+
+        /// <summary>新しい標本を受けたときの表示補正の上限と時定数（#41 SPEC §1.5）。大きなずれは補正せず基準へ戻す。</summary>
+        public const float CorrectionMaxPosition = 0.10f;
+        public const float CorrectionMaxAngle = 3f;
+        public const float CorrectionLargePosition = 0.75f;
+        public const float CorrectionLargeAngle = 15f;
+        public const float CorrectionResponseSeconds = 0.08f;
         public const int NoPlayer = -1;
         public const int HistorySize = 8;
         public const int HoldSize = 4;
@@ -96,6 +110,12 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>オーナー以外の画面で無効にする物理の形（車体のコライダーと WheelCollider）。乗車の判定は含めない。</summary>
         public Collider[] physicsColliders = new Collider[0];
 
+        /// <summary>左右の履帯の中心の間隔の半分（m）。生成が表示側と同じ値を渡し、所有側の表示用回転数の計算に使う。</summary>
+        public float halfTrackWidth;
+
+        /// <summary>表示用回転数の速度由来負荷が最大になる左右の速さの平均（m/s）。設定の engineFullLoadSpeed と同じ値を受ける。</summary>
+        public float engineFullLoadSpeed = 4f;
+
         [Header("同期変数")]
         [UdonSynced] public byte syncFormat = SyncFormat;
         [UdonSynced] public int syncEpoch;
@@ -109,6 +129,12 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>この領域が最後に適用した全体の要求番号（#7 の R）。姿勢と同じ送信で送る。既定値の -1 は、オーナーが一度も送っていない。</summary>
         [UdonSynced] public int syncResetApplied = YakimaTankResetController.Unknown;
+
+        /// <summary>形式3の拡張値。有人車両の採用入力と表示用エンジン回転数。無人車両では4値とも 0（D9-A。Bot の入力は送らない）。</summary>
+        [UdonSynced] public float syncThrottle;
+        [UdonSynced] public float syncSteer;
+        [UdonSynced] public float syncBrake;
+        [UdonSynced] public float syncEngineRpm;
 
         /// <summary>受けた状態の送った時刻（受ける側の Time.realtimeSinceStartup の軸）。OnDeserialization が入れる。</summary>
         public float incomingSendTime;
@@ -186,6 +212,11 @@ namespace Yakimannzyuu.YakimaTank
         private Vector3[] _historyVelocities = new Vector3[HistorySize];
         private Vector3[] _historyAngulars = new Vector3[HistorySize];
         private bool[] _historyStops = new bool[HistorySize];
+        private float[] _historyThrottles = new float[HistorySize];
+        private float[] _historySteers = new float[HistorySize];
+        private float[] _historyBrakes = new float[HistorySize];
+        private float[] _historyEngineRpms = new float[HistorySize];
+        private bool[] _historyExtensionValid = new bool[HistorySize];
 
         // 保留（Hold。送った人ごとに最新の標本 1 つ）
         private int _holdCount;
@@ -200,6 +231,11 @@ namespace Yakimannzyuu.YakimaTank
         private bool[] _holdStops = new bool[HoldSize];
         private int[] _holdDrivers = new int[HoldSize];
         private int[] _holdResetApplied = new int[HoldSize];
+        private float[] _holdThrottles = new float[HoldSize];
+        private float[] _holdSteers = new float[HoldSize];
+        private float[] _holdBrakes = new float[HoldSize];
+        private float[] _holdEngineRpms = new float[HoldSize];
+        private bool[] _holdExtensionValid = new bool[HoldSize];
 
         // Start の前に届いた標本（仕様書 0.6.2 の 1.3）。印と、受けた時点のオーナーの最新の候補 1 つ。ほかの人の標本は保留に置く。
         private bool _earlyReceived;
@@ -215,6 +251,23 @@ namespace Yakimannzyuu.YakimaTank
         private bool _earlyStopped;
         private int _earlyDriver = NoPlayer;
         private int _earlyResetApplied = YakimaTankResetController.Unknown;
+        private float _earlyThrottle;
+        private float _earlySteer;
+        private float _earlyBrake;
+        private float _earlyEngineRpm;
+        private bool _earlyExtensionValid;
+
+        // 所有側で今の拡張値を求めた結果（送信と所有側の音で共用する一時値）。
+        private float _ownerThrottle;
+        private float _ownerSteer;
+        private float _ownerBrake;
+        private float _ownerEngineRpm;
+
+        // 表示補正（#41 SPEC §1.5）。新しい標本の基準と直前の表示の差を、短い時定数で消す。接触と履歴には使わない。
+        private bool _hasCorrection;
+        private Vector3 _correctionPosition;
+        private Quaternion _correctionRotation = Quaternion.identity;
+        private float _correctionTime = float.NegativeInfinity;
 
         private void Start()
         {
@@ -399,6 +452,7 @@ namespace Yakimannzyuu.YakimaTank
         private void _BecomeOwner(bool takeOver)
         {
             isOwnerMode = true;
+            _ClearCorrection();
             rejectedCount += _holdCount;
             _holdCount = 0;
             _SetPhysicsShape(true);
@@ -483,6 +537,15 @@ namespace Yakimannzyuu.YakimaTank
         {
             _historyCount = 0;
             _snapNext = true;
+            _ClearCorrection();
+        }
+
+        private void _ClearCorrection()
+        {
+            _hasCorrection = false;
+            _correctionPosition = Vector3.zero;
+            _correctionRotation = Quaternion.identity;
+            _correctionTime = float.NegativeInfinity;
         }
 
         /// <summary>座席から呼ぶ。運転手を変えたら、すぐに送る。</summary>
@@ -519,6 +582,11 @@ namespace Yakimannzyuu.YakimaTank
             if (requestValue > resetRequest)
             {
                 resetRequest = requestValue;
+                if (resetRequest > resetApplied)
+                {
+                    // R が先に届いたら、前の入力による予測と表示補正を止める（#41 SPEC §2）。
+                    _ClearCorrection();
+                }
             }
 
             _CheckReset();
@@ -656,7 +724,10 @@ namespace Yakimannzyuu.YakimaTank
             _CaptureSendSample();
         }
 
-        /// <summary>送信（3A-5）：送る直前に、今の物理の状態を形式2の標本として同期変数へ写す。適用済みの番号も同じ標本に載せる。</summary>
+        /// <summary>
+        /// 送信（3A-5・3C-2）：送る直前に、今の物理の状態を形式3の標本として同期変数へ写す。
+        /// 適用済みの番号と、有人車両の採用入力・表示用回転数も同じ標本に載せる。無人・破壊中・直接注入（Bot）は拡張値を 0 にする。
+        /// </summary>
         private void _CaptureSendSample()
         {
             syncFormat = SyncFormat;
@@ -669,6 +740,87 @@ namespace Yakimannzyuu.YakimaTank
             syncDriver = driverId;
             syncSender = _LocalPlayerId();
             syncResetApplied = resetApplied;
+            _RefreshOwnerExtension(_sendingStop);
+            syncThrottle = _ownerThrottle;
+            syncSteer = _ownerSteer;
+            syncBrake = _ownerBrake;
+            syncEngineRpm = _ownerEngineRpm;
+        }
+
+        /// <summary>
+        /// 所有側の今の拡張値を求める。有人で稼働中なら true。
+        /// 送るのは座っている本人の手動の採用入力だけで、直接注入（Bot の接続点）・無人・破壊中は 0（D9-A）。
+        /// 停止の印、全体リセットの入力保持、初期化直後で手動の採用入力がまだ確定していない間は中立＋アイドルにする。
+        /// </summary>
+        private bool _RefreshOwnerExtension(bool stopped)
+        {
+            _ownerThrottle = 0f;
+            _ownerSteer = 0f;
+            _ownerBrake = 0f;
+            _ownerEngineRpm = 0f;
+            if (!Utilities.IsValid(vehicle) || !Utilities.IsValid(body) || !_HasDriver() || driverId != _LocalPlayerId())
+            {
+                return false;
+            }
+
+            if (Utilities.IsValid(vehicle.life) && vehicle.life._IsDestroyed())
+            {
+                return false;
+            }
+
+            bool manual = vehicle.isReady && vehicle.hasAuthority && vehicle.localDriverSeated
+                          && vehicle.adoptedInputSource == YakimaTankVehicle.InputSourceManual
+                          && !(Utilities.IsValid(seat) && seat.inputHeld);
+            if (stopped || !manual)
+            {
+                _ownerEngineRpm = IdleEngineRpm;
+                return true;
+            }
+
+            _ownerThrottle = Mathf.Clamp(vehicle.throttleInput, -1f, 1f);
+            _ownerSteer = Mathf.Clamp(vehicle.steerInput, -1f, 1f);
+            _ownerBrake = Mathf.Clamp01(vehicle.brakeInput);
+            Transform bodyTransform = body.transform;
+            float forwardSpeed = Vector3.Dot(body.velocity, bodyTransform.forward);
+            float yawRate = Vector3.Dot(body.angularVelocity, bodyTransform.up);
+            float leftSpeed = forwardSpeed + yawRate * halfTrackWidth;
+            float rightSpeed = forwardSpeed - yawRate * halfTrackWidth;
+            _ownerEngineRpm = PresentationEngineRpm(_ownerThrottle, _ownerBrake, leftSpeed, rightSpeed, engineFullLoadSpeed);
+            return true;
+        }
+
+        /// <summary>
+        /// 表示・音が読む回転数があるか（3A-2 の読み取り境界を形式3へ広げたもの）。
+        /// 所有側は今の値、観戦側は最新の有効な標本の値。拡張値が壊れた標本、無人、期限切れでは false で、音は速度由来へ戻す。
+        /// </summary>
+        public bool _HasPresentationEngineRpm()
+        {
+            if (isOwnerMode)
+            {
+                return _RefreshOwnerExtension(false);
+            }
+
+            if (_historyCount == 0)
+            {
+                return false;
+            }
+
+            int latest = _historyCount - 1;
+            float age = Time.realtimeSinceStartup - _historyTimes[latest];
+            return _HasDriver() && resetApplied >= resetRequest
+                   && EngineRpmUsable(_historyExtensionValid[latest], _historyStops[latest], age, sendInterval, maxExtrapolation)
+                   && _historyEngineRpms[latest] >= IdleEngineRpm;
+        }
+
+        /// <summary>表示・音が読む回転数（rpm）。<see cref="_HasPresentationEngineRpm"/> が false なら 0。</summary>
+        public float _GetPresentationEngineRpm()
+        {
+            if (isOwnerMode)
+            {
+                return _RefreshOwnerExtension(false) ? _ownerEngineRpm : 0f;
+            }
+
+            return _HasPresentationEngineRpm() ? _historyEngineRpms[_historyCount - 1] : 0f;
         }
 
         /// <summary>送れなかった状態は、次に送り直す（停止の印の状態と、姿勢と組の適用済みの番号を落とさないため）。そのときに要求も照合し直す。</summary>
@@ -735,14 +887,20 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             Quaternion rotation = syncRotation.normalized;
+            bool extensionValid = ExtensionValid(syncDriver, syncStopped, syncThrottle, syncSteer, syncBrake, syncEngineRpm);
+            float throttle = extensionValid ? syncThrottle : 0f;
+            float steer = extensionValid ? syncSteer : 0f;
+            float brake = extensionValid ? syncBrake : 0f;
+            float engineRpm = extensionValid ? syncEngineRpm : 0f;
             if (kind == StateHold)
             {
                 _StoreHeldSample(syncSender, incomingSendTime, Time.realtimeSinceStartup, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver,
-                    syncResetApplied);
+                    syncResetApplied, throttle, steer, brake, engineRpm, extensionValid);
                 return;
             }
 
-            _UseState(syncEpoch, incomingSendTime, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied);
+            _UseState(syncEpoch, incomingSendTime, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied,
+                throttle, steer, brake, engineRpm, extensionValid);
         }
 
         /// <summary>
@@ -778,10 +936,16 @@ namespace Yakimannzyuu.YakimaTank
 
             _earlyReceived = true;
             Quaternion rotation = syncRotation.normalized;
+            bool extensionValid = ExtensionValid(syncDriver, syncStopped, syncThrottle, syncSteer, syncBrake, syncEngineRpm);
+            float throttle = extensionValid ? syncThrottle : 0f;
+            float steer = extensionValid ? syncSteer : 0f;
+            float brake = extensionValid ? syncBrake : 0f;
+            float engineRpm = extensionValid ? syncEngineRpm : 0f;
             float now = Time.realtimeSinceStartup;
             if (kind == StateHold)
             {
-                _StoreHeldSample(syncSender, incomingSendTime, now, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied);
+                _StoreHeldSample(syncSender, incomingSendTime, now, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied,
+                    throttle, steer, brake, engineRpm, extensionValid);
                 return;
             }
 
@@ -797,6 +961,11 @@ namespace Yakimannzyuu.YakimaTank
             _earlyStopped = syncStopped;
             _earlyDriver = syncDriver;
             _earlyResetApplied = syncResetApplied;
+            _earlyThrottle = throttle;
+            _earlySteer = steer;
+            _earlyBrake = brake;
+            _earlyEngineRpm = engineRpm;
+            _earlyExtensionValid = extensionValid;
         }
 
         /// <summary>
@@ -813,7 +982,8 @@ namespace Yakimannzyuu.YakimaTank
                 _hasEarlyState = false;
                 if (_earlySender == ownerId)
                 {
-                    _UseState(_earlyEpoch, _earlyTime, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver, _earlyResetApplied);
+                    _UseState(_earlyEpoch, _earlyTime, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver, _earlyResetApplied,
+                        _earlyThrottle, _earlySteer, _earlyBrake, _earlyEngineRpm, _earlyExtensionValid);
                 }
                 else
                 {
@@ -829,7 +999,7 @@ namespace Yakimannzyuu.YakimaTank
         private void _StoreEarlySampleAsHeld()
         {
             _StoreHeldSample(_earlySender, _earlyTime, _earlyReceivedTime, _earlyEpoch, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver,
-                _earlyResetApplied);
+                _earlyResetApplied, _earlyThrottle, _earlySteer, _earlyBrake, _earlyEngineRpm, _earlyExtensionValid);
         }
 
         /// <summary>
@@ -837,18 +1007,52 @@ namespace Yakimannzyuu.YakimaTank
         /// 標本そのものは履歴へ渡す。世代が変われば履歴は捨てられ、次の表示は補間せずに置く。
         /// </summary>
         private void _UseState(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver,
-            int applied)
+            int applied, float throttle, float steer, float brake, float engineRpm, bool extensionValid)
         {
+            // 表示補正（#41 SPEC §1.5）：同じ世代・同じ適用済み番号の続きだけ、直前の表示と新しい基準の差を短く残す。
+            // 世代・番号が変わる標本、最初の標本では補正を捨てて基準へ置く。接触と履歴には補正を使わない。
+            bool canCorrect = _historyCount > 0 && !_snapNext && stateEpoch == _historyEpoch && applied == resetApplied
+                              && resetApplied >= resetRequest && !_LifeBlocksPrediction();
+            float display = DisplayTime(Networking.SimulationTime(gameObject), Time.realtimeSinceStartup, sendInterval);
+            Vector3 oldPosition = Vector3.zero;
+            Quaternion oldRotation = Quaternion.identity;
+            if (canCorrect)
+            {
+                oldPosition = _InterpolatedPosition(display, driverId);
+                oldRotation = _InterpolatedRotation(display, driverId);
+                if (_hasCorrection)
+                {
+                    float factor = CorrectionFactor(Time.realtimeSinceStartup - _correctionTime);
+                    oldPosition += _correctionPosition * factor;
+                    oldRotation = Quaternion.Slerp(Quaternion.identity, _correctionRotation, factor) * oldRotation;
+                }
+            }
+
             resetApplied = applied;
             resetApplying = applied;
-            _AddSampleToHistory(stateEpoch, sendTime, position, rotation, velocity, angularVelocity, stopped);
+            _AddSampleToHistory(stateEpoch, sendTime, position, rotation, velocity, angularVelocity, stopped, throttle, steer, brake, engineRpm, extensionValid);
             driverId = Utilities.IsValid(VRCPlayerApi.GetPlayerById(driver)) ? driver : NoPlayer;
+            if (canCorrect)
+            {
+                Vector3 newPosition = _InterpolatedPosition(display, driverId);
+                Quaternion newRotation = _InterpolatedRotation(display, driverId);
+                _correctionPosition = CorrectionPosition(oldPosition - newPosition);
+                _correctionRotation = CorrectionRotation(oldRotation * Quaternion.Inverse(newRotation));
+                _correctionTime = Time.realtimeSinceStartup;
+                _hasCorrection = _correctionPosition.sqrMagnitude > 0f
+                                 || Quaternion.Angle(_correctionRotation, Quaternion.identity) > 0f;
+            }
+            else
+            {
+                _ClearCorrection();
+            }
+
             _NotifyBoarding();
         }
 
         /// <summary>履歴（3A-5）：検査済みの標本だけを入れる。補間・接触の予測値はここへ戻さない。</summary>
         private void _AddSampleToHistory(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity,
-            bool stopped)
+            bool stopped, float throttle, float steer, float brake, float engineRpm, bool extensionValid)
         {
             int kept = KeepHistory(stateEpoch, _historyEpoch, _historyCount);
             if (kept != _historyCount)
@@ -859,12 +1063,13 @@ namespace Yakimannzyuu.YakimaTank
             _historyEpoch = stateEpoch;
             epoch = stateEpoch;
             _historyCount = PushHistory(_historyTimes, _historyPositions, _historyRotations, _historyVelocities, _historyAngulars, _historyStops,
-                kept, sendTime, position, rotation, velocity, angularVelocity, stopped);
+                _historyThrottles, _historySteers, _historyBrakes, _historyEngineRpms, _historyExtensionValid,
+                kept, sendTime, position, rotation, velocity, angularVelocity, stopped, throttle, steer, brake, engineRpm, extensionValid);
             _lastUsedTime = sendTime;
         }
 
         private void _StoreHeldSample(int sender, float sendTime, float received, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped,
-            int driver, int applied)
+            int driver, int applied, float throttle, float steer, float brake, float engineRpm, bool extensionValid)
         {
             int index = StoreHold(_holdSenders, _holdReceived, _holdTimes, _holdCount, sender, sendTime, received);
             if (index < 0)
@@ -890,6 +1095,11 @@ namespace Yakimannzyuu.YakimaTank
             _holdStops[index] = stopped;
             _holdDrivers[index] = driver;
             _holdResetApplied[index] = applied;
+            _holdThrottles[index] = throttle;
+            _holdSteers[index] = steer;
+            _holdBrakes[index] = brake;
+            _holdEngineRpms[index] = engineRpm;
+            _holdExtensionValid[index] = extensionValid;
             _holdCount = Mathf.Max(_holdCount, index + 1);
         }
 
@@ -909,7 +1119,8 @@ namespace Yakimannzyuu.YakimaTank
             {
                 _ResetHistory();
                 _UseState(_holdEpochs[index], _holdTimes[index], _holdPositions[index], _holdRotations[index],
-                    _holdVelocities[index], _holdAngulars[index], _holdStops[index], _holdDrivers[index], _holdResetApplied[index]);
+                    _holdVelocities[index], _holdAngulars[index], _holdStops[index], _holdDrivers[index], _holdResetApplied[index],
+                    _holdThrottles[index], _holdSteers[index], _holdBrakes[index], _holdEngineRpms[index], _holdExtensionValid[index]);
             }
             else
             {
@@ -949,6 +1160,11 @@ namespace Yakimannzyuu.YakimaTank
                 _holdStops[index] = _holdStops[last];
                 _holdDrivers[index] = _holdDrivers[last];
                 _holdResetApplied[index] = _holdResetApplied[last];
+                _holdThrottles[index] = _holdThrottles[last];
+                _holdSteers[index] = _holdSteers[last];
+                _holdBrakes[index] = _holdBrakes[last];
+                _holdEngineRpms[index] = _holdEngineRpms[last];
+                _holdExtensionValid[index] = _holdExtensionValid[last];
             }
 
             _holdCount = last;
@@ -969,26 +1185,88 @@ namespace Yakimannzyuu.YakimaTank
                 position = _historyPositions[latest];
                 rotation = _historyRotations[latest];
                 _snapNext = false;
+                _ClearCorrection();
             }
             else
             {
                 float display = DisplayTime(Networking.SimulationTime(gameObject), Time.realtimeSinceStartup, sendInterval);
-                position = _InterpolatedPosition(display);
-                rotation = _InterpolatedRotation(display);
+                position = _InterpolatedPosition(display, driverId);
+                rotation = _InterpolatedRotation(display, driverId);
+                if (_hasCorrection)
+                {
+                    if (resetApplied < resetRequest || _LifeBlocksPrediction())
+                    {
+                        _ClearCorrection();
+                    }
+                    else
+                    {
+                        float factor = CorrectionFactor(Time.realtimeSinceStartup - _correctionTime);
+                        if (factor < 0.001f)
+                        {
+                            _ClearCorrection();
+                        }
+                        else
+                        {
+                            position += _correctionPosition * factor;
+                            rotation = Quaternion.Slerp(Quaternion.identity, _correctionRotation, factor) * rotation;
+                        }
+                    }
+                }
             }
 
             body.transform.SetPositionAndRotation(position, rotation);
         }
 
-        /// <summary>補間（3A-5）：履歴を表示する時刻で読む。接触用の今の時刻の読みとは分ける。</summary>
-        private Vector3 _InterpolatedPosition(float displayTime)
+        /// <summary>
+        /// 補間（3A-5）と入力予測（3C-3）：履歴を表示する時刻で読む。接触用の今の時刻の読みとは分ける。
+        /// 表示時刻が最新の標本より後で、有人・有効な拡張値・リセットと生存が確定しているときだけ、外挿区間を入力で進める。
+        /// 補間区間、無人、拡張値が壊れた標本では従来の補間・等速外挿のまま。
+        /// </summary>
+        private Vector3 _InterpolatedPosition(float displayTime, int driver)
         {
-            return SamplePosition(_historyTimes, _historyPositions, _historyVelocities, _historyStops, _historyCount, displayTime, maxExtrapolation);
+            int latest = _historyCount - 1;
+            if (latest < 0 || displayTime <= _historyTimes[latest] || !_CanPredictLatest(driver))
+            {
+                return SamplePosition(_historyTimes, _historyPositions, _historyVelocities, _historyStops, _historyCount, displayTime, maxExtrapolation);
+            }
+
+            return PredictPosition(_historyPositions[latest], _historyRotations[latest], _historyVelocities[latest], _historyAngulars[latest],
+                _historyThrottles[latest], _historySteers[latest], _historyBrakes[latest],
+                displayTime - _historyTimes[latest], maxExtrapolation,
+                vehicle.mass, vehicle.driveTorque, vehicle.brakeTorque, vehicle.idleBrakeTorque,
+                vehicle.maxForwardSpeed, vehicle.maxReverseSpeed, vehicle.wheelRadius,
+                vehicle.maxTurnRate, vehicle.turnAcceleration);
         }
 
-        private Quaternion _InterpolatedRotation(float displayTime)
+        private Quaternion _InterpolatedRotation(float displayTime, int driver)
         {
-            return SampleRotation(_historyTimes, _historyRotations, _historyAngulars, _historyStops, _historyCount, displayTime, maxExtrapolation);
+            int latest = _historyCount - 1;
+            if (latest < 0 || displayTime <= _historyTimes[latest] || !_CanPredictLatest(driver))
+            {
+                return SampleRotation(_historyTimes, _historyRotations, _historyAngulars, _historyStops, _historyCount, displayTime, maxExtrapolation);
+            }
+
+            return PredictRotation(_historyRotations[latest], _historyAngulars[latest], _historySteers[latest],
+                displayTime - _historyTimes[latest], maxExtrapolation, vehicle.maxTurnRate, vehicle.turnAcceleration);
+        }
+
+        private bool _LifeBlocksPrediction()
+        {
+            return Utilities.IsValid(vehicle) && Utilities.IsValid(vehicle.life)
+                   && (vehicle.life.presentationRequests == 0 || vehicle.life._IsDestroyed());
+        }
+
+        private bool _CanPredictLatest(int driver)
+        {
+            if (_historyCount == 0 || !Utilities.IsValid(vehicle))
+            {
+                return false;
+            }
+
+            int latest = _historyCount - 1;
+            return !_historyStops[latest] && _historyExtensionValid[latest]
+                   && driver != NoPlayer && Utilities.IsValid(VRCPlayerApi.GetPlayerById(driver))
+                   && resetApplied >= resetRequest && !_LifeBlocksPrediction();
         }
 
         /// <summary>
@@ -1021,8 +1299,25 @@ namespace Yakimannzyuu.YakimaTank
             // 履歴の配列は先に確保してあるので、状態がなくても 0 番は読める（値は使わない）。
             int latest = Mathf.Max(0, _historyCount - 1);
             float display = DisplayTime(Networking.SimulationTime(gameObject), Time.realtimeSinceStartup, sendInterval);
-            return DisplayVelocity(_historyCount > 0, angular ? _historyAngulars[latest] : _historyVelocities[latest], _historyStops[latest], display,
+            Vector3 latestValue = angular ? _historyAngulars[latest] : _historyVelocities[latest];
+            Vector3 conventional = DisplayVelocity(_historyCount > 0, latestValue, _historyStops[latest], display,
                 _historyTimes[latest], maxExtrapolation);
+            // 最新標本の速度が 0 でも、有人入力があれば発進・旋回開始として予測する。止めるのは停止印と上限超過だけ。
+            if (_historyCount == 0 || display <= _historyTimes[latest] || _historyStops[latest]
+                || display - _historyTimes[latest] > Mathf.Max(0f, maxExtrapolation) || !_CanPredictLatest(driverId))
+            {
+                return conventional;
+            }
+
+            float elapsed = display - _historyTimes[latest];
+            return angular
+                ? PredictAngularVelocity(_historyRotations[latest], _historyAngulars[latest], _historySteers[latest], elapsed, maxExtrapolation,
+                    vehicle.maxTurnRate, vehicle.turnAcceleration)
+                : PredictVelocity(_historyRotations[latest], _historyVelocities[latest], _historyAngulars[latest],
+                    _historyThrottles[latest], _historySteers[latest], _historyBrakes[latest], elapsed, maxExtrapolation,
+                    vehicle.mass, vehicle.driveTorque, vehicle.brakeTorque, vehicle.idleBrakeTorque,
+                    vehicle.maxForwardSpeed, vehicle.maxReverseSpeed, vehicle.wheelRadius,
+                    vehicle.maxTurnRate, vehicle.turnAcceleration);
         }
 
         /// <summary>デバッグ UI：オーナー以外で、最新の状態の古さ（秒）。状態がなければ負。</summary>
@@ -1182,6 +1477,95 @@ namespace Yakimannzyuu.YakimaTank
             return sender == owner ? StateUse : StateHold;
         }
 
+        /// <summary>
+        /// 形式3の拡張値が使えるか（RF-08）。基本状態の検査（<see cref="ClassifyState"/>）とは分け、ここが false でも基本状態と適用済みの番号は受ける。
+        /// 無人は4値とも 0、有人で稼働中は回転数 800〜3200、停止の印では中立＋アイドルだけを有効とする。
+        /// 範囲の比べ方で NaN と無限大も弾く。前の標本のスロットル・回転数は引き継がない。
+        /// </summary>
+        public static bool ExtensionValid(int driver, bool stopped, float throttle, float steer, float brake, float engineRpm)
+        {
+            bool inRange = throttle >= -1f && throttle <= 1f
+                           && steer >= -1f && steer <= 1f
+                           && brake >= 0f && brake <= 1f
+                           && engineRpm >= 0f && engineRpm <= MaxEngineRpm;
+            if (!inRange)
+            {
+                return false;
+            }
+
+            if (driver == NoPlayer)
+            {
+                return throttle == 0f && steer == 0f && brake == 0f && engineRpm == 0f;
+            }
+
+            if (engineRpm < IdleEngineRpm)
+            {
+                return false;
+            }
+
+            return !stopped || throttle == 0f && steer == 0f && brake == 0f && engineRpm == IdleEngineRpm;
+        }
+
+        /// <summary>
+        /// 有人で稼働中の表示用エンジン回転数（#41 SPEC §3.2）。
+        /// q = max(|スロットル| × (1 − ブレーキ), 左右の速さから求めた速度由来負荷) を 0〜1 に収め、800 + 2400q とする。
+        /// 音源・クリップの有無には依存しない。速度由来負荷の式は演出側の EngineLoadTarget と同じ。
+        /// </summary>
+        public static float PresentationEngineRpm(float throttle, float brake, float leftSpeed, float rightSpeed, float fullLoadSpeed)
+        {
+            float safeThrottle = throttle >= -1f && throttle <= 1f ? throttle : 0f;
+            float safeBrake = brake >= 0f && brake <= 1f ? brake : 0f;
+            float speedLoad = 0f;
+            if (fullLoadSpeed > 0f && fullLoadSpeed <= float.MaxValue
+                && Mathf.Abs(leftSpeed) <= float.MaxValue && Mathf.Abs(rightSpeed) <= float.MaxValue)
+            {
+                speedLoad = Mathf.Clamp01((Mathf.Abs(leftSpeed) + Mathf.Abs(rightSpeed)) * 0.5f / fullLoadSpeed);
+            }
+
+            float load = Mathf.Clamp01(Mathf.Max(Mathf.Abs(safeThrottle) * (1f - safeBrake), speedLoad));
+            return IdleEngineRpm + (MaxEngineRpm - IdleEngineRpm) * load;
+        }
+
+        /// <summary>
+        /// 観戦側で最新の回転数を音に使えるか。拡張値が壊れた標本では使わず、停止の印でない標本は
+        /// 送る間隔＋外挿上限を過ぎたら古い負荷を捨てる（停止の印は1回しか届かないので期限を当てない）。
+        /// </summary>
+        public static bool EngineRpmUsable(bool extensionValid, bool stopped, float age, float sendInterval, float maxExtrapolation)
+        {
+            if (!extensionValid)
+            {
+                return false;
+            }
+
+            return stopped || age <= Mathf.Max(0f, sendInterval) + Mathf.Max(0f, maxExtrapolation);
+        }
+
+        /// <summary>表示補正の位置の差。上限を超えた分は切り、大きなずれでは補正しない。</summary>
+        public static Vector3 CorrectionPosition(Vector3 difference)
+        {
+            return difference.magnitude > CorrectionLargePosition
+                ? Vector3.zero
+                : Vector3.ClampMagnitude(difference, CorrectionMaxPosition);
+        }
+
+        /// <summary>表示補正の向きの差。上限を超えた分は切り、大きなずれでは補正しない。</summary>
+        public static Quaternion CorrectionRotation(Quaternion difference)
+        {
+            float angle = Quaternion.Angle(difference, Quaternion.identity);
+            if (!(angle > 0f) || angle > CorrectionLargeAngle)
+            {
+                return Quaternion.identity;
+            }
+
+            return Quaternion.Slerp(Quaternion.identity, difference, Mathf.Min(1f, CorrectionMaxAngle / angle));
+        }
+
+        /// <summary>表示補正が残る割合。時定数 <see cref="CorrectionResponseSeconds"/> で消える。</summary>
+        public static float CorrectionFactor(float age)
+        {
+            return age <= 0f ? 1f : Mathf.Exp(-age / CorrectionResponseSeconds);
+        }
+
         /// <summary>times[i] ≦ time ＜ times[i + 1] の i。最初より前は -1、最新より後は最後の番号。</summary>
         public static int FindSegment(float[] times, int count, float time)
         {
@@ -1241,9 +1625,222 @@ namespace Yakimannzyuu.YakimaTank
             return Quaternion.AngleAxis(angle, angularVelocity / speed) * rotation;
         }
 
+        /// <summary>
+        /// 入力予測の位置（#41 段階2）。最新の標本から外挿区間だけ、採用入力で前後速度と旋回を進める。
+        /// 横・上下の速度は受けた値を保ち、地面拘束と横滑りは解かない。等速外挿へ入力の加速を二重に足さない。
+        /// 値が使えなければ従来の等速外挿へ戻す。表示だけに使い、接触・引き継ぎ・履歴には使わない。
+        /// </summary>
+        public static Vector3 PredictPosition(Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity,
+            float throttle, float steer, float brake, float elapsed, float maxExtrapolation,
+            float mass, float driveTorque, float brakeTorque, float idleBrakeTorque,
+            float maxForwardSpeed, float maxReverseSpeed, float wheelRadius, float maxTurnRate, float turnAcceleration)
+        {
+            float span = Mathf.Clamp(elapsed, 0f, Mathf.Max(0f, maxExtrapolation));
+            if (span <= 0f || !PredictionValuesUsable(throttle, steer, brake, mass, driveTorque, brakeTorque, idleBrakeTorque,
+                    maxForwardSpeed, maxReverseSpeed, wheelRadius))
+            {
+                return ExtrapolatePosition(position, velocity, elapsed, maxExtrapolation);
+            }
+
+            Vector3 forward = rotation * Vector3.forward;
+            Vector3 up = rotation * Vector3.up;
+            float forwardSpeed = Vector3.Dot(velocity, forward);
+            Vector3 lateral = velocity - forward * forwardSpeed;
+            float averageSpeed = PredictedForward(forwardSpeed, throttle, steer, brake, span,
+                mass, driveTorque, brakeTorque, idleBrakeTorque, maxForwardSpeed, maxReverseSpeed, wheelRadius, true);
+            float yawDegrees = PredictedYawRate(Vector3.Dot(angularVelocity, up) * Mathf.Rad2Deg, steer, span,
+                maxTurnRate, turnAcceleration, true) * span;
+            Vector3 midpointForward = Quaternion.AngleAxis(yawDegrees * 0.5f, up) * forward;
+            return position + midpointForward * (averageSpeed * span) + lateral * span;
+        }
+
+        /// <summary>入力予測の向き。操舵で旋回の速さを進め、ピッチ・ロールの角速度は受けた値を保つ。</summary>
+        public static Quaternion PredictRotation(Quaternion rotation, Vector3 angularVelocity, float steer,
+            float elapsed, float maxExtrapolation, float maxTurnRate, float turnAcceleration)
+        {
+            float span = Mathf.Clamp(elapsed, 0f, Mathf.Max(0f, maxExtrapolation));
+            if (span <= 0f || !(steer >= -1f && steer <= 1f))
+            {
+                return ExtrapolateRotation(rotation, angularVelocity, elapsed, maxExtrapolation);
+            }
+
+            Vector3 up = rotation * Vector3.up;
+            float yawRate = Vector3.Dot(angularVelocity, up);
+            Vector3 perpendicular = angularVelocity - up * yawRate;
+            float averageYaw = PredictedYawRate(yawRate * Mathf.Rad2Deg, steer, span, maxTurnRate, turnAcceleration, true);
+            Quaternion yaw = Quaternion.AngleAxis(averageYaw * span, up);
+            float perpendicularSpeed = perpendicular.magnitude;
+            Quaternion tilt = perpendicularSpeed > 0f
+                ? Quaternion.AngleAxis(perpendicularSpeed * span * Mathf.Rad2Deg, perpendicular / perpendicularSpeed)
+                : Quaternion.identity;
+            return yaw * tilt * rotation;
+        }
+
+        /// <summary>入力予測の表示用速度。外挿上限を過ぎたら 0（表示も止まっている）。</summary>
+        public static Vector3 PredictVelocity(Quaternion rotation, Vector3 velocity, Vector3 angularVelocity,
+            float throttle, float steer, float brake, float elapsed, float maxExtrapolation,
+            float mass, float driveTorque, float brakeTorque, float idleBrakeTorque,
+            float maxForwardSpeed, float maxReverseSpeed, float wheelRadius, float maxTurnRate, float turnAcceleration)
+        {
+            if (elapsed > maxExtrapolation)
+            {
+                return Vector3.zero;
+            }
+
+            float span = Mathf.Clamp(elapsed, 0f, Mathf.Max(0f, maxExtrapolation));
+            if (span <= 0f || !PredictionValuesUsable(throttle, steer, brake, mass, driveTorque, brakeTorque, idleBrakeTorque,
+                    maxForwardSpeed, maxReverseSpeed, wheelRadius))
+            {
+                return velocity;
+            }
+
+            Vector3 forward = rotation * Vector3.forward;
+            Vector3 up = rotation * Vector3.up;
+            float forwardSpeed = Vector3.Dot(velocity, forward);
+            Vector3 lateral = velocity - forward * forwardSpeed;
+            float finalSpeed = PredictedForward(forwardSpeed, throttle, steer, brake, span,
+                mass, driveTorque, brakeTorque, idleBrakeTorque, maxForwardSpeed, maxReverseSpeed, wheelRadius, false);
+            float yawDegrees = PredictedYawRate(Vector3.Dot(angularVelocity, up) * Mathf.Rad2Deg, steer, span,
+                maxTurnRate, turnAcceleration, true) * span;
+            Vector3 finalForward = Quaternion.AngleAxis(yawDegrees, up) * forward;
+            return finalForward * finalSpeed + lateral;
+        }
+
+        /// <summary>入力予測の表示用角速度。外挿上限を過ぎたら 0。</summary>
+        public static Vector3 PredictAngularVelocity(Quaternion rotation, Vector3 angularVelocity, float steer,
+            float elapsed, float maxExtrapolation, float maxTurnRate, float turnAcceleration)
+        {
+            if (elapsed > maxExtrapolation)
+            {
+                return Vector3.zero;
+            }
+
+            float span = Mathf.Clamp(elapsed, 0f, Mathf.Max(0f, maxExtrapolation));
+            if (span <= 0f || !(steer >= -1f && steer <= 1f))
+            {
+                return angularVelocity;
+            }
+
+            Vector3 up = rotation * Vector3.up;
+            float yawRate = Vector3.Dot(angularVelocity, up);
+            Vector3 perpendicular = angularVelocity - up * yawRate;
+            float finalYaw = PredictedYawRate(yawRate * Mathf.Rad2Deg, steer, span, maxTurnRate, turnAcceleration, false);
+            return perpendicular + up * (finalYaw * Mathf.Deg2Rad);
+        }
+
+        private static bool PredictionValuesUsable(float throttle, float steer, float brake,
+            float mass, float driveTorque, float brakeTorque, float idleBrakeTorque,
+            float maxForwardSpeed, float maxReverseSpeed, float wheelRadius)
+        {
+            return throttle >= -1f && throttle <= 1f && steer >= -1f && steer <= 1f && brake >= 0f && brake <= 1f
+                   && mass > 0f && mass <= float.MaxValue && wheelRadius > 0f && wheelRadius <= float.MaxValue
+                   && driveTorque >= 0f && driveTorque <= float.MaxValue
+                   && brakeTorque >= 0f && brakeTorque <= float.MaxValue
+                   && idleBrakeTorque >= 0f && idleBrakeTorque <= float.MaxValue
+                   && maxForwardSpeed >= 0f && maxForwardSpeed <= float.MaxValue
+                   && maxReverseSpeed >= 0f && maxReverseSpeed <= float.MaxValue;
+        }
+
+        /// <summary>
+        /// 前後速度を入力で進める。駆動と制動は車両の既存の式（CalculateDriveTorque ほか）を使い、短い区間を分けて積分する。
+        /// 制動だけで逆向きに走り出さない。反対向きの入力で止まった後は、その入力の向きへ動き出す。
+        /// average なら区間の平均速度、そうでなければ終わりの速度を返す。
+        /// </summary>
+        private static float PredictedForward(float initialSpeed, float throttle, float steer, float brake, float span,
+            float mass, float driveTorque, float brakeTorque, float idleBrakeTorque,
+            float maxForwardSpeed, float maxReverseSpeed, float wheelRadius, bool average)
+        {
+            const int steps = 16;
+            float step = span / steps;
+            float speed = initialSpeed;
+            float distance = 0f;
+            for (int index = 0; index < steps; index++)
+            {
+                float drive = YakimaTankVehicle.CalculateDriveTorque(throttle, speed, driveTorque, maxForwardSpeed, maxReverseSpeed);
+                float braking = YakimaTankVehicle.CalculateBrakeTorque(throttle, steer, brake, speed, brakeTorque, idleBrakeTorque);
+                float driveAcceleration = drive / wheelRadius / mass;
+                float brakeDeceleration = YakimaTankVehicle.BrakeDeceleration(braking, wheelRadius, mass);
+                float acceleration;
+                if (speed > 0f)
+                {
+                    acceleration = driveAcceleration - brakeDeceleration;
+                }
+                else if (speed < 0f)
+                {
+                    acceleration = driveAcceleration + brakeDeceleration;
+                }
+                else if (Mathf.Abs(driveAcceleration) <= brakeDeceleration)
+                {
+                    acceleration = 0f;
+                }
+                else
+                {
+                    acceleration = driveAcceleration - Mathf.Sign(driveAcceleration) * brakeDeceleration;
+                }
+
+                float next = speed + acceleration * step;
+                // 制動と、反対向き入力の止める分では 0 を越えない。0.5 m/s 以下まで落ちたら駆動が効き、入力の向きへ出る。
+                if (speed > 0f && next < 0f && (throttle >= -InputDeadZone || speed > 0.5f))
+                {
+                    next = 0f;
+                }
+                else if (speed < 0f && next > 0f && (throttle <= InputDeadZone || speed < -0.5f))
+                {
+                    next = 0f;
+                }
+
+                if (throttle > InputDeadZone && speed < maxForwardSpeed && next > maxForwardSpeed)
+                {
+                    next = maxForwardSpeed;
+                }
+                else if (throttle < -InputDeadZone && speed > -maxReverseSpeed && next < -maxReverseSpeed)
+                {
+                    next = -maxReverseSpeed;
+                }
+
+                distance += (speed + next) * 0.5f * step;
+                speed = next;
+            }
+
+            return average ? distance / span : speed;
+        }
+
+        /// <summary>
+        /// 旋回の速さ（度/秒）を操舵で進める。操舵が中立なら受けた旋回を保つ（車両も入力がない間は物理の回転を残す）。
+        /// average なら区間の平均、そうでなければ終わりの値を返す。
+        /// </summary>
+        private static float PredictedYawRate(float initialYawRate, float steer, float span,
+            float maxTurnRate, float turnAcceleration, bool average)
+        {
+            if (!(steer >= -1f && steer <= 1f) || Mathf.Abs(steer) <= InputDeadZone
+                || !(maxTurnRate >= 0f && maxTurnRate <= float.MaxValue)
+                || !(turnAcceleration >= 0f && turnAcceleration <= float.MaxValue) || !(span > 0f))
+            {
+                return initialYawRate;
+            }
+
+            float final = YakimaTankVehicle.CalculateYawRate(initialYawRate, steer, maxTurnRate, turnAcceleration, span);
+            if (!average)
+            {
+                return final;
+            }
+
+            // 目標へ途中で届く区間は、届くまでと届いた後で分けて積分する（単純な平均だと過小になる）。
+            float target = Mathf.Clamp(steer, -1f, 1f) * maxTurnRate;
+            float reach = turnAcceleration > 0f ? Mathf.Abs(target - initialYawRate) / turnAcceleration : span;
+            if (reach >= span)
+            {
+                return (initialYawRate + final) * 0.5f;
+            }
+
+            return ((initialYawRate + target) * 0.5f * reach + target * (span - reach)) / span;
+        }
+
         /// <summary>履歴の最後に足し、新しい数を返す。いっぱいなら一番古いものを捨てて詰める。</summary>
         public static int PushHistory(float[] times, Vector3[] positions, Quaternion[] rotations, Vector3[] velocities, Vector3[] angularVelocities,
-            bool[] stops, int count, float time, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped)
+            bool[] stops, float[] throttles, float[] steers, float[] brakes, float[] engineRpms, bool[] extensionValid,
+            int count, float time, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped,
+            float throttle, float steer, float brake, float engineRpm, bool validExtension)
         {
             int capacity = times.Length;
             if (count >= capacity)
@@ -1256,6 +1853,11 @@ namespace Yakimannzyuu.YakimaTank
                     velocities[index - 1] = velocities[index];
                     angularVelocities[index - 1] = angularVelocities[index];
                     stops[index - 1] = stops[index];
+                    throttles[index - 1] = throttles[index];
+                    steers[index - 1] = steers[index];
+                    brakes[index - 1] = brakes[index];
+                    engineRpms[index - 1] = engineRpms[index];
+                    extensionValid[index - 1] = extensionValid[index];
                 }
 
                 count = capacity - 1;
@@ -1267,6 +1869,11 @@ namespace Yakimannzyuu.YakimaTank
             velocities[count] = velocity;
             angularVelocities[count] = angularVelocity;
             stops[count] = stopped;
+            throttles[count] = throttle;
+            steers[count] = steer;
+            brakes[count] = brake;
+            engineRpms[count] = engineRpm;
+            extensionValid[count] = validExtension;
             return count + 1;
         }
 

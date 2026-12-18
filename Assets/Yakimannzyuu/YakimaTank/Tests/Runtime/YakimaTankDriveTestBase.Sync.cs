@@ -112,14 +112,19 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         private void Inject(int sender, int epoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, bool stopped, int driver = Sync.NoPlayer,
-            Vector3 angular = default)
+            Vector3 angular = default, float throttle = 0f, float steer = 0f, float brake = 0f, float? engineRpm = null)
         {
-            InjectInto(SyncUdon, sender, epoch, sendTime, position, rotation, velocity, stopped, driver, angular);
+            InjectInto(SyncUdon, sender, epoch, sendTime, position, rotation, velocity, stopped, driver, angular,
+                throttle: throttle, steer: steer, brake: brake, engineRpm: engineRpm);
         }
 
-        /// <summary>受ける車体の状態を入れる。applied は #7 の適用済みの番号（既定は初期基準の 0）、format は形式（既定は今の形式）。</summary>
+        /// <summary>
+        /// 受ける車体の状態を入れる。applied は #7 の適用済みの番号（既定は初期基準の 0）、format は形式（既定は今の形式3）。
+        /// 拡張値は、指定がなければ有人は中立＋アイドル、無人は4値とも0にする（形式3の決まった形）。
+        /// </summary>
         private static void InjectInto(UdonBehaviour sync, int sender, int epoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, bool stopped,
-            int driver = Sync.NoPlayer, Vector3 angular = default, int applied = 0, byte format = Sync.SyncFormat)
+            int driver = Sync.NoPlayer, Vector3 angular = default, int applied = 0, byte format = Sync.SyncFormat,
+            float throttle = 0f, float steer = 0f, float brake = 0f, float? engineRpm = null)
         {
             sync.SetProgramVariable(nameof(Sync.syncFormat), format);
             sync.SetProgramVariable(nameof(Sync.syncResetApplied), applied);
@@ -131,6 +136,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             sync.SetProgramVariable(nameof(Sync.syncStopped), stopped);
             sync.SetProgramVariable(nameof(Sync.syncDriver), driver);
             sync.SetProgramVariable(nameof(Sync.syncSender), sender);
+            sync.SetProgramVariable(nameof(Sync.syncThrottle), throttle);
+            sync.SetProgramVariable(nameof(Sync.syncSteer), steer);
+            sync.SetProgramVariable(nameof(Sync.syncBrake), brake);
+            sync.SetProgramVariable(nameof(Sync.syncEngineRpm), engineRpm ?? (driver == Sync.NoPlayer ? 0f : Sync.IdleEngineRpm));
             sync.SetProgramVariable(nameof(Sync.incomingSendTime), sendTime);
             sync.SendCustomEvent(nameof(Sync._AcceptState));
         }
@@ -321,6 +330,62 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator 無人の直接入力は形式3で送らず有人で座った手動入力と回転数を同じ標本で送る()
+        {
+            yield return Place(withPlayer: true);
+            UdonBehaviour sync = SyncUdon;
+            SetInput(1f, 0.5f, 0f);
+            _vehicle.SetProgramVariable(nameof(YakimaTankVehicle.adoptedInputSource), YakimaTankVehicle.InputSourceDirect);
+            sync.OnPreSerialization();
+            Assert.That(Read<byte>(sync, nameof(Sync.syncFormat)), Is.EqualTo(Sync.SyncFormat), "形式3");
+            Assert.That(Read<float>(sync, nameof(Sync.syncThrottle)), Is.EqualTo(0f), "無人のスロットルは送らない");
+            Assert.That(Read<float>(sync, nameof(Sync.syncSteer)), Is.EqualTo(0f), "無人の操舵は送らない");
+            Assert.That(Read<float>(sync, nameof(Sync.syncEngineRpm)), Is.EqualTo(0f), "無人の回転数は0");
+
+            yield return Board();
+            StopAdapters();
+            SetControl(1f, YakimaTankControlState.GearForward, 0.25f, 0f);
+            yield return ServeFor(0.5f);
+            sync.OnPreSerialization();
+            Assert.That(Read<int>(sync, nameof(Sync.syncDriver)), Is.EqualTo(Networking.LocalPlayer.playerId), "運転手");
+            Assert.That(Read<float>(sync, nameof(Sync.syncThrottle)), Is.EqualTo(1f).Within(1e-4f), "採用したスロットル");
+            Assert.That(Read<float>(sync, nameof(Sync.syncSteer)), Is.EqualTo(0.25f).Within(1e-4f), "採用した操舵");
+            Assert.That(Read<float>(sync, nameof(Sync.syncEngineRpm)), Is.EqualTo(Sync.MaxEngineRpm).Within(1e-3f), "踏み始めの回転数");
+        }
+
+        [UnityTest]
+        public IEnumerator 旧形式2の状態は使わず形式3で拡張値だけが壊れていれば基本状態と適用済み番号を受ける()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            yield return GiveOwnershipTo(other);
+            UdonBehaviour sync = SyncUdon;
+            float now = Time.realtimeSinceStartup;
+            Vector3 first = Away(10f);
+            Inject(other.playerId, 1, now, first, Quaternion.identity, new Vector3(0f, 0f, 2f), false,
+                driver: other.playerId, throttle: 1f, engineRpm: Sync.MaxEngineRpm);
+            yield return null;
+            Assert.That(CallReturning<bool>(sync, nameof(Sync._HasPresentationEngineRpm)), Is.True, "有効な回転数（判定にならない）");
+            int rejected = Read<int>(sync, nameof(Sync.rejectedCount));
+
+            InjectInto(sync, other.playerId, 2, now + 0.1f, Away(20f), Quaternion.identity, Vector3.zero, true,
+                driver: other.playerId, applied: 1, format: 2);
+            yield return null;
+            Assert.That(Read<int>(sync, nameof(Sync.rejectedCount)), Is.EqualTo(rejected + 1), "旧形式2は使わない");
+            Assert.That(Read<int>(sync, nameof(Sync.epoch)), Is.EqualTo(1), "旧形式の世代を使った");
+
+            Vector3 second = Away(5f);
+            InjectInto(sync, other.playerId, 2, now + 0.2f, second, Quaternion.identity, new Vector3(0f, 0f, 2f), false,
+                driver: other.playerId, applied: 1, throttle: float.NaN, engineRpm: 0f);
+            yield return null;
+            Assert.That(Read<int>(sync, nameof(Sync.epoch)), Is.EqualTo(2), "拡張値が壊れても基本状態を受ける");
+            Assert.That(Read<int>(sync, nameof(Sync.resetApplied)), Is.EqualTo(1), "適用済みの番号も受ける");
+            Assert.That(CallReturning<bool>(sync, nameof(Sync._HasPresentationEngineRpm)), Is.False,
+                "前の回転数を引き継がず速度由来へ戻す");
+            Assert.That(Read<int>(sync, nameof(Sync.driverId)), Is.EqualTo(other.playerId), "運転手は残る");
+        }
+
+        [UnityTest]
         public IEnumerator オーナーは走ると送る値がRigidbodyと一致し止まると停止の印を付けて送りその後は要求しない()
         {
             yield return Place(withPlayer: true);
@@ -411,13 +476,20 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             var velocities = new Vector3[Sync.HistorySize];
             var angulars = new Vector3[Sync.HistorySize];
             var stops = new bool[Sync.HistorySize];
-            int count = Sync.PushHistory(times, positions, rotations, velocities, angulars, stops, 0, now - 0.6f, origin, Quaternion.identity, velocity, Vector3.zero, false);
+            var throttles = new float[Sync.HistorySize];
+            var steers = new float[Sync.HistorySize];
+            var brakes = new float[Sync.HistorySize];
+            var engineRpms = new float[Sync.HistorySize];
+            var extensionValid = new bool[Sync.HistorySize];
+            int count = Sync.PushHistory(times, positions, rotations, velocities, angulars, stops, throttles, steers, brakes, engineRpms, extensionValid,
+                0, now - 0.6f, origin, Quaternion.identity, velocity, Vector3.zero, false, 0f, 0f, 0f, 0f, true);
             for (int index = 1; index <= 8; index++)
             {
                 float time = now - 0.6f + index * Interval;
                 Vector3 position = origin + velocity * (index * Interval);
                 Inject(owner.playerId, epoch, time, position, Quaternion.identity, velocity, false);
-                count = Sync.PushHistory(times, positions, rotations, velocities, angulars, stops, count, time, position, Quaternion.identity, velocity, Vector3.zero, false);
+                count = Sync.PushHistory(times, positions, rotations, velocities, angulars, stops, throttles, steers, brakes, engineRpms, extensionValid,
+                    count, time, position, Quaternion.identity, velocity, Vector3.zero, false, 0f, 0f, 0f, 0f, true);
             }
 
             yield return null;

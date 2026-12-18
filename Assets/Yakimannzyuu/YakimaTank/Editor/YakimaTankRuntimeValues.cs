@@ -45,11 +45,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             nameof(YakimaTankVRInput.deadzone)
         };
 
-        /// <summary>同期。同期の Udon が受ける。</summary>
+        /// <summary>同期。同期の Udon が受ける。engineFullLoadSpeed は形式3の表示用回転数の計算にも使うので、演出側と同じ設定値を受ける。</summary>
         public static readonly IReadOnlyList<string> SyncNames = new[]
         {
             nameof(YakimaTankVehicleSync.sendInterval),
-            nameof(YakimaTankVehicleSync.maxExtrapolation)
+            nameof(YakimaTankVehicleSync.maxExtrapolation),
+            nameof(YakimaTankVehicleSync.engineFullLoadSpeed)
         };
 
         /// <summary>接触。相手の履歴を持つ同期の Udon が受ける。</summary>
@@ -118,7 +119,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>値を受ける Udon の型（重ならない）。</summary>
         public static IEnumerable<Type> Receivers => Groups.Select(group => group.Key).Distinct();
 
-        public static IEnumerable<string> AllNames => Groups.SelectMany(group => group.Value);
+        /// <summary>設定から写す項目名（重なりなし。engineFullLoadSpeed は同期と演出の両方が受ける）。</summary>
+        public static IEnumerable<string> AllNames => Groups.SelectMany(group => group.Value).Distinct();
 
         public static FieldInfo SettingsField(string name)
         {

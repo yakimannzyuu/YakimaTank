@@ -167,6 +167,24 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 同期形式3の記録がない生成Prefabは旧形式として配置とシーンの確かめで止める()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            Assert.That(YakimaTankGenerationPlan.HasSyncFormat3Record(prefab), Is.True, "生成直後は記録がある（判定にならない）");
+            AssetDatabase.SetLabels(prefab, AssetDatabase.GetLabels(prefab)
+                .Where(label => label != YakimaTankGenerationPlan.SyncFormat3Label).ToArray());
+
+            PlacementResult result = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("同期形式3")), Is.True, string.Join(" / ", result.Conflicts));
+            Assert.That(VehicleCount(), Is.EqualTo(0), "止めたのに置いた");
+
+            // 既に置かれた車両も、記録がなければビルド前の確かめで止める。
+            PrefabUtility.InstantiatePrefab(prefab, _scene);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("同期形式3")), Is.True);
+        }
+
+        [Test]
         public void 演出の素材が空の設定を読み直して生成した車両も配置でき置いた車両の走行の演出は置いた車両の中を指す()
         {
             _settings = TestWorkspace.Reload(_settings);
