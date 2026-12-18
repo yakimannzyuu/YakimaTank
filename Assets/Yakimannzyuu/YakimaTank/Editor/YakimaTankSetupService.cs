@@ -2263,7 +2263,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     right != null && right.Length == settings.rightWheels.Length && right.All(w => w != null),
                 "保存した Prefab の Udon に右の転輪の参照が入っていません。");
 
-            InspectSavedEffects(settings, prefab);
+            InspectSavedEffects(settings, prefab, savedHalfTrackWidth);
             InspectSavedCombatEffects(settings, prefab);
         }
 
@@ -2319,7 +2319,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>保存した Prefab の走行の演出の Udon が、保存した Prefab の中のルート・同期・生存の状態・輪を指し、b と半径を持つ。</summary>
-        private static void InspectSavedEffects(YakimaTankSetupSettingsV0_8 settings, GameObject prefab)
+        private static void InspectSavedEffects(YakimaTankSetupSettingsV0_8 settings, GameObject prefab, float savedHalfTrackWidth)
         {
             UdonBehaviour effects = SavedUdon(prefab, typeof(YakimaTankVehicleEffects));
             bool Inside(object value) => value is Component component && component != null && component.transform.IsChildOf(prefab.transform);
