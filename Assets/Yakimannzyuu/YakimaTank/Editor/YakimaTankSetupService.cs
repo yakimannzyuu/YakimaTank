@@ -1058,6 +1058,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             WheelCollider[] rightColliders = context.RightColliders;
 
             YakimaTankRuntimeValues.WriteToProxy(settings, sync);
+            ResetSyncedInitialValues(sync, context.Weapon, context.Life);
             sync.vehicle = vehicle;
             sync.seat = seat;
             sync.body = body;
@@ -1065,6 +1066,47 @@ namespace Yakimannzyuu.YakimaTank.Editor
             sync.physicsColliders = new Collider[] { boxCollider }.Concat(leftColliders).Concat(rightColliders).ToArray();
             sync.bodyCollider = boxCollider;
             seat.sync = sync;
+        }
+
+        /// <summary>
+        /// 同期変数の初期値を、宣言どおりに戻す。既存 Prefab のその場更新では、proxy が
+        /// 旧 Prefab に保存された同期値を保持したまま接続工程で裏の Udon へ写し戻されるため、
+        /// 旧形式の syncFormat や前回の状態が残る（形式3への切替で保存後検査に落ちた）。
+        /// 新規生成でも同じ初期値になるので、更新かどうかによらず毎回戻す。
+        /// </summary>
+        private static void ResetSyncedInitialValues(
+            YakimaTankVehicleSync sync, YakimaTankWeaponSync weapon, YakimaTankLife life)
+        {
+            sync.syncFormat = YakimaTankVehicleSync.SyncFormat;
+            sync.syncEpoch = 0;
+            sync.syncPosition = Vector3.zero;
+            sync.syncRotation = Quaternion.identity;
+            sync.syncVelocity = Vector3.zero;
+            sync.syncAngularVelocity = Vector3.zero;
+            sync.syncStopped = false;
+            sync.syncDriver = YakimaTankVehicleSync.NoPlayer;
+            sync.syncSender = YakimaTankVehicleSync.NoPlayer;
+            sync.syncResetApplied = YakimaTankResetController.Unknown;
+            sync.syncThrottle = 0f;
+            sync.syncSteer = 0f;
+            sync.syncBrake = 0f;
+            sync.syncEngineRpm = 0f;
+
+            weapon.syncFormat = YakimaTankWeaponSync.SyncFormat;
+            weapon.syncYaw = 0f;
+            weapon.syncPitch = 0f;
+            weapon.syncLoaded = true;
+            weapon.syncFireNumber = 0;
+            weapon.syncFirePosition = Vector3.zero;
+            weapon.syncFireDirection = Vector3.zero;
+            weapon.syncResetApplied = YakimaTankResetController.Unknown;
+
+            life.syncFormat = YakimaTankLife.SyncFormat;
+            life.syncHealth = -1;
+            life.syncRespawnGeneration = 0;
+            life.syncHitPlayers = new int[0];
+            life.syncHitNumbers = new int[0];
+            life.syncResetApplied = YakimaTankResetController.Unknown;
         }
 
         /// <summary>表示区分（2A-5）。走行の演出、履帯表示、戦闘の演出とエンジン音を担う。表示は1区分のまま（履帯表示と演出は分けていない）。</summary>
@@ -2225,19 +2267,44 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.contactMaxPushAcceleration), out float maxPush) &&
                     Mathf.Approximately(maxPush, settings.contactMaxPushAcceleration),
                 "保存した Prefab の同期の Udon に接触の値が入っていません。");
-            // UdonSharp はプログラムの既定値と同じ値を裏の Udon に書かないことがある。書かれていなければ既定値（形式3・拡張値 0）とみなす。
+            // UdonSharp はプログラムの既定値と同じ値を裏の Udon に書かないことがある。書かれていなければ宣言の初期値とみなす。
             // 旧形式で生成した Prefab との判別は、生成成功時に付ける形式3の記録（アセットラベル）で行う。
-            byte savedFormat = savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.syncFormat), out byte format)
-                ? format
-                : YakimaTankVehicleSync.SyncFormat;
-            float SavedExtension(string name) =>
-                savedSync.publicVariables.TryGetVariableValue(name, out float value) ? value : 0f;
-            Require(savedFormat == YakimaTankVehicleSync.SyncFormat &&
-                    SavedExtension(nameof(YakimaTankVehicleSync.syncThrottle)) == 0f &&
-                    SavedExtension(nameof(YakimaTankVehicleSync.syncSteer)) == 0f &&
-                    SavedExtension(nameof(YakimaTankVehicleSync.syncBrake)) == 0f &&
-                    SavedExtension(nameof(YakimaTankVehicleSync.syncEngineRpm)) == 0f,
+            // 既存 Prefab のその場更新で旧形式・前回の同期値が残っていないことを、3領域とも確かめる。
+            T SavedOr<T>(UdonBehaviour behaviour, string name, T initial) =>
+                behaviour.publicVariables.TryGetVariableValue(name, out T value) ? value : initial;
+            Require(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncFormat), YakimaTankVehicleSync.SyncFormat) == YakimaTankVehicleSync.SyncFormat &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncEpoch), 0) == 0 &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncPosition), Vector3.zero) == Vector3.zero &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncRotation), Quaternion.identity) == Quaternion.identity &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncVelocity), Vector3.zero) == Vector3.zero &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncAngularVelocity), Vector3.zero) == Vector3.zero &&
+                    !SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncStopped), false) &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncDriver), YakimaTankVehicleSync.NoPlayer) == YakimaTankVehicleSync.NoPlayer &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncSender), YakimaTankVehicleSync.NoPlayer) == YakimaTankVehicleSync.NoPlayer &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncThrottle), 0f) == 0f &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncSteer), 0f) == 0f &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncBrake), 0f) == 0f &&
+                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncEngineRpm), 0f) == 0f,
                 "保存した Prefab の同期の Udon が同期形式3の初期値になっていません。");
+            Require(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFormat), YakimaTankWeaponSync.SyncFormat) == YakimaTankWeaponSync.SyncFormat &&
+                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncYaw), 0f) == 0f &&
+                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncPitch), 0f) == 0f &&
+                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncLoaded), true) &&
+                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFireNumber), 0) == 0 &&
+                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFirePosition), Vector3.zero) == Vector3.zero &&
+                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFireDirection), Vector3.zero) == Vector3.zero &&
+                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown,
+                "保存した Prefab の武器の同期の Udon が同期の初期値になっていません。");
+            int[] savedHitPlayers = SavedOr(savedLife, nameof(YakimaTankLife.syncHitPlayers), new int[0]);
+            int[] savedHitNumbers = SavedOr(savedLife, nameof(YakimaTankLife.syncHitNumbers), new int[0]);
+            Require(SavedOr(savedLife, nameof(YakimaTankLife.syncFormat), YakimaTankLife.SyncFormat) == YakimaTankLife.SyncFormat &&
+                    SavedOr(savedLife, nameof(YakimaTankLife.syncHealth), -1) == -1 &&
+                    SavedOr(savedLife, nameof(YakimaTankLife.syncRespawnGeneration), 0) == 0 &&
+                    savedHitPlayers != null && savedHitPlayers.Length == 0 &&
+                    savedHitNumbers != null && savedHitNumbers.Length == 0 &&
+                    SavedOr(savedLife, nameof(YakimaTankLife.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown,
+                "保存した Prefab の生存の状態の Udon が同期の初期値になっていません。");
             // 既定値と同じ値は書かれないことがある（engineFullLoadSpeed の既定は 4、halfTrackWidth の既定は 0）。
             float savedFullLoadSpeed = savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.engineFullLoadSpeed), out float fullLoadSpeed)
                 ? fullLoadSpeed
