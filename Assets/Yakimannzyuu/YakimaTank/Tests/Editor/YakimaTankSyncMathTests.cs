@@ -484,7 +484,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(PredictVelocity(moving, 0f, brake: 1f).z, Is.EqualTo(2.5f).Within(1e-3f), "ブレーキ入力");
             Assert.That(PredictVelocity(moving, -1f).z, Is.EqualTo(2.5f).Within(1e-3f), "反対向き入力はまず止める");
             Assert.That(PredictVelocity(moving, 0f).z, Is.EqualTo(3.5f).Within(1e-3f), "中立は停止中のブレーキ");
-            Assert.That(PredictVelocity(moving, 0f, steer: 1f).z, Is.EqualTo(4f).Within(1e-4f), "旋回だけでは停止中のブレーキを掛けない");
+            // 旋回では速度ベクトルが新しい向きへ回るので z 成分は減るが、速さ自体は変わらない
+            // （停止中のブレーキはスロットル・操舵とも中立のときだけ。CalculateBrakeTorque）。
+            Vector3 steering = PredictVelocity(moving, 0f, steer: 1f);
+            Assert.That(steering.magnitude, Is.EqualTo(4f).Within(1e-4f), "旋回だけでは停止中のブレーキを掛けない");
+            Assert.That(steering.z, Is.LessThan(4f), "向きが回った分だけ z 成分は減る");
         }
 
         [Test]
