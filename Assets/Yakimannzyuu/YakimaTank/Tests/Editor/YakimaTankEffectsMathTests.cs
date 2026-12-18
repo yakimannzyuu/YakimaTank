@@ -935,6 +935,169 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         // ---- 補助 ----
 
         /// <summary>Start と同じく生存の状態を読んで初期化し、距離を加えない最初のフレームを済ませる。</summary>
+
+        // ---- 表示輪の上下（#41 段階1） ----
+
+        [TestCase(0.1f, 0.1f)]
+        [TestCase(1f, 0.2f)]
+        [TestCase(-1f, -0.2f)]
+        [TestCase(float.NaN, 0f)]
+        public void 所有側の上下の差はストローク内に収まる(float measured, float expected)
+        {
+            // L=0.4、targetPosition=0.5 なら x0=0.2、差の範囲は [-0.2, 0.2]。
+            Assert.That(Effects.OwnerWheelOffset(measured, 0.4f, 0.5f), Is.EqualTo(expected).Within(Tolerance));
+        }
+
+        [TestCase(0.5f, 0f)]
+        [TestCase(0.7f, -0.2f)]
+        [TestCase(0.3f, 0.2f)]
+        [TestCase(2f, -0.2f)]
+        public void 観戦側の上下の差は照会の距離から伸びを求めて基準との差にする(float distance, float expected)
+        {
+            // 半径 0.3、L=0.4、x0=0.2。距離 0.5 で伸び 0.2（基準）、0.7 で全伸び、0.3 で全圧縮。
+            Assert.That(Effects.SpectatorWheelOffset(distance, 0.3f, 0.4f, 0.5f), Is.EqualTo(expected).Within(Tolerance));
+        }
+
+        [Test]
+        public void 地面の法線は斜面まで使えて壁面は使えない()
+        {
+            Assert.That(Effects.GroundNormalUsable(Vector3.up, Vector3.up), Is.True);
+            Assert.That(Effects.GroundNormalUsable(new Vector3(0f, 1f, 1f), Vector3.up), Is.True, "45°の斜面");
+            Assert.That(Effects.GroundNormalUsable(Vector3.forward, Vector3.up), Is.False, "壁面");
+            Assert.That(Effects.GroundNormalUsable(Vector3.zero, Vector3.up), Is.False);
+        }
+
+        [Test]
+        public void 上下の差は時定数で目標へ近づき現在値に積まない()
+        {
+            float once = Effects.SmoothOffset(0f, 0.2f, 0.05f, Effects.WheelOffsetResponseSeconds);
+            Assert.That(once, Is.EqualTo(0.2f * (1f - Mathf.Exp(-1f))).Within(Tolerance));
+            Assert.That(Effects.SmoothOffset(once, 0.2f, 10f, Effects.WheelOffsetResponseSeconds), Is.EqualTo(0.2f).Within(Tolerance));
+            Assert.That(Effects.SmoothOffset(0.2f, 0f, 0f, Effects.WheelOffsetResponseSeconds), Is.EqualTo(0.2f).Within(Tolerance), "時間が進まなければ変えない");
+        }
+
+        [Test]
+        public void 表示輪の位置は回転と縮尺のある親でも車体の上向きにだけずれる()
+        {
+            var parent = new GameObject("Suspension");
+            parent.transform.SetParent(_root.transform, false);
+            parent.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
+            parent.transform.localScale = new Vector3(2f, 2f, 2f);
+            var wheel = new GameObject("Wheel");
+            wheel.transform.SetParent(parent.transform, false);
+            wheel.transform.localPosition = new Vector3(0.1f, 0.2f, 0.3f);
+            Vector3 before = wheel.transform.position;
+
+            Effects.ApplyRoadWheelOffsets(_root.transform, new[] { wheel.transform },
+                new[] { wheel.transform.localPosition }, new[] { 0.15f });
+            Assert.That(Vector3.Distance(wheel.transform.position - before, new Vector3(0f, 0.15f, 0f)),
+                Is.LessThan(Tolerance), "ワールドでは車体の上へ 0.15m だけ");
+
+            // 同じ差をもう一度入れても積まない。
+            Effects.ApplyRoadWheelOffsets(_root.transform, new[] { wheel.transform },
+                new[] { new Vector3(0.1f, 0.2f, 0.3f) }, new[] { 0.15f });
+            Assert.That(Vector3.Distance(wheel.transform.position - before, new Vector3(0f, 0.15f, 0f)),
+                Is.LessThan(Tolerance), "累積しない");
+        }
+
+        [Test]
+        public void 観戦側は静的地形への照会で表示輪を足元の高さに合わせ空振りでは全伸びにする()
+        {
+            var ground = new GameObject("Ground");
+            ground.transform.position = new Vector3(0f, -0.3f, 0f);
+            ground.AddComponent<BoxCollider>().size = new Vector3(10f, 0.1f, 10f);
+            try
+            {
+                Transform wheel = Wheel(Quaternion.identity);
+                wheel.localPosition = new Vector3(-0.5f, 0f, 0f);
+                _effects.leftRoadWheels = new[] { wheel };
+                _effects.leftRoadWheelRadii = new[] { 0.3f };
+                _effects.leftRoadWheelCenters = new[] { new Vector3(-0.5f, 0f, 0f) };
+                _effects.suspensionDistance = 0.4f;
+                _effects.suspensionTargetPosition = 0.5f;
+                _effects.groundMask = Physics.DefaultRaycastLayers;
+                _effects.presentationOwnerMode = false;
+                Physics.SyncTransforms();
+
+                // 基準中心の高さ 0、地面の上面 -0.25。アンカー（中心+0.2）からの距離は 0.45、伸び 0.15、差は +0.05。
+                _effects._UpdateRoadWheelPositions(10f, 0f);
+                Assert.That(_effects.leftRoadWheelOffsets[0], Is.EqualTo(0.05f).Within(0.01f));
+                Assert.That(_effects.groundQueries, Is.EqualTo(1));
+
+                // 周期内は照会し直さない（20 Hz）。
+                _effects._UpdateRoadWheelPositions(0.01f, 0.01f);
+                Assert.That(_effects.groundQueries, Is.EqualTo(1), "20 Hz より速く照会しない");
+
+                // 地面を消すと空振りで全伸び（差は x0-L = -0.2）。
+                Object.DestroyImmediate(ground);
+                ground = null;
+                Physics.SyncTransforms();
+                _effects._UpdateRoadWheelPositions(10f, 1f);
+                Assert.That(_effects.leftRoadWheelOffsets[0], Is.EqualTo(-0.2f).Within(0.01f));
+            }
+            finally
+            {
+                if (ground != null)
+                {
+                    Object.DestroyImmediate(ground);
+                }
+            }
+        }
+
+        [Test]
+        public void 所有側は物理輪の中心を読んで差をストローク内に収め無効な輪は基準へ戻す()
+        {
+            Transform wheel = Wheel(Quaternion.identity);
+            wheel.localPosition = new Vector3(-0.5f, 0f, 0f);
+            var physicsHolder = new GameObject("PhysicsWheel");
+            physicsHolder.transform.SetParent(_root.transform, false);
+            physicsHolder.transform.localPosition = new Vector3(-0.5f, 0.2f, 0f);
+            WheelCollider physics = physicsHolder.AddComponent<WheelCollider>();
+            physics.radius = 0.3f;
+            physics.suspensionDistance = 0.4f;
+            _effects.leftRoadWheels = new[] { wheel };
+            _effects.leftRoadWheelRadii = new[] { 0.3f };
+            _effects.leftRoadWheelCenters = new[] { new Vector3(-0.5f, 0f, 0f) };
+            _effects.leftPhysicsWheels = new[] { physics };
+            _effects.suspensionDistance = 0.4f;
+            _effects.suspensionTargetPosition = 0.5f;
+            _effects.presentationOwnerMode = true;
+            Physics.SyncTransforms();
+
+            _effects._UpdateRoadWheelPositions(10f, 0f);
+            Assert.That(_effects.roadWheelReads, Is.EqualTo(1));
+            Assert.That(_effects.leftRoadWheelOffsets[0], Is.InRange(-0.2f - Tolerance, 0.2f + Tolerance),
+                "返る位置から求めた差がストローク内");
+            Assert.That(float.IsNaN(_effects.leftRoadWheelOffsets[0]), Is.False);
+
+            physics.enabled = false;
+            _effects._UpdateRoadWheelPositions(10f, 1f);
+            Assert.That(_effects.leftRoadWheelOffsets[0], Is.EqualTo(0f).Within(Tolerance), "無効な輪は基準へ戻す");
+            Assert.That(wheel.localPosition.y, Is.EqualTo(0f).Within(Tolerance), "初期位置へ戻る");
+        }
+
+        [Test]
+        public void 所有者交代と走行表示の初期化で古い上下の差を捨てる()
+        {
+            Transform wheel = Wheel(Quaternion.identity);
+            wheel.localPosition = new Vector3(-0.5f, 0f, 0f);
+            _effects.leftRoadWheels = new[] { wheel };
+            _effects.leftRoadWheelRadii = new[] { 0.3f };
+            _effects.leftRoadWheelCenters = new[] { new Vector3(-0.5f, 0f, 0f) };
+            _effects.suspensionDistance = 0.4f;
+            _effects.groundMask = Physics.DefaultRaycastLayers;
+            _effects.presentationOwnerMode = false;
+            Physics.SyncTransforms();
+
+            // 地面なしの空振りで全伸びまで進める。
+            _effects._UpdateRoadWheelPositions(10f, 0f);
+            Assert.That(_effects.leftRoadWheelOffsets[0], Is.EqualTo(-0.2f).Within(0.01f));
+
+            _effects._ResetDriveDisplay();
+            Assert.That(_effects.leftRoadWheelOffsets[0], Is.EqualTo(0f).Within(Tolerance));
+            Assert.That(wheel.localPosition.y, Is.EqualTo(0f).Within(Tolerance));
+        }
+
         private void Begin()
         {
             _effects._ApplyLife();

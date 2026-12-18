@@ -1086,7 +1086,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             Transform[] leftExtra = (settings.leftExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
             Transform[] rightExtra = (settings.rightExtraWheels ?? new Transform[0]).Select(ResolveOptional).ToArray();
-            YakimaTankVehicleEffects effects = BuildEffects(settings, root.transform, box.center, sync, life, leftShown, left, rightShown, right, leftExtra, rightExtra, Record);
+            YakimaTankVehicleEffects effects = BuildEffects(settings, root.transform, box.center, sync, life, leftShown, left, context.LeftColliders, rightShown, right, context.RightColliders, leftExtra, rightExtra, Record);
             BuildTrackDisplay(settings, root, modelInstance.transform, lookup, effects, result, Record);
             BuildCombatEffects(settings, box.center, weapon, effects, result, Record);
             weapon.effects = effects;
@@ -1141,7 +1141,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// bodyCenter は車体のコライダーの中心（ルートの座標）で、エンジンの音源を置く。
         /// </summary>
         private static YakimaTankVehicleEffects BuildEffects(YakimaTankSetupSettingsV0_8 settings, Transform root, Vector3 bodyCenter, YakimaTankVehicleSync sync, YakimaTankLife life,
-            Transform[] leftWheels, List<YakimaTankWheelSpec> left, Transform[] rightWheels, List<YakimaTankWheelSpec> right, Transform[] leftExtra, Transform[] rightExtra,
+            Transform[] leftWheels, List<YakimaTankWheelSpec> left, WheelCollider[] leftColliders, Transform[] rightWheels, List<YakimaTankWheelSpec> right, WheelCollider[] rightColliders, Transform[] leftExtra, Transform[] rightExtra,
             Action<string, bool> record)
         {
             Transform effectsTransform = EnsureChild(root, EffectsName, out bool effectsObjectCreated);
@@ -1159,6 +1159,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             effects.leftRoadWheelRadii = left.Select(w => w.Radius).ToArray();
             effects.rightRoadWheels = rightWheels;
             effects.rightRoadWheelRadii = right.Select(w => w.Radius).ToArray();
+            // 表示輪の上下（#41 段階1）。表示転輪と同じ添字の物理輪と基準中心、サスペンションの値、地面照会のマスクを渡す。
+            effects.leftPhysicsWheels = leftColliders;
+            effects.rightPhysicsWheels = rightColliders;
+            effects.leftRoadWheelCenters = left.Select(w => w.Center).ToArray();
+            effects.rightRoadWheelCenters = right.Select(w => w.Center).ToArray();
+            effects.suspensionDistance = settings.suspensionDistance;
+            effects.suspensionTargetPosition = WheelTargetPosition;
+            effects.groundMask = ShellMask();
             effects.leftExtraWheels = leftExtra;
             effects.leftExtraWheelRadii = leftExtra.Select(w => ExtraWheelRadius(w, root)).ToArray();
             effects.rightExtraWheels = rightExtra;
@@ -2047,6 +2055,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(SameWheels(effects.leftExtraWheels, effects.leftExtraWheelRadii, settings.leftExtraWheels ?? new Transform[0], false) &&
                     SameWheels(effects.rightExtraWheels, effects.rightExtraWheelRadii, settings.rightExtraWheels ?? new Transform[0], false),
                 "走行の演出の回すだけの輪が、設定の回すだけの輪と同じ順の生成したモデルの中の輪ではありません。");
+            // 表示輪の上下の結線（#41 段階1）。物理輪は車両の輪と同じ順、基準中心は表示転輪から求め直した中心と合う。
+            bool SamePhysics(WheelCollider[] physics, WheelCollider[] vehicleWheels, Vector3[] centers, Transform[] shown) =>
+                physics != null && centers != null && physics.Length == shown.Length && centers.Length == shown.Length &&
+                physics.SequenceEqual(vehicleWheels) &&
+                centers.Select((center, index) => Vector3.Distance(center, Wheel(shown[index], root.transform, settings).Center) <= 1e-4f).All(same => same);
+            Require(SamePhysics(effects.leftPhysicsWheels, vehicle.leftWheels, effects.leftRoadWheelCenters, effects.leftRoadWheels) &&
+                    SamePhysics(effects.rightPhysicsWheels, vehicle.rightWheels, effects.rightRoadWheelCenters, effects.rightRoadWheels) &&
+                    Mathf.Approximately(effects.suspensionDistance, settings.suspensionDistance) &&
+                    Mathf.Approximately(effects.suspensionTargetPosition, WheelTargetPosition) &&
+                    effects.groundMask == ShellMask(),
+                "走行の演出の表示輪の結線（物理輪・基準中心・サスペンション・地面照会のマスク）が、生成した車両と合いません。");
 
             Animator display = root.GetComponent<Animator>();
             var controller = display == null ? null : display.runtimeAnimatorController as AnimatorController;
@@ -2303,6 +2322,20 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Transform[] rightWheels = Wheels(nameof(YakimaTankVehicleEffects.rightRoadWheels), nameof(YakimaTankVehicleEffects.rightRoadWheelRadii), settings.rightWheels, true);
             Wheels(nameof(YakimaTankVehicleEffects.leftExtraWheels), nameof(YakimaTankVehicleEffects.leftExtraWheelRadii), settings.leftExtraWheels ?? new Transform[0], false);
             Wheels(nameof(YakimaTankVehicleEffects.rightExtraWheels), nameof(YakimaTankVehicleEffects.rightExtraWheelRadii), settings.rightExtraWheels ?? new Transform[0], false);
+
+            // 表示輪の上下の結線（#41 段階1）も保存した Prefab で確かめる。
+            WheelCollider[] leftPhysics = Saved<WheelCollider>(nameof(YakimaTankVehicleEffects.leftPhysicsWheels));
+            WheelCollider[] rightPhysics = Saved<WheelCollider>(nameof(YakimaTankVehicleEffects.rightPhysicsWheels));
+            Vector3[] leftCenters = Saved<Vector3>(nameof(YakimaTankVehicleEffects.leftRoadWheelCenters));
+            Vector3[] rightCenters = Saved<Vector3>(nameof(YakimaTankVehicleEffects.rightRoadWheelCenters));
+            Require(leftPhysics.Length == leftWheels.Length && rightPhysics.Length == rightWheels.Length &&
+                    leftCenters.Length == leftWheels.Length && rightCenters.Length == rightWheels.Length &&
+                    leftPhysics.Concat(rightPhysics).All(wheel => Inside(wheel)) &&
+                    effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.suspensionDistance), out float savedSuspension) &&
+                    Mathf.Approximately(savedSuspension, settings.suspensionDistance) &&
+                    effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.groundMask), out int savedGroundMask) &&
+                    savedGroundMask == ShellMask(),
+                "保存した Prefab の走行の演出の Udon に、表示輪の結線（物理輪・基準中心・サスペンション・地面照会のマスク）が入っていません。");
 
             // b は保存した Prefab の転輪から求め直して比べる。保存の前の値が裏の Udon に写っていなければ、ここで分かる。
             float expected = HalfTrackWidth(leftWheels.Select(w => Wheel(w, prefab.transform, settings)), rightWheels.Select(w => Wheel(w, prefab.transform, settings)));
