@@ -9,6 +9,8 @@ namespace Yakimannzyuu.YakimaTank
     /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進めて表示用 Animator のその側の状態に入れ、エンジン音の負荷を決める。
     /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
+    /// 表示が読む値は表示用速度・表示用角速度・生存の世代と破壊の有無・運転手の有無だけ（3A-2）。
+    /// 読んだ値は presentationVelocity ほかに控え、表示・音を止めても走行・同期・復活は進む。
     /// 戦闘の演出（#15）の複製と発射音の音源も、生成がここへ結線する。発砲は武器の同期から <see cref="_PlayFire"/> で（S4）、着弾は砲弾から <see cref="_PlayImpact"/> で受ける（S5）。
     /// 破壊の表示（破壊中の持続表示と撃破の瞬間）は、生存の状態を読む <see cref="_ApplyLife"/> で出す（S6）。生存の状態は確定した変化のたびに表示の初期化の入口からここを呼ぶ。
     /// </summary>
@@ -142,8 +144,15 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>破壊の瞬間の複製（Effects の子で車体の中心。初期は無効）。素材がなければ null。</summary>
         public GameObject destroyedBurst;
 
-        /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
+        /// <summary>最後に読んだ表示用の速度と角速度（ワールドの向き、m/s・rad/s）。表示の入力で、状態へは書き戻さない。</summary>
         [Header("状態（実行中に変わる）")]
+        public Vector3 presentationVelocity;
+        public Vector3 presentationAngularVelocity;
+
+        /// <summary>最後に読んだ運転手の有無（エンジン音の入力）。</summary>
+        public bool presentationDriven;
+
+        /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
         public float leftSpeed;
         public float rightSpeed;
 
@@ -270,6 +279,9 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         public void _Step(Vector3 velocity, Vector3 angularVelocity, bool driven, float deltaTime)
         {
+            presentationVelocity = velocity;
+            presentationAngularVelocity = angularVelocity;
+            presentationDriven = driven;
             _ApplyLife();
             if (lifeDestroyed)
             {
