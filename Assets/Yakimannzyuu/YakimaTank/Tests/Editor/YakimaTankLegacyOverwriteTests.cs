@@ -110,6 +110,30 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 未割り当て参照を持つ設定でも明示上書きの確認を作成できる()
+        {
+            GenerateOrFail();
+            MakeLegacy();
+
+            // 未割り当て・破棄済みの Unity 参照は object 型の null 比較を通るため、
+            // 指紋計算が名前を読もうとして例外にならないことを固定する。
+            var burst = new GameObject("DestroyedBurst");
+            _settings.destroyedBurstPrefab = burst;
+            Object.DestroyImmediate(burst);
+            Assert.That(_settings.destroyedBurstPrefab == null, Is.True);
+
+            YakimaTankOverwriteConfirmation confirmation = null;
+            Assert.DoesNotThrow(() =>
+                confirmation = YakimaTankSetupService.CreateOverwriteConfirmation(_settings));
+            Assert.That(confirmation, Is.Not.Null);
+            Assert.That(confirmation.OutputPath, Is.EqualTo(_settings.outputPrefabPath));
+            Assert.That(confirmation.Summary, Does.Contain(_settings.outputPrefabPath));
+
+            SetupResult overwritten = YakimaTankSetupService.Generate(_settings, confirmation);
+            Assert.That(overwritten.Succeeded, Is.True, overwritten.Error);
+        }
+
+        [Test]
         public void 確認後に設定が変わったら明示上書きでも書き込まない()
         {
             GenerateOrFail();

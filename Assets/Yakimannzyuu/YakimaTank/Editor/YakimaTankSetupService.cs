@@ -369,7 +369,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static void AppendSettingsFingerprint(StringBuilder builder, object value, int depth)
         {
-            if (value == null || depth > 4)
+            // object 型で受けた未割り当て・破棄済みの Unity 参照は、object としての
+            // null 比較を通ってしまう。Unity オブジェクトとして判定し、null と同じに扱う。
+            if (value == null || depth > 4 || (value is Object unityValue && unityValue == null))
             {
                 builder.Append("null;");
                 return;
