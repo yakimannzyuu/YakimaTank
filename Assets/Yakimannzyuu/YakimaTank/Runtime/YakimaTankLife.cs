@@ -199,11 +199,7 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         private void _TakeResetBaseline()
         {
-            if (resetApplied < 0)
-            {
-                resetApplied = 0;
-            }
-
+            resetApplied = YakimaTankResetController.ResetBaseline(resetApplied);
             resetApplying = resetApplied;
         }
 
@@ -242,12 +238,13 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>初期化を終えたときに呼ぶ（_CheckReset が HP・世代を確定した直後）。始めた R を適用済みにして、HP・世代と同じ送信で送る。所有権を失っていたら書かない。</summary>
         public void _CompleteReset()
         {
-            if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
+            int completed = YakimaTankResetController.CompletedResetApplied(isOwnerMode, _IsLocalOwner(), resetApplying, resetApplied);
+            if (completed == resetApplied)
             {
                 return;
             }
 
-            resetApplied = resetApplying;
+            resetApplied = completed;
             _RequestSend();
         }
 
@@ -358,7 +355,10 @@ namespace Yakimannzyuu.YakimaTank
             _NotifyChanged(true);
         }
 
-        /// <summary>通常の復活と全体リセット（#7）が共用する初期化の本体。世代を 1 つ進め、最大 HP、復活の待ち時間 0。</summary>
+        /// <summary>
+        /// 通常の復活と全体リセット（#7）が共用する初期化の本体。復活の世代を進めるのはここだけ（オーナーの初期化）で、
+        /// ほかの端末は受けた世代を写す。世代を 1 つ進め、最大 HP、復活の待ち時間 0。
+        /// </summary>
         private void _Renew()
         {
             respawnGeneration++;

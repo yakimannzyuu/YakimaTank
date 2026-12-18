@@ -500,14 +500,25 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// 一覧の各車両の 3 領域と座席へ、今の R を知らせる。各領域は自分がオーナーのときだけ適用し、ほかは覚えて待つ。
-        /// 座席は、この端末で座っている人の入力を、全車の適用を見届けるまで止める（<see cref="_DispatchSettled"/> で戻す）。
+        /// 一覧の各車両の座席と 3 領域へ、今の R を知らせる（3A-4 の通知順）。先に全車の座席へ知らせて、この端末で座っている人の入力を
+        /// 全車の適用を見届けるまで止めてから（所有権を待つ乗車は取り消す）、3 領域へ知らせる。各領域は自分がオーナーのときだけ適用し、
+        /// ほかは覚えて待つ。適用済みの番号の確定は各領域の初期化の後、表示の初期化は確定の後（Life の通知）で、入力を戻すのは
+        /// 全車の適用を見届けた後の <see cref="_DispatchSettled"/> だけ。順序の表は構成図（architecture.md）。
         /// </summary>
         private void _Dispatch()
         {
             if (request <= 0 || !Utilities.IsValid(registry) || registry.vehicles == null)
             {
                 return;
+            }
+
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                if (Utilities.IsValid(vehicleSync) && Utilities.IsValid(vehicleSync.seat))
+                {
+                    vehicleSync.seat._OnResetRequested(request);
+                }
             }
 
             for (int index = 0; index < registry.vehicles.Length; index++)
@@ -527,11 +538,6 @@ namespace Yakimannzyuu.YakimaTank
                 if (Utilities.IsValid(vehicleSync.weapon))
                 {
                     vehicleSync.weapon._OnResetRequested(request);
-                }
-
-                if (Utilities.IsValid(vehicleSync.seat))
-                {
-                    vehicleSync.seat._OnResetRequested(request);
                 }
             }
         }
@@ -787,6 +793,24 @@ namespace Yakimannzyuu.YakimaTank
         public static bool ShouldStartReset(bool started, bool owner, int request, int applied, int applying)
         {
             return started && owner && applied >= 0 && request > applied && request > applying;
+        }
+
+        /// <summary>
+        /// 領域がオーナーになったときの適用済みの番号の基準（3A-4）。受けた状態の番号があればそれを引き継ぎ、未知（負）なら初期基準の 0。
+        /// 基準を決めるのは各領域のオーナーになった処理だけで、世代や要求番号はここでは進めない。
+        /// </summary>
+        public static int ResetBaseline(int applied)
+        {
+            return applied < 0 ? 0 : applied;
+        }
+
+        /// <summary>
+        /// 領域の初期化を終えた後の適用済みの番号（3A-4）。今の実際のオーナーで、始めた R が適用済みより新しいときだけ始めた R に進め、
+        /// それ以外は変えない。進めたかどうかは返り値と元の番号の比較で分かる（送るのは進めたときだけ）。
+        /// </summary>
+        public static int CompletedResetApplied(bool ownerMode, bool localOwner, int applying, int applied)
+        {
+            return ownerMode && localOwner && applying > applied ? applying : applied;
         }
 
         /// <summary>1 台の 3 領域が、どれも R を適用済み。R を知らなければ数えない。未知（-1）の領域は、R が 0 でも適用済みにしない。</summary>

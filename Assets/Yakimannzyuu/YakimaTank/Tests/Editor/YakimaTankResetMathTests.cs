@@ -67,6 +67,25 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 領域の基準は受けた番号を引き継ぎ未知なら初期基準の0()
+        {
+            Assert.That(Reset.ResetBaseline(3), Is.EqualTo(3), "受けた状態の番号を引き継ぐ");
+            Assert.That(Reset.ResetBaseline(0), Is.EqualTo(0), "初期基準");
+            Assert.That(Reset.ResetBaseline(Reset.Unknown), Is.EqualTo(0), "受けずにオーナーになった");
+            Assert.That(Reset.ResetBaseline(-5), Is.EqualTo(0), "負は未知として扱う");
+        }
+
+        [Test]
+        public void 適用済みの番号は今のオーナーが始めた新しいRのときだけ進む()
+        {
+            Assert.That(Reset.CompletedResetApplied(true, true, 2, 1), Is.EqualTo(2), "初期化を終えたオーナー");
+            Assert.That(Reset.CompletedResetApplied(true, true, 1, 1), Is.EqualTo(1), "同じRを二度進めない");
+            Assert.That(Reset.CompletedResetApplied(true, true, 1, 2), Is.EqualTo(2), "古い適用で戻さない");
+            Assert.That(Reset.CompletedResetApplied(false, true, 2, 1), Is.EqualTo(1), "オーナーモードでない");
+            Assert.That(Reset.CompletedResetApplied(true, false, 2, 1), Is.EqualTo(1), "所有権を失っていたら書かない");
+        }
+
+        [Test]
         public void 一台は三つの領域がどれもRを適用済みのときだけ数え一つでも未完や未知なら数えない()
         {
             Assert.That(Reset.IsVehicleApplied(2, 2, 2, 2), Is.True);

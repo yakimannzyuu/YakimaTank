@@ -10,6 +10,11 @@ namespace Yakimannzyuu.YakimaTank
     /// オーナー以外は、受けた状態を送った時刻つきの履歴にため、表示する時刻の前後から補間して車体を置く（物理の形は無効）。
     /// 車両同士の簡易衝突（仕様書 0.4.0）も受け持つ。相手の履歴を持つのがここなので、接触用の姿勢と速度の変化をここで求め、車両が速度に足す。
     /// 計算は静的な関数に分けて EditMode で確かめる。
+    /// 内部の責任（3A-5、Behaviour は増やさない。コンポーネント分割は負荷実測の後に判断する）：
+    /// 送信（_UpdateOwner・_CaptureSendSample）／受信の検査（ClassifyState）／保留（_StoreHeldSample・_UseHeldSampleFor、Start 前の候補も同じ標本）／
+    /// 履歴（_AddSampleToHistory。検査済みの標本だけが入る）／補間（_InterpolatedPosition・_InterpolatedRotation。表示する時刻で読む）／
+    /// 接触（_UpdateContactPose・_ContactVelocityChange。今の時刻で読む）。補間と接触は履歴を読むだけで、予測値を履歴へ戻さない。
+    /// 標本は（世代・送った時刻・位置・向き・速度・角速度・停止の印・運転手・適用済みの番号）の一組で、保留・Start 前・履歴で同じ並びを使う。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
     public class YakimaTankVehicleSync : UdonSharpBehaviour
@@ -159,7 +164,7 @@ namespace Yakimannzyuu.YakimaTank
         private Vector3 _boxLocalCenter;
         private Quaternion _boxLocalRotation = Quaternion.identity;
 
-        // 送る側
+        // 送信（Send）
         private float _stillTime;
         private bool _stopSent;
         private bool _sendingStop;
@@ -170,7 +175,7 @@ namespace Yakimannzyuu.YakimaTank
         private Vector3 _sentPosition;
         private Quaternion _sentRotation = Quaternion.identity;
 
-        // 受ける側
+        // 履歴（History。検査済みの標本だけ）
         private float _lastUsedTime = float.NegativeInfinity;
         private int _historyEpoch;
         private bool _snapNext = true;
@@ -182,6 +187,7 @@ namespace Yakimannzyuu.YakimaTank
         private Vector3[] _historyAngulars = new Vector3[HistorySize];
         private bool[] _historyStops = new bool[HistorySize];
 
+        // 保留（Hold。送った人ごとに最新の標本 1 つ）
         private int _holdCount;
         private int[] _holdSenders = new int[HoldSize];
         private float[] _holdReceived = new float[HoldSize];
@@ -195,7 +201,7 @@ namespace Yakimannzyuu.YakimaTank
         private int[] _holdDrivers = new int[HoldSize];
         private int[] _holdResetApplied = new int[HoldSize];
 
-        // Start の前に届いた状態（仕様書 0.6.2 の 1.3）。印と、受けた時点のオーナーの最新の候補 1 つ。ほかの人の状態は保留に置く。
+        // Start の前に届いた標本（仕様書 0.6.2 の 1.3）。印と、受けた時点のオーナーの最新の候補 1 つ。ほかの人の標本は保留に置く。
         private bool _earlyReceived;
         private bool _hasEarlyState;
         private int _earlySender = NoPlayer;
@@ -379,7 +385,7 @@ namespace Yakimannzyuu.YakimaTank
                     _ResetHistory();
                 }
 
-                _UseHoldFor(ownerId);
+                _UseHeldSampleFor(ownerId);
                 _DropExpiredHolds();
             }
 
@@ -503,11 +509,7 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         private void _TakeResetBaseline()
         {
-            if (resetApplied < 0)
-            {
-                resetApplied = 0;
-            }
-
+            resetApplied = YakimaTankResetController.ResetBaseline(resetApplied);
             resetApplying = resetApplied;
         }
 
@@ -553,16 +555,17 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         public void _CompleteReset()
         {
-            if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
+            int completed = YakimaTankResetController.CompletedResetApplied(isOwnerMode, _IsLocalOwner(), resetApplying, resetApplied);
+            if (completed == resetApplied)
             {
                 return;
             }
 
-            resetApplied = resetApplying;
+            resetApplied = completed;
             _pendingSend = true;
         }
 
-        /// <summary>車両が最初の位置に戻したときに呼ぶ。オーナーなら世代を進めてすぐに送る。</summary>
+        /// <summary>車両が最初の位置に戻したときに呼ぶ。車体の世代を進めるのはオーナーのここ（初期化）と所有権の取得だけで、ほかの端末は受けた世代を写す。オーナーなら世代を進めてすぐに送る。</summary>
         public void _OnVehicleReset()
         {
             if (!isOwnerMode)
@@ -650,6 +653,12 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
+            _CaptureSendSample();
+        }
+
+        /// <summary>送信（3A-5）：送る直前に、今の物理の状態を形式2の標本として同期変数へ写す。適用済みの番号も同じ標本に載せる。</summary>
+        private void _CaptureSendSample()
+        {
             syncFormat = SyncFormat;
             syncEpoch = epoch;
             syncPosition = body.position;
@@ -728,7 +737,7 @@ namespace Yakimannzyuu.YakimaTank
             Quaternion rotation = syncRotation.normalized;
             if (kind == StateHold)
             {
-                _Hold(syncSender, incomingSendTime, Time.realtimeSinceStartup, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver,
+                _StoreHeldSample(syncSender, incomingSendTime, Time.realtimeSinceStartup, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver,
                     syncResetApplied);
                 return;
             }
@@ -753,7 +762,7 @@ namespace Yakimannzyuu.YakimaTank
             if (_hasEarlyState && _earlySender != ownerId)
             {
                 _hasEarlyState = false;
-                _HoldEarlyState();
+                _StoreEarlySampleAsHeld();
             }
 
             _DropExpiredHolds();
@@ -772,7 +781,7 @@ namespace Yakimannzyuu.YakimaTank
             float now = Time.realtimeSinceStartup;
             if (kind == StateHold)
             {
-                _Hold(syncSender, incomingSendTime, now, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied);
+                _StoreHeldSample(syncSender, incomingSendTime, now, syncEpoch, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied);
                 return;
             }
 
@@ -808,26 +817,39 @@ namespace Yakimannzyuu.YakimaTank
                 }
                 else
                 {
-                    _HoldEarlyState();
+                    _StoreEarlySampleAsHeld();
                 }
             }
 
-            _UseHoldFor(ownerId);
+            _UseHeldSampleFor(ownerId);
             _DropExpiredHolds();
         }
 
         /// <summary>オーナーが代わって候補でなくなった状態を、保留へ移す。保留の期限は、移した時刻でなく受けた時刻から数える。</summary>
-        private void _HoldEarlyState()
+        private void _StoreEarlySampleAsHeld()
         {
-            _Hold(_earlySender, _earlyTime, _earlyReceivedTime, _earlyEpoch, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver,
+            _StoreHeldSample(_earlySender, _earlyTime, _earlyReceivedTime, _earlyEpoch, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver,
                 _earlyResetApplied);
         }
 
+        /// <summary>
+        /// 検査済みの標本を受け付ける（通常受信・Start 前の候補・保留のどれもここを通る）。適用済みの番号と運転手を標本から写し、
+        /// 標本そのものは履歴へ渡す。世代が変われば履歴は捨てられ、次の表示は補間せずに置く。
+        /// </summary>
         private void _UseState(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver,
             int applied)
         {
             resetApplied = applied;
             resetApplying = applied;
+            _AddSampleToHistory(stateEpoch, sendTime, position, rotation, velocity, angularVelocity, stopped);
+            driverId = Utilities.IsValid(VRCPlayerApi.GetPlayerById(driver)) ? driver : NoPlayer;
+            _NotifyBoarding();
+        }
+
+        /// <summary>履歴（3A-5）：検査済みの標本だけを入れる。補間・接触の予測値はここへ戻さない。</summary>
+        private void _AddSampleToHistory(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity,
+            bool stopped)
+        {
             int kept = KeepHistory(stateEpoch, _historyEpoch, _historyCount);
             if (kept != _historyCount)
             {
@@ -839,11 +861,9 @@ namespace Yakimannzyuu.YakimaTank
             _historyCount = PushHistory(_historyTimes, _historyPositions, _historyRotations, _historyVelocities, _historyAngulars, _historyStops,
                 kept, sendTime, position, rotation, velocity, angularVelocity, stopped);
             _lastUsedTime = sendTime;
-            driverId = Utilities.IsValid(VRCPlayerApi.GetPlayerById(driver)) ? driver : NoPlayer;
-            _NotifyBoarding();
         }
 
-        private void _Hold(int sender, float sendTime, float received, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped,
+        private void _StoreHeldSample(int sender, float sendTime, float received, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped,
             int driver, int applied)
         {
             int index = StoreHold(_holdSenders, _holdReceived, _holdTimes, _holdCount, sender, sendTime, received);
@@ -877,7 +897,7 @@ namespace Yakimannzyuu.YakimaTank
         /// 所有権が移った相手の保留があれば、使えるときは履歴を捨ててすぐに置き、使っても使わなくても消す。ほかの人の保留は残す。
         /// 保留した後に、より新しい適用済みの番号を受けていれば使わない（所有者の変更だけを根拠に古い結果へ戻さない）。
         /// </summary>
-        private void _UseHoldFor(int owner)
+        private void _UseHeldSampleFor(int owner)
         {
             int index = FindHold(_holdSenders, _holdCount, owner);
             if (index < 0)
@@ -953,11 +973,22 @@ namespace Yakimannzyuu.YakimaTank
             else
             {
                 float display = DisplayTime(Networking.SimulationTime(gameObject), Time.realtimeSinceStartup, sendInterval);
-                position = SamplePosition(_historyTimes, _historyPositions, _historyVelocities, _historyStops, _historyCount, display, maxExtrapolation);
-                rotation = SampleRotation(_historyTimes, _historyRotations, _historyAngulars, _historyStops, _historyCount, display, maxExtrapolation);
+                position = _InterpolatedPosition(display);
+                rotation = _InterpolatedRotation(display);
             }
 
             body.transform.SetPositionAndRotation(position, rotation);
+        }
+
+        /// <summary>補間（3A-5）：履歴を表示する時刻で読む。接触用の今の時刻の読みとは分ける。</summary>
+        private Vector3 _InterpolatedPosition(float displayTime)
+        {
+            return SamplePosition(_historyTimes, _historyPositions, _historyVelocities, _historyStops, _historyCount, displayTime, maxExtrapolation);
+        }
+
+        private Quaternion _InterpolatedRotation(float displayTime)
+        {
+            return SampleRotation(_historyTimes, _historyRotations, _historyAngulars, _historyStops, _historyCount, displayTime, maxExtrapolation);
         }
 
         /// <summary>
@@ -1035,14 +1066,25 @@ namespace Yakimannzyuu.YakimaTank
                     return status;
                 }
 
-                position = ContactPosition(_historyPositions[latest], _historyVelocities[latest], stopped, age, maxExtrapolation);
-                rotation = ContactRotation(_historyRotations[latest], _historyAngulars[latest], stopped, age, maxExtrapolation);
+                position = _ContactSamplePosition(latest, stopped, age);
+                rotation = _ContactSampleRotation(latest, stopped, age);
                 contactVelocity = ContactVelocity(_historyVelocities[latest], stopped);
             }
 
             contactBoxCenter = position + rotation * _boxLocalCenter;
             contactBoxRotation = rotation * _boxLocalRotation;
             return ContactUse;
+        }
+
+        /// <summary>接触（3A-5）：最新の標本を今の時刻まで進めて読む。表示の補間（表示する時刻）とは別の時刻・別の計算で、結果は履歴へ戻さない。</summary>
+        private Vector3 _ContactSamplePosition(int latest, bool stopped, float age)
+        {
+            return ContactPosition(_historyPositions[latest], _historyVelocities[latest], stopped, age, maxExtrapolation);
+        }
+
+        private Quaternion _ContactSampleRotation(int latest, bool stopped, float age)
+        {
+            return ContactRotation(_historyRotations[latest], _historyAngulars[latest], stopped, age, maxExtrapolation);
         }
 
         /// <summary>

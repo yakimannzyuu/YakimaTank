@@ -196,6 +196,7 @@ namespace Yakimannzyuu.YakimaTank
         private bool _Initialize()
         {
             isReady = false;
+            // 車両の初期化の世代を進めるのはここだけ（同期しない。車体の同期の世代は VehicleSync が所有権の取得と初期化で進める）。
             generation++;
             _ClearAdoptedInput();
             turnRate = 0f;

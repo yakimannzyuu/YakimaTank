@@ -203,6 +203,32 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 補間と接触は同じ履歴を別の時刻で読み予測値を履歴へ戻さない()
+        {
+            int count = History((10f, 0f, false), (10.1f, 0.1f, false));
+            // 補間は表示する時刻（最新より前）、接触は今の時刻（最新より後を上限まで進める）。
+            Assert.That(Sync.SamplePosition(_times, _positions, _velocities, _stops, count, 10.05f, 0.25f).z,
+                Is.EqualTo(0.05f).Within(1e-4f), "補間");
+            Assert.That(Sync.ContactPosition(_positions[count - 1], _velocities[count - 1], false, 0.2f, 0.25f).z,
+                Is.EqualTo(0.3f).Within(1e-5f), "接触は今の時刻まで進める");
+            Assert.That(_positions[count - 1].z, Is.EqualTo(0.1f).Within(1e-5f), "予測値で履歴の標本を書き換えない");
+            Assert.That(_times[count - 1], Is.EqualTo(10.1f).Within(1e-5f), "標本の時刻も変えない");
+        }
+
+        [Test]
+        public void 世代が変わった標本は古い履歴と補間せず新しい標本だけから読む()
+        {
+            int count = History((10f, 0f, false), (10.1f, 0.1f, false));
+            int kept = Sync.KeepHistory(4, 3, count);
+            Assert.That(kept, Is.EqualTo(0), "世代が変われば古い履歴を捨てる");
+            count = Sync.PushHistory(_times, _positions, _rotations, _velocities, _angulars, _stops, kept,
+                10.2f, new Vector3(0f, 0f, 5f), Quaternion.identity, Vector3.zero, Vector3.zero, true);
+            Assert.That(count, Is.EqualTo(1));
+            Assert.That(Sync.SamplePosition(_times, _positions, _velocities, _stops, count, 10.15f, 0.25f).z,
+                Is.EqualTo(5f).Within(1e-5f), "古い世代の位置へ補間しない");
+        }
+
+        [Test]
         public void 代わりの表示時刻は新しい状態が届かなくても今の時刻とともに進む()
         {
             // ClientSim のように SimulationTime の時間軸が違う（遅れが範囲の外）と、今の時刻から送る間隔の 2 倍を引く。
