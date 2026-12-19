@@ -130,7 +130,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 生成のBuilder群はモデルと物理走行を切り出し残りを移行用が担う()
+        public void 生成のBuilder群は6区分を区分ごとに担い移行用はない()
         {
             IReadOnlyList<IYakimaTankBuilder> builders = YakimaTankSetupService.CreateBuilders();
 
@@ -138,13 +138,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 new[] { YakimaTankBuilderKind.Model },
                 new[] { YakimaTankBuilderKind.PhysicsAndDrive },
-                new[]
-                {
-                    YakimaTankBuilderKind.CrewAndInput,
-                    YakimaTankBuilderKind.GameFeatures,
-                    YakimaTankBuilderKind.Sync,
-                    YakimaTankBuilderKind.Presentation
-                }
+                new[] { YakimaTankBuilderKind.CrewAndInput },
+                new[] { YakimaTankBuilderKind.GameFeatures },
+                new[] { YakimaTankBuilderKind.Sync },
+                new[] { YakimaTankBuilderKind.Presentation }
             }));
 
             // 管理対象は Builder 間で重ならず、移行前の生成物全体を覆う。
@@ -174,6 +171,28 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 YakimaTankSetupService.CollidersName,
                 YakimaTankSetupService.WheelsName
+            }));
+            Assert.That(builders[2].ManagedTargets, Is.EqualTo(new[]
+            {
+                YakimaTankSetupService.ControlsName,
+                YakimaTankSetupService.BoardingName,
+                YakimaTankSetupService.SeatName,
+                YakimaTankSetupService.SeatAnchorName
+            }));
+            Assert.That(builders[3].ManagedTargets, Is.EqualTo(new[]
+            {
+                YakimaTankSetupService.WeaponName,
+                YakimaTankSetupService.MuzzleName,
+                YakimaTankSetupService.HitboxName,
+                YakimaTankSetupService.TurretHitboxName,
+                YakimaTankSetupService.HealthBarName
+            }));
+            // 同期部品はルートにあり、管理対象の階層はない。
+            Assert.That(builders[4].ManagedTargets, Is.Empty);
+            Assert.That(builders[5].ManagedTargets, Is.EqualTo(new[]
+            {
+                YakimaTankSetupService.EffectsName,
+                YakimaTankSetupService.TrackAnimatorName
             }));
         }
     }
