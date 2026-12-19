@@ -88,6 +88,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public YakimaTankLife Life { get; set; }
         public YakimaTankVehicleEffects Effects { get; set; }
 
+        // 2A-3 でモデル／物理・走行 Builder が置き、後段が読むもの。
+        public Rigidbody Body { get; set; }
+        public YakimaTankSeat ExistingSeat { get; set; }
+        public Func<Transform, Transform> Resolve { get; set; }
+        public Func<Transform, Transform> ResolveOptional { get; set; }
+        public Transform[] LeftShown { get; set; }
+        public Transform[] RightShown { get; set; }
+        public List<YakimaTankWheelSpec> LeftWheels { get; set; }
+        public List<YakimaTankWheelSpec> RightWheels { get; set; }
+        public float WheelCenterHeight { get; set; }
+        public BoxCollider BoxCollider { get; set; }
+        public bool VehicleCreated { get; set; }
+        public bool SyncCreated { get; set; }
+        public WheelCollider[] LeftColliders { get; set; }
+        public WheelCollider[] RightColliders { get; set; }
+
         /// <summary>作った・変えたものの記録。初回生成では作成として記録する（従来の記録の付け方と同じ）。</summary>
         public void Record(string item, bool created)
         {
@@ -118,6 +134,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             return false;
         }
+    }
+
+    /// <summary>車輪の中心と半径（ルートの座標）。モデル区分で決め、物理・走行と表示が使う。</summary>
+    internal struct YakimaTankWheelSpec
+    {
+        public Vector3 Center;
+        public float Radius;
     }
 
     /// <summary>Builder 群の実行順を守って回す共通工程。順序が崩れていたら生成前に止める。</summary>

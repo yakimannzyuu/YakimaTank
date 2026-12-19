@@ -357,35 +357,78 @@ namespace Yakimannzyuu.YakimaTank.Editor
             AssetDatabase.CreateFolder(parent, Path.GetFileName(folder));
         }
 
-        private struct WheelSpec
-        {
-            public Vector3 Center;
-            public float Radius;
-        }
-
         /// <summary>
-        /// 生成本体を Builder 群として回す（2A-2）。まだ区分ごとに分けていない範囲は
-        /// <see cref="CurrentBuildBuilder"/> が全区分を宣言して担い、2A-3 以降で
-        /// 区分ごとに切り出して宣言を狭めていく。生成順序と記録は従来どおり。
+        /// 生成本体を Builder 群として回す（2A-2・2A-3）。モデルと物理・走行は
+        /// 区分ごとの Builder に移し、残り（乗員・入力〜表示）は移行用 Builder が
+        /// 担う（2A-4・2A-5 で切り出す）。生成順序と記録は従来どおり。
         /// </summary>
         private static void Build(
             YakimaTankSetupSettings settings, YakimaTankGenerationPlan plan,
             GameObject root, bool updating, SetupResult result)
         {
             var context = new YakimaTankBuildContext(settings, plan, root, updating, result);
-            YakimaTankBuildPipeline.Run(context, new IYakimaTankBuilder[] { new CurrentBuildBuilder() });
+            YakimaTankBuildPipeline.Run(context, CreateBuilders());
         }
 
-        /// <summary>移行前の生成本体。担当区分は全6区分、管理対象は生成物全体（切り出しで狭める）。</summary>
+        /// <summary>生成に使う Builder 群（実行順）。テストで区分と管理対象を確認するために公開する。</summary>
+        internal static IReadOnlyList<IYakimaTankBuilder> CreateBuilders()
+        {
+            return new IYakimaTankBuilder[]
+            {
+                new ModelBuilder(),
+                new PhysicsAndDriveBuilder(),
+                new CurrentBuildBuilder()
+            };
+        }
+
+        /// <summary>
+        /// モデル区分（2A-3）。ルートの物理の土台（Rigidbody）と座席の退避を
+        /// モデル差し替えより前に行う従来の順序を保ち、モデル差し替え・対応付け・
+        /// 砲塔／砲身と車体の大きさの確定までを担う。
+        /// </summary>
+        private sealed class ModelBuilder : IYakimaTankBuilder
+        {
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } =
+                new[] { YakimaTankBuilderKind.Model };
+
+            public IReadOnlyList<string> ManagedTargets { get; } = new[] { ModelName };
+
+            public void Build(YakimaTankBuildContext context)
+            {
+                BuildModel(context);
+            }
+        }
+
+        /// <summary>物理・走行区分（2A-3）。車体のコライダー、車輪、レイヤー、モデルの当たりの無効化を担う。</summary>
+        private sealed class PhysicsAndDriveBuilder : IYakimaTankBuilder
+        {
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } =
+                new[] { YakimaTankBuilderKind.PhysicsAndDrive };
+
+            public IReadOnlyList<string> ManagedTargets { get; } = new[] { CollidersName, WheelsName };
+
+            public void Build(YakimaTankBuildContext context)
+            {
+                BuildPhysicsAndDrive(context);
+            }
+        }
+
+        /// <summary>移行前の生成本体の残り。担当区分は乗員・入力〜表示（2A-4・2A-5 で切り出す）。</summary>
         private sealed class CurrentBuildBuilder : IYakimaTankBuilder
         {
-            public IReadOnlyList<YakimaTankBuilderKind> Kinds => YakimaTankBuildPipeline.Order;
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds { get; } = new[]
+            {
+                YakimaTankBuilderKind.CrewAndInput,
+                YakimaTankBuilderKind.GameFeatures,
+                YakimaTankBuilderKind.Sync,
+                YakimaTankBuilderKind.Presentation
+            };
 
             public IReadOnlyList<string> ManagedTargets { get; } = new[]
             {
-                ModelName, CollidersName, WheelsName, ControlsName, BoardingName,
-                SeatName, SeatAnchorName, WeaponName, MuzzleName, HitboxName,
-                TurretHitboxName, HealthBarName, EffectsName, TrackAnimatorName
+                ControlsName, BoardingName, SeatName, SeatAnchorName,
+                WeaponName, MuzzleName, HitboxName, TurretHitboxName,
+                HealthBarName, EffectsName, TrackAnimatorName
             };
 
             public void Build(YakimaTankBuildContext context)
@@ -394,11 +437,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void BuildCore(YakimaTankBuildContext context)
+        private static void BuildModel(YakimaTankBuildContext context)
         {
             YakimaTankSetupSettings settings = context.Settings;
             GameObject root = context.Root;
-            bool updating = context.Updating;
             SetupResult result = context.Result;
             Action<string, bool> Record = context.Record;
 
@@ -461,8 +503,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             Transform[] leftShown = settings.leftWheels.Select(Resolve).ToArray();
             Transform[] rightShown = settings.rightWheels.Select(Resolve).ToArray();
-            List<WheelSpec> left = leftShown.Select(w => Wheel(w, root.transform, settings)).ToList();
-            List<WheelSpec> right = rightShown.Select(w => Wheel(w, root.transform, settings)).ToList();
+            List<YakimaTankWheelSpec> left = leftShown.Select(w => Wheel(w, root.transform, settings)).ToList();
+            List<YakimaTankWheelSpec> right = rightShown.Select(w => Wheel(w, root.transform, settings)).ToList();
             float wheelCenterHeight = left.Concat(right).Average(w => w.Center.y);
 
             // 検証で砲塔は 1 組だけと決まっている。今の版の生成は要素 0 だけを使う。
@@ -478,6 +520,37 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Bounds box = YakimaTankSetupMath.BodyColliderBounds(bodyBounds, wheelCenterHeight);
+            context.Body = body;
+            context.ExistingSeat = existingSeat;
+            context.ModelInstance = modelInstance;
+            context.Lookup = lookup;
+            context.Resolve = Resolve;
+            context.ResolveOptional = ResolveOptional;
+            context.LeftShown = leftShown;
+            context.RightShown = rightShown;
+            context.LeftWheels = left;
+            context.RightWheels = right;
+            context.WheelCenterHeight = wheelCenterHeight;
+            context.Turret = turret;
+            context.Barrel = barrel;
+            context.BodyBounds = bodyBounds;
+            context.Box = box;
+        }
+
+        private static void BuildPhysicsAndDrive(YakimaTankBuildContext context)
+        {
+            YakimaTankSetupSettings settings = context.Settings;
+            GameObject root = context.Root;
+            bool updating = context.Updating;
+            SetupResult result = context.Result;
+            Action<string, bool> Record = context.Record;
+
+            Bounds box = context.Box;
+            GameObject modelInstance = context.ModelInstance;
+            Transform barrel = context.Barrel;
+            List<YakimaTankWheelSpec> left = context.LeftWheels;
+            List<YakimaTankWheelSpec> right = context.RightWheels;
+
             Transform colliders = EnsureChild(root.transform, CollidersName, out bool collidersCreated);
             Transform bodyColliderTransform = EnsureChild(colliders, BodyColliderName, out bool bodyColliderCreated);
             BoxCollider boxCollider = bodyColliderTransform.GetComponent<BoxCollider>();
@@ -524,6 +597,44 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             DisableSolidModelColliders(modelInstance, GeneratedMuzzle(barrel), Record);
+
+            context.BoxCollider = boxCollider;
+            context.Vehicle = vehicle;
+            context.VehicleCreated = vehicleCreated;
+            context.Sync = sync;
+            context.SyncCreated = syncCreated;
+            context.LeftColliders = leftColliders;
+            context.RightColliders = rightColliders;
+        }
+
+        private static void BuildCore(YakimaTankBuildContext context)
+        {
+            YakimaTankSetupSettings settings = context.Settings;
+            GameObject root = context.Root;
+            bool updating = context.Updating;
+            SetupResult result = context.Result;
+            Action<string, bool> Record = context.Record;
+
+            GameObject modelInstance = context.ModelInstance;
+            Dictionary<Object, Transform> lookup = context.Lookup;
+            Func<Transform, Transform> ResolveOptional = context.ResolveOptional;
+            Transform[] leftShown = context.LeftShown;
+            Transform[] rightShown = context.RightShown;
+            List<YakimaTankWheelSpec> left = context.LeftWheels;
+            List<YakimaTankWheelSpec> right = context.RightWheels;
+            float wheelCenterHeight = context.WheelCenterHeight;
+            Transform turret = context.Turret;
+            Transform barrel = context.Barrel;
+            Bounds box = context.Box;
+            BoxCollider boxCollider = context.BoxCollider;
+            Rigidbody body = context.Body;
+            YakimaTankVehicle vehicle = context.Vehicle;
+            bool vehicleCreated = context.VehicleCreated;
+            YakimaTankVehicleSync sync = context.Sync;
+            bool syncCreated = context.SyncCreated;
+            WheelCollider[] leftColliders = context.LeftColliders;
+            WheelCollider[] rightColliders = context.RightColliders;
+            YakimaTankSeat existingSeat = context.ExistingSeat;
 
             // 入力と共通操作値はルートに置かない。車両の Udon を同期させるとき（0.3.0 で Manual）に、
             // 同期しないこれらと同じ GameObject で同期の方式が混ざり、VRChat の同期が正しく働かないことがあるため。
@@ -674,7 +785,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// bodyCenter は車体のコライダーの中心（ルートの座標）で、エンジンの音源を置く。
         /// </summary>
         private static YakimaTankVehicleEffects BuildEffects(YakimaTankSetupSettings settings, Transform root, Vector3 bodyCenter, YakimaTankVehicleSync sync, YakimaTankLife life,
-            Transform[] leftWheels, List<WheelSpec> left, Transform[] rightWheels, List<WheelSpec> right, Transform[] leftExtra, Transform[] rightExtra,
+            Transform[] leftWheels, List<YakimaTankWheelSpec> left, Transform[] rightWheels, List<YakimaTankWheelSpec> right, Transform[] leftExtra, Transform[] rightExtra,
             Action<string, bool> record)
         {
             Transform effectsTransform = EnsureChild(root, EffectsName, out bool effectsObjectCreated);
@@ -926,7 +1037,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>左右の履帯の中心の間隔の半分 b。転輪の中心（車両のルートの座標）だけから求め、回すだけの輪は入れない。</summary>
-        private static float HalfTrackWidth(IEnumerable<WheelSpec> left, IEnumerable<WheelSpec> right)
+        private static float HalfTrackWidth(IEnumerable<YakimaTankWheelSpec> left, IEnumerable<YakimaTankWheelSpec> right)
         {
             return YakimaTankVehicleEffects.HalfTrackWidth(left.Select(w => w.Center.x).ToArray(), right.Select(w => w.Center.x).ToArray());
         }
@@ -1349,7 +1460,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return lookup;
         }
 
-        private static WheelSpec Wheel(Transform wheel, Transform root, YakimaTankSetupSettings settings)
+        private static YakimaTankWheelSpec Wheel(Transform wheel, Transform root, YakimaTankSetupSettings settings)
         {
             if (YakimaTankBounds.TryGetLocalBounds(wheel, root, out Bounds bounds))
             {
@@ -1359,10 +1470,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     throw new InvalidOperationException("転輪の半径が 0 です: " + wheel.name);
                 }
 
-                return new WheelSpec { Center = bounds.center, Radius = radius };
+                return new YakimaTankWheelSpec { Center = bounds.center, Radius = radius };
             }
 
-            return new WheelSpec { Center = root.InverseTransformPoint(wheel.position), Radius = settings.wheelRadius };
+            return new YakimaTankWheelSpec { Center = root.InverseTransformPoint(wheel.position), Radius = settings.wheelRadius };
         }
 
         private static Transform EnsureChild(Transform parent, string name, out bool created)
@@ -1405,7 +1516,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         // 作り直すとシーンからの参照が切れるので、前の WheelCollider を番号ごとに使い回す。
         private static WheelCollider[] ReconcileWheels(
-            WheelCollider[] existing, List<WheelSpec> specs, string prefix, Transform container, Transform root,
+            WheelCollider[] existing, List<YakimaTankWheelSpec> specs, string prefix, Transform container, Transform root,
             YakimaTankSetupSettings settings, float spring, float damper, bool updating, SetupResult result)
         {
             existing = existing ?? new WheelCollider[0];
@@ -1439,7 +1550,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return colliders;
         }
 
-        private static void Configure(WheelCollider collider, WheelSpec spec, Transform container, YakimaTankSetupSettings settings, float spring, float damper)
+        private static void Configure(WheelCollider collider, YakimaTankWheelSpec spec, Transform container, YakimaTankSetupSettings settings, float spring, float damper)
         {
             container.localPosition = Vector3.zero;
             container.localRotation = Quaternion.identity;
