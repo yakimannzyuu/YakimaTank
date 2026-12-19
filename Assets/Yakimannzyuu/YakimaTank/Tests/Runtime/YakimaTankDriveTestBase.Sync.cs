@@ -78,6 +78,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             return (T)behaviour.GetProgramVariable(name);
         }
 
+        // 表示補正（#41 SPEC §1.5）の内部の変数。公開していないので名前で読む。名前を変えたらここを直す。
+        private const string HasCorrectionName = "_hasCorrection";
+        private const string CorrectionPositionName = "_correctionPosition";
+        private const string CorrectionTimeName = "_correctionTime";
+
         private int _served;
 
         /// <summary>テストのクラスは全部のテストで 1 つなので、テストごとに数え直す。</summary>
@@ -494,7 +499,17 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             yield return null;
             float display = Sync.DisplayTime(Networking.SimulationTime(_vehicleRoot), Time.realtimeSinceStartup, Interval);
-            Vector3 expected = Sync.SamplePosition(times, positions, velocities, stops, count, display, 0.25f);
+            Vector3 interpolated = Sync.SamplePosition(times, positions, velocities, stops, count, display, 0.25f);
+
+            // 同じ世代の続きの標本を1フレームに入れたので、直前の表示との差が表示補正（#41 SPEC §1.5、段階2と3に共通）として残る。
+            // 補正の中身に頼らない確かめ：素の補間の位置から、補正の上限を超えて離れない。
+            Assert.That(Read<bool>(SyncUdon, HasCorrectionName), Is.True, "続きの標本で表示補正が残る");
+            Assert.That(DistanceTo(interpolated), Is.LessThan(Sync.CorrectionMaxPosition + 0.02f), "素の補間の位置から補正の上限までしか離れない");
+
+            // 残っている補正の分を足すと、補間の位置に重なる。補正そのものも上限まで。
+            Vector3 correction = Read<Vector3>(SyncUdon, CorrectionPositionName);
+            Assert.That(correction.magnitude, Is.LessThanOrEqualTo(Sync.CorrectionMaxPosition + 1e-4f), "表示補正は上限まで");
+            Vector3 expected = interpolated + correction * Sync.CorrectionFactor(Time.realtimeSinceStartup - Read<float>(SyncUdon, CorrectionTimeName));
             Assert.That(DistanceTo(expected), Is.LessThan(0.02f), "表示する時刻の補間の位置");
 
             Vector3 jumped = Away(30f);
