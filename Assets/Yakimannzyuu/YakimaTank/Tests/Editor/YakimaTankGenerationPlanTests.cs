@@ -170,5 +170,45 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Is.EqualTo(direct.Diagnostics.Select(d => d.ToString())),
                 "診断が経路で違う");
         }
+        [Test]
+        public void 計画が書き込み不可なら生成も書き込まず計画の診断を返す()
+        {
+            AssetDatabase.CreateFolder(_workspace.Folder, "Generated");
+            var plain = new GameObject("Plain");
+            PrefabUtility.SaveAsPrefabAsset(plain, _settings.outputPrefabPath);
+            Object.DestroyImmediate(plain);
+            string before = TestWorkspace.Hash(_settings.outputPrefabPath);
+            YakimaTankGenerationPlan plan = YakimaTankSetupService.Plan(_settings);
+            Assert.That(plan.CanWrite, Is.False, plan.Describe());
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Diagnostics.Select(d => d.ToString()),
+                Is.EqualTo(plan.Diagnostics.Select(d => d.ToString())),
+                "生成の診断が計画の診断と違う");
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before),
+                "書き込み不可の計画で既存の Prefab が変わった");
+            Assert.That(result.Created, Is.Empty);
+            Assert.That(result.Updated, Is.Empty);
+            Assert.That(result.Removed, Is.Empty);
+        }
+
+        [Test]
+        public void 検証Errorの生成は計画と同じ診断で止まる()
+        {
+            _settings.body = null;
+            YakimaTankGenerationPlan plan = YakimaTankSetupService.Plan(_settings);
+            Assert.That(plan.CanWrite, Is.False, plan.Describe());
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Diagnostics.Select(d => d.ToString()),
+                Is.EqualTo(plan.Diagnostics.Select(d => d.ToString())));
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null,
+                "Error があるのに出力 Prefab が作られた");
+        }
+
     }
 }

@@ -114,22 +114,23 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         public static SetupResult Generate(YakimaTankSetupSettings settings)
         {
-            var result = new SetupResult { OutputPath = settings != null ? settings.outputPrefabPath : null };
-            result.Diagnostics.AddRange(YakimaTankSetupValidator.Validate(settings));
-            if (YakimaTankSetupValidator.HasErrors(result.Diagnostics))
+            // 実行は計画駆動にする（2A-1）。可否判定は計画の CanWrite が正で、
+            // 検証と競合の判定をここで二重に持たない。画面経由の前段書き込みは
+            // 計画の FrontStageWrites として分けて示し、従来どおり巻き戻さない。
+            YakimaTankGenerationPlan plan = Plan(settings);
+            var result = new SetupResult { OutputPath = plan.OutputPath };
+            result.Diagnostics.AddRange(plan.Diagnostics);
+            if (!plan.CanWrite)
             {
-                result.Error = "検証に Error があるので生成しません。";
+                result.Error = YakimaTankSetupValidator.HasErrors(plan.Diagnostics)
+                    ? "検証に Error があるので生成しません。"
+                    : string.Join("; ", plan.Conflicts.Select(conflict => conflict.Message + ": " + conflict.Path));
                 return result;
             }
 
-            string path = settings.outputPrefabPath;
+            string path = plan.OutputPath;
             string fullPath = Path.GetFullPath(path);
-            bool exists = AssetDatabase.LoadAssetAtPath<GameObject>(path) != null;
-            if (!exists && File.Exists(fullPath))
-            {
-                result.Error = "出力先に Prefab ではないファイルがあります: " + path;
-                return result;
-            }
+            bool exists = plan.OutputExists;
 
             string backup = exists ? Backup(path, fullPath) : null;
 
@@ -149,7 +150,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             bool saved = false;
             try
             {
-                Build(settings, root, exists, result);
+                Build(settings, plan, root, exists, result);
                 Inspect(settings, root);
                 BeforeSaveForTests?.Invoke(root);
                 EnsureFolder(Path.GetDirectoryName(path)?.Replace('\\', '/'));
@@ -362,12 +363,44 @@ namespace Yakimannzyuu.YakimaTank.Editor
             public float Radius;
         }
 
-        private static void Build(YakimaTankSetupSettings settings, GameObject root, bool updating, SetupResult result)
+        /// <summary>
+        /// 生成本体を Builder 群として回す（2A-2）。まだ区分ごとに分けていない範囲は
+        /// <see cref="CurrentBuildBuilder"/> が全区分を宣言して担い、2A-3 以降で
+        /// 区分ごとに切り出して宣言を狭めていく。生成順序と記録は従来どおり。
+        /// </summary>
+        private static void Build(
+            YakimaTankSetupSettings settings, YakimaTankGenerationPlan plan,
+            GameObject root, bool updating, SetupResult result)
         {
-            void Record(string item, bool created)
+            var context = new YakimaTankBuildContext(settings, plan, root, updating, result);
+            YakimaTankBuildPipeline.Run(context, new IYakimaTankBuilder[] { new CurrentBuildBuilder() });
+        }
+
+        /// <summary>移行前の生成本体。担当区分は全6区分、管理対象は生成物全体（切り出しで狭める）。</summary>
+        private sealed class CurrentBuildBuilder : IYakimaTankBuilder
+        {
+            public IReadOnlyList<YakimaTankBuilderKind> Kinds => YakimaTankBuildPipeline.Order;
+
+            public IReadOnlyList<string> ManagedTargets { get; } = new[]
             {
-                (created || !updating ? result.Created : result.Updated).Add(item);
+                ModelName, CollidersName, WheelsName, ControlsName, BoardingName,
+                SeatName, SeatAnchorName, WeaponName, MuzzleName, HitboxName,
+                TurretHitboxName, HealthBarName, EffectsName, TrackAnimatorName
+            };
+
+            public void Build(YakimaTankBuildContext context)
+            {
+                BuildCore(context);
             }
+        }
+
+        private static void BuildCore(YakimaTankBuildContext context)
+        {
+            YakimaTankSetupSettings settings = context.Settings;
+            GameObject root = context.Root;
+            bool updating = context.Updating;
+            SetupResult result = context.Result;
+            Action<string, bool> Record = context.Record;
 
             GameObject model = settings.modelPrefab;
             string modelPath = AssetDatabase.GetAssetPath(model);
