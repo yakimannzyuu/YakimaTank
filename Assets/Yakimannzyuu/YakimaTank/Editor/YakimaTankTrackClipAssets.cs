@@ -257,8 +257,31 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             var result = new YakimaTankTrackClipSaveResult();
+            if (RejectUnsupported(settings, YakimaTankTrackSides.Both, result))
+            {
+                return result;
+            }
+
             Store(settings, recipe, build, root, result, null);
             return result;
+        }
+
+        private static bool RejectUnsupported(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackSides sides,
+            YakimaTankTrackClipSaveResult result)
+        {
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported == null)
+            {
+                return false;
+            }
+
+            result.Diagnostics.Add(new YakimaTankTrackClipDiagnostic
+            {
+                Sides = sides,
+                Problem = YakimaTankTrackClipProblem.UnsupportedSettings,
+                Message = unsupported
+            });
+            return true;
         }
 
         /// <summary>
@@ -301,6 +324,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Diagnostics.Add(new YakimaTankTrackClipDiagnostic { Sides = at, Problem = problem, Message = message });
 
             YakimaTankTrackSides sides = generate | clear;
+            // 型と設定版は、クリップ・レシピ・設定のどれを書くより先に確かめる（RF-01）。
+            if (RejectUnsupported(settings, sides, result))
+            {
+                return result;
+            }
+
             if (sides == YakimaTankTrackSides.None)
             {
                 Add(sides, YakimaTankTrackClipProblem.NoSide, "作る側か外す側（左・右）を選んでください。");

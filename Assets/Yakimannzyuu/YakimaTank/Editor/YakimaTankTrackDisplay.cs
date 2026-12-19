@@ -225,9 +225,72 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Animator owner = existingOutput == null ? null : existingOutput.GetComponent<Animator>();
-            if (!(existing is AnimatorController) || owner == null || owner.runtimeAnimatorController != existing)
+            if (!(existing is AnimatorController controller) || owner == null || owner.runtimeAnimatorController != existing)
             {
                 return "履帯の表示用の Controller の置き場所に、この出力 Prefab が使っていないアセットがあります。上書きしないので、動かすか消してください: " + controllerPath;
+            }
+
+            // 出力 Prefab が指していても、生成が作る形から外れていれば手で編集したものとみなし、上書きしない（作り直しで手の編集を消さない）。
+            string edited = UnmanagedEdit(controller);
+            if (edited != null)
+            {
+                return $"履帯の表示用の Controller が、生成で作る形から変わっています（{edited}）。手で編集した内容を消さないので上書きしません。" +
+                       "残すなら別の名前に変えるか移してから、生成し直してください: " + controllerPath;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 生成が作る形（<see cref="Write"/> の結果）と今の Controller の違い。同じなら null。
+        /// 生成が毎回書き直す値（各側の状態のクリップ）以外の、レイヤー・パラメーター・状態機械・状態・遷移・
+        /// 振る舞い・ブレンドツリーなどが変わっていれば、管理外の編集として最初の違いを返す。
+        /// </summary>
+        internal static string UnmanagedEdit(AnimatorController controller)
+        {
+            if (controller.parameters.Length != 0)
+            {
+                return "パラメーターがある";
+            }
+
+            if (!HasTrackLayers(controller))
+            {
+                return "レイヤー・状態機械・状態の並びが違う";
+            }
+
+            AnimatorControllerLayer[] layers = controller.layers;
+            for (int index = 0; index < layers.Length; index++)
+            {
+                AnimatorControllerLayer layer = layers[index];
+                // 先頭のレイヤーのウェイトは Unity が使わないので比べない。
+                if ((index != LeftLayer && !Mathf.Approximately(layer.defaultWeight, 1f)) ||
+                    layer.blendingMode != AnimatorLayerBlendingMode.Override || layer.avatarMask != null ||
+                    layer.iKPass || layer.syncedLayerAffectsTiming)
+                {
+                    return $"レイヤー {layer.name} の設定";
+                }
+
+                AnimatorStateMachine machine = layer.stateMachine;
+                AnimatorState state = machine.states[0].state;
+                if (machine.defaultState != state || state.speed != 0f || state.speedParameterActive ||
+                    state.timeParameterActive || state.cycleOffset != 0f || state.cycleOffsetParameterActive ||
+                    state.mirror || state.mirrorParameterActive || state.iKOnFeet || state.writeDefaultValues ||
+                    !string.IsNullOrEmpty(state.tag) || (state.motion != null && !(state.motion is AnimationClip)))
+                {
+                    return $"レイヤー {layer.name} の状態の設定";
+                }
+            }
+
+            string path = AssetDatabase.GetAssetPath(controller);
+            if (!string.IsNullOrEmpty(path))
+            {
+                Object extra = AssetDatabase.LoadAllAssetsAtPath(path).FirstOrDefault(asset =>
+                    asset != null && !(asset is AnimatorController) && !(asset is AnimatorStateMachine) &&
+                    !(asset is AnimatorState));
+                if (extra != null)
+                {
+                    return $"生成が作らないオブジェクト（{extra.GetType().Name} {extra.name}）がある";
+                }
             }
 
             return null;
@@ -237,7 +300,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 表示用の Controller を作るか、前の生成が作ったものをその場で直して保存する（GUID と中のオブジェクトを保つ）。
         /// 左右 2 レイヤー（状態機械もレイヤーと同じ名前）に、状態を 1 つずつ置く。レイヤーウェイト 1、遷移なし、状態速度 0、Write Defaults オフ。
         /// left・right はその側の状態に結ぶクリップで、使えない側は null（状態にクリップを持たせず、誤って動かさない）。
-        /// 形が違えば（手で変えたなど）、レイヤーを作り直す。保存できなければ例外を出す。
+        /// 作り直すのは今回新しく作った Controller だけ。既存の Controller が生成の形から外れていれば（手で編集したなど）、
+        /// レイヤーやパラメーターを消さずに例外を出す（<see cref="ClaimProblem"/> の判定と同じ）。保存できなければ例外を出す。
         /// </summary>
         public static AnimatorController Write(string path, AnimationClip left, AnimationClip right, out bool created)
         {
@@ -250,11 +314,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     throw new InvalidOperationException("履帯の表示用の Controller を作れませんでした: " + path);
                 }
-            }
 
-            if (!HasTrackLayers(controller))
-            {
                 Rebuild(controller);
+            }
+            else
+            {
+                string edited = UnmanagedEdit(controller);
+                if (edited != null)
+                {
+                    throw new InvalidOperationException(
+                        $"履帯の表示用の Controller が、生成で作る形から変わっています（{edited}）。手で編集した内容を消さないので上書きしません: " + path);
+                }
             }
 
             SetTrack(controller, LeftLayer, left);

@@ -143,13 +143,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        // Play を抜けても自動では保存しない。試した値を残すかは利用者が決める。
-        public static void SaveWorkingValues(YakimaTankSetupSettingsV0_8 working, YakimaTankSetupSettingsV0_8 asset)
+        /// <summary>
+        /// 作業値を設定アセットに保存する。保存できなければ理由を返し、何も書かない（成功なら null）。
+        /// Play を抜けても自動では保存しない。試した値を残すかは利用者が決める。
+        /// </summary>
+        public static string SaveWorkingValues(YakimaTankSetupSettingsV0_8 working, YakimaTankSetupSettingsV0_8 asset)
         {
+            // 保存先の型と設定版を最初に確かめる（RF-01）。未知の版の設定には書かない。
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(asset);
+            if (unsupported != null)
+            {
+                return unsupported;
+            }
+
             Undo.RecordObject(asset, "YakimaTank の作業値を保存");
             YakimaTankRuntimeValues.Copy(working, asset);
             EditorUtility.SetDirty(asset);
             AssetDatabase.SaveAssetIfDirty(asset);
+            return null;
         }
 
         private static void RequirePlaying()

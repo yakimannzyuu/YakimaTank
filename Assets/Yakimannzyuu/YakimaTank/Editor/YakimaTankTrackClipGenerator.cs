@@ -82,7 +82,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         OwnershipUnknown,
 
         /// <summary>作る側の周期（m）が、有限の正の数でない（設定への適用の前の検証）。</summary>
-        InvalidCycle
+        InvalidCycle,
+
+        /// <summary>設定の型か設定版が、この版で変更できない（RF-01）。何も書かない。</summary>
+        UnsupportedSettings
     }
 
     public sealed class YakimaTankTrackClipDiagnostic

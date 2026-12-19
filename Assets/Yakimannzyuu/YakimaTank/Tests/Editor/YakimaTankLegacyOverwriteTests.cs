@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UdonSharp;
 using UdonSharpEditor;
@@ -270,6 +272,358 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(result.Error, Does.Contain("再確認"));
             Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before),
                 "確認後の変更で旧出力が変わった");
+        }
+
+        /// <summary>確認の後に change をしてから確認を渡すと、何も書かずに止まることを確かめる（RF-10）。</summary>
+        private void AssertStopsAfterConfirmation(Action change, string because)
+        {
+            GenerateOrFail();
+            MakeLegacy();
+            string output = _settings.outputPrefabPath;
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(output);
+            string before = TestWorkspace.Hash(output);
+            string controllerBefore = TestWorkspace.Hash(controllerPath);
+            YakimaTankOverwriteConfirmation confirmation =
+                YakimaTankSetupService.CreateOverwriteConfirmation(_settings);
+            Assert.That(confirmation, Is.Not.Null);
+            // 変更しなければ通ること（判定になること）は、ほかの試験の明示上書きの成功で確かめている。
+            Assert.That(YakimaTankSetupService.OverwriteStopError(
+                _settings, YakimaTankSetupService.Plan(_settings), confirmation), Is.Null, "変更前から止まる（判定にならない）");
+
+            change();
+            SetupResult result = YakimaTankSetupService.Generate(_settings, confirmation);
+
+            Assert.That(result.Succeeded, Is.False, because + "を見逃して書き込んだ");
+            Assert.That(result.Error, Does.Contain("再確認"), because);
+            Assert.That(TestWorkspace.Hash(output), Is.EqualTo(before), because + "で旧出力が変わった");
+            Assert.That(TestWorkspace.Hash(controllerPath), Is.EqualTo(controllerBefore), because + "で Controller が変わった");
+        }
+
+        [Test]
+        public void 確認後に同じ名前の別のTransformへ差し替えたら明示上書きでも書き込まない()
+        {
+            // 左の転輪はどれも「Wheel」という名前。パスと名前だけでは並びの入れ替えを区別できない。
+            AssertStopsAfterConfirmation(
+                () => _settings.leftWheels = _settings.leftWheels.Reverse().ToArray(),
+                "同じ名前の転輪の入れ替え");
+        }
+
+        [Test]
+        public void 確認後に表示で丸まる小さな数値を変えたら明示上書きでも書き込まない()
+        {
+            AssertStopsAfterConfirmation(
+                () => _settings.seatOffset = _settings.seatOffset + new Vector3(0.001f, 0f, 0f),
+                "座席のずらしの小さな変更");
+        }
+
+        [Test]
+        public void 確認後に浮動小数の最小の差を変えたら明示上書きでも書き込まない()
+        {
+            AssertStopsAfterConfirmation(
+                () => _settings.mass = BitConverter.ToSingle(
+                    BitConverter.GetBytes(BitConverter.ToInt32(BitConverter.GetBytes(_settings.mass), 0) + 1), 0),
+                "質量の最小の差");
+        }
+
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters))]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters))]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.leftTrackClip))]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.rightTrackClip))]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget))]
+        [TestCase(nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget))]
+        public void 確認後に履帯の項目を変えたら明示上書きでも書き込まない(string field)
+        {
+            AssertStopsAfterConfirmation(() =>
+            {
+                switch (field)
+                {
+                    case nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters):
+                        _settings.leftTrackCycleMeters += 0.5f;
+                        break;
+                    case nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters):
+                        _settings.rightTrackCycleMeters += 0.5f;
+                        break;
+                    case nameof(YakimaTankSetupSettingsV0_8.leftTrackClip):
+                        _settings.leftTrackClip = _workspace.CreateTrackClip("LeftAfter", 1f,
+                            TestWorkspace.TrackShape(TestWorkspace.GeneratedLeftTrackPath, "Shape"));
+                        break;
+                    case nameof(YakimaTankSetupSettingsV0_8.rightTrackClip):
+                        _settings.rightTrackClip = _workspace.CreateTrackClip("RightAfter", 1f,
+                            TestWorkspace.TrackShape(TestWorkspace.GeneratedRightTrackPath, "Shape"));
+                        break;
+                    case nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget):
+                        _settings.leftTrackTarget = TrackRenderer(TestWorkspace.LeftTrackPath);
+                        break;
+                    case nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget):
+                        _settings.rightTrackTarget = TrackRenderer(TestWorkspace.RightTrackPath);
+                        break;
+                }
+            }, field + " の変更");
+        }
+
+        /// <summary>履帯の対象にする SkinnedMeshRenderer（演出の部位のある別のモデルの中）。</summary>
+        private SkinnedMeshRenderer TrackRenderer(string path)
+        {
+            GameObject model = _workspace.CreateModel("TrackSource", withEffectParts: true);
+            return model.transform.Find(path).GetComponent<SkinnedMeshRenderer>();
+        }
+
+        [Test]
+        public void 確認後に旧出力を参照する配置が増えたら明示上書きでも書き込まない()
+        {
+            Scene scene = TestWorkspace.OpenEmptyScene();
+            try
+            {
+                AssertStopsAfterConfirmation(() =>
+                {
+                    GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+                    PrefabUtility.InstantiatePrefab(prefab, scene);
+                }, "確認画面に出していない配置");
+            }
+            finally
+            {
+                TestWorkspace.OpenEmptyScene();
+            }
+        }
+
+        [Test]
+        public void 確認後に通常更新できる出力へ切り替えたら確認を渡しても書き込まない()
+        {
+            string otherPath = _workspace.Folder + "/Generated/Other.prefab";
+            AssertStopsAfterConfirmation(
+                () => _settings.outputPrefabPath = otherPath,
+                "出力先の切り替え");
+            Assert.That(AssetDatabase.LoadMainAssetAtPath(otherPath), Is.Null, "切り替えた先に書き込んだ");
+        }
+
+        [Test]
+        public void 手で編集した表示用のControllerは通常生成でも旧出力の明示上書きでも書き換えない()
+        {
+            GenerateOrFail();
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath);
+            var controller = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath);
+            controller.AddParameter("HandAdded", AnimatorControllerParameterType.Float);
+            controller.AddLayer("HandLayer");
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssetIfDirty(controller);
+            string controllerBefore = TestWorkspace.Hash(controllerPath);
+            string before = TestWorkspace.Hash(_settings.outputPrefabPath);
+
+            YakimaTankGenerationPlan plan = YakimaTankSetupService.Plan(_settings);
+            Assert.That(plan.Conflicts.Select(conflict => conflict.Path), Has.Member(controllerPath), plan.Describe());
+            SetupResult normal = YakimaTankSetupService.Generate(_settings);
+            Assert.That(normal.Succeeded, Is.False, "手で編集した Controller を通常生成で書き換えた");
+            Assert.That(normal.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Message.Contains("手で編集")), Is.True);
+
+            MakeLegacy();
+            Assert.That(YakimaTankSetupService.CreateOverwriteConfirmation(_settings), Is.Null,
+                "手で編集した Controller を明示上書きの対象にした");
+            SetupResult overwrite = YakimaTankSetupService.Generate(_settings);
+            Assert.That(overwrite.Succeeded, Is.False);
+
+            controller = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath);
+            Assert.That(TestWorkspace.Hash(controllerPath), Is.EqualTo(controllerBefore), "Controller が変わった");
+            Assert.That(controller.parameters.Select(p => p.name), Has.Member("HandAdded"), "手で足したパラメーターが消えた");
+            Assert.That(controller.layers.Select(l => l.name), Has.Member("HandLayer"), "手で足したレイヤーが消えた");
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void 状態に手で遷移を足した表示用のControllerは書き換えない()
+        {
+            GenerateOrFail();
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath);
+            var controller = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath);
+            UnityEditor.Animations.AnimatorState state = YakimaTankTrackDisplay.State(controller, YakimaTankTrackDisplay.LeftLayer);
+            state.AddExitTransition();
+            EditorUtility.SetDirty(state);
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssetIfDirty(controller);
+            string controllerBefore = TestWorkspace.Hash(controllerPath);
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False, "手で足した遷移を消して書き換えた");
+            Assert.That(TestWorkspace.Hash(controllerPath), Is.EqualTo(controllerBefore));
+            Assert.That(YakimaTankTrackDisplay.UnmanagedEdit(
+                AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath)), Is.Not.Null);
+        }
+
+        [TestCase("右のレイヤーのウェイト")]
+        [TestCase("レイヤーのブレンド")]
+        [TestCase("レイヤーのIK")]
+        [TestCase("レイヤーのマスク")]
+        [TestCase("状態の速度")]
+        [TestCase("状態のWriteDefaults")]
+        [TestCase("状態のタグ")]
+        [TestCase("状態のミラー")]
+        [TestCase("状態のサイクルオフセット")]
+        [TestCase("ブレンドツリー")]
+        [TestCase("余分なサブアセット")]
+        public void 生成の形から外れた表示用のControllerは管理外の編集として書き換えない(string edit)
+        {
+            GenerateOrFail();
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath);
+            var controller = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath);
+            Assert.That(YakimaTankTrackDisplay.UnmanagedEdit(controller), Is.Null, "生成したままで管理外の編集とみなした（判定にならない）");
+            UnityEditor.Animations.AnimatorControllerLayer[] layers = controller.layers;
+            UnityEditor.Animations.AnimatorState state = YakimaTankTrackDisplay.State(controller, YakimaTankTrackDisplay.RightLayer);
+            switch (edit)
+            {
+                case "右のレイヤーのウェイト":
+                    layers[YakimaTankTrackDisplay.RightLayer].defaultWeight = 0.5f;
+                    break;
+                case "レイヤーのブレンド":
+                    layers[YakimaTankTrackDisplay.RightLayer].blendingMode = UnityEditor.Animations.AnimatorLayerBlendingMode.Additive;
+                    break;
+                case "レイヤーのIK":
+                    layers[YakimaTankTrackDisplay.LeftLayer].iKPass = true;
+                    break;
+                case "レイヤーのマスク":
+                    var mask = new AvatarMask { name = "HandMask" };
+                    AssetDatabase.AddObjectToAsset(mask, controller);
+                    layers[YakimaTankTrackDisplay.RightLayer].avatarMask = mask;
+                    break;
+                case "状態の速度":
+                    state.speed = 1f;
+                    break;
+                case "状態のWriteDefaults":
+                    state.writeDefaultValues = true;
+                    break;
+                case "状態のタグ":
+                    state.tag = "Hand";
+                    break;
+                case "状態のミラー":
+                    state.mirror = true;
+                    break;
+                case "状態のサイクルオフセット":
+                    state.cycleOffset = 0.5f;
+                    break;
+                case "ブレンドツリー":
+                    var tree = new UnityEditor.Animations.BlendTree { name = "HandTree" };
+                    AssetDatabase.AddObjectToAsset(tree, controller);
+                    state.motion = tree;
+                    break;
+                case "余分なサブアセット":
+                    AssetDatabase.AddObjectToAsset(new AnimationClip { name = "Stray" }, controller);
+                    break;
+            }
+
+            controller.layers = layers;
+            EditorUtility.SetDirty(state);
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssetIfDirty(controller);
+            string controllerBefore = TestWorkspace.Hash(controllerPath);
+
+            Assert.That(YakimaTankTrackDisplay.UnmanagedEdit(controller), Is.Not.Null, edit + "を管理外の編集とみなさない");
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+            Assert.That(result.Succeeded, Is.False, edit + "を書き換えた");
+            Assert.That(TestWorkspace.Hash(controllerPath), Is.EqualTo(controllerBefore), edit + "で Controller が変わった");
+        }
+
+        [Test]
+        public void 前段が左だけを書く照合では右の履帯の項目の変更で止まり左の項目の変更は通す()
+        {
+            GenerateOrFail();
+            MakeLegacy();
+            YakimaTankOverwriteConfirmation confirmation =
+                YakimaTankSetupService.CreateOverwriteConfirmation(_settings);
+            Assert.That(confirmation, Is.Not.Null);
+            string before = TestWorkspace.Hash(_settings.outputPrefabPath);
+
+            float right = _settings.rightTrackCycleMeters;
+            _settings.rightTrackCycleMeters = right + 0.5f;
+            SetupResult stopped = YakimaTankSetupService.Generate(_settings, confirmation, YakimaTankTrackSides.Left);
+            Assert.That(stopped.Succeeded, Is.False, "前段が書かない右の変更を見逃した");
+            Assert.That(stopped.Error, Does.Contain("再確認"));
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before));
+
+            _settings.rightTrackCycleMeters = right;
+            _settings.leftTrackCycleMeters += 0.5f;
+            SetupResult allowed = YakimaTankSetupService.Generate(_settings, confirmation, YakimaTankTrackSides.Left);
+            Assert.That(allowed.Succeeded, Is.True, "前段が書く左の変更で止めた: " + allowed.Error);
+        }
+
+        [Test]
+        public void 生成したままの表示用のControllerは管理外の編集とみなさない()
+        {
+            GenerateOrFail();
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath);
+            Assert.That(YakimaTankTrackDisplay.UnmanagedEdit(
+                AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath)), Is.Null);
+            GenerateOrFail();
+        }
+
+        [Test]
+        public void 復元に失敗した後の再試行でも最初の退避は上書きされず残る()
+        {
+            GenerateOrFail();
+            string original = TestWorkspace.Hash(_settings.outputPrefabPath);
+            var created = new System.Collections.Generic.List<string>();
+            try
+            {
+                YakimaTankSetupService.AfterSaveForTests =
+                    _ => throw new InvalidOperationException("テストの失敗");
+                YakimaTankSetupService.BeforeRestoreForTests = targetPath =>
+                {
+                    if (targetPath == _settings.outputPrefabPath)
+                    {
+                        throw new InvalidOperationException("復元のテストの失敗");
+                    }
+                };
+
+                _settings.mass = 1f;
+                string firstBackup = BackupOf(YakimaTankSetupService.Generate(_settings), created);
+                Assert.That(TestWorkspace.Hash(firstBackup), Is.EqualTo(original), "最初の退避が元の中身でない（判定にならない）");
+                Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.Not.EqualTo(original),
+                    "復元に失敗した状態になっていない（判定にならない）");
+
+                // 復元に失敗した後の再試行。今の（壊れた）中身が、最初の退避を上書きしてはいけない。
+                _settings.mass = 2f;
+                string secondBackup = BackupOf(YakimaTankSetupService.Generate(_settings), created);
+                Assert.That(secondBackup, Is.Not.EqualTo(firstBackup), "再試行が同じ退避先を使った");
+                Assert.That(TestWorkspace.Hash(firstBackup), Is.EqualTo(original), "再試行で最初の退避が上書きされた");
+
+                // 成功しても、復元に失敗した要求の退避は消さない。成功した要求の退避は残さない。
+                YakimaTankSetupService.AfterSaveForTests = null;
+                YakimaTankSetupService.BeforeRestoreForTests = null;
+                string[] before = BackupDirectories();
+                GenerateOrFail();
+                Assert.That(File.Exists(firstBackup), Is.True, "復元に失敗した要求の退避が消えた");
+                Assert.That(File.Exists(secondBackup), Is.True);
+                Assert.That(BackupDirectories(), Is.EquivalentTo(before), "成功した要求の退避が残った");
+            }
+            finally
+            {
+                foreach (string directory in created)
+                {
+                    if (Directory.Exists(directory))
+                    {
+                        Directory.Delete(directory, true);
+                    }
+                }
+            }
+        }
+
+        private static string[] BackupDirectories()
+        {
+            return Directory.Exists(YakimaTankGenerationTransaction.BackupRoot)
+                ? Directory.GetDirectories(YakimaTankGenerationTransaction.BackupRoot)
+                : new string[0];
+        }
+
+        /// <summary>復元失敗の報告から出力 Prefab の退避先を取り出す。</summary>
+        private string BackupOf(SetupResult result, System.Collections.Generic.List<string> created)
+        {
+            Assert.That(result.Succeeded, Is.False);
+            string error = result.RestoreErrors.SingleOrDefault(e => e.StartsWith(_settings.outputPrefabPath));
+            Assert.That(error, Is.Not.Null, "復元失敗に出力 Prefab が出ていない: " + string.Join("; ", result.RestoreErrors));
+            Match match = Regex.Match(error, "退避先: ([^）]+)）");
+            Assert.That(match.Success, Is.True, error);
+            string backup = match.Groups[1].Value;
+            created.Add(Path.GetDirectoryName(backup));
+            Assert.That(File.Exists(backup), Is.True, "報告した退避先がない: " + backup);
+            return backup;
         }
 
         [Test]

@@ -86,6 +86,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
+            // 型と設定版を最初に確かめる（RF-01）。未知の版では配置 ID・開始姿勢を設定にもシーンにも書かない。
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
+            {
+                result.Error = unsupported;
+                return result;
+            }
+
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath);
             if (prefab == null)
             {
@@ -271,15 +279,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankFieldLayout layout)
         {
             var result = new PlacementResult();
-            if (!scene.IsValid() || !scene.isLoaded)
-            {
-                result.Error = "シーンが読み込まれていません。";
-                return result;
-            }
-
             if (a == null || b == null || a == b)
             {
                 result.Error = "異なる2つの設定が必要です。";
+                return result;
+            }
+
+            // 型と設定版を最初に確かめる（RF-01）。未知の版の設定には開始位置を書かず、シーンも変えない。
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(a) ??
+                                 YakimaTankSetupValidator.UnsupportedSettingsProblem(b);
+            if (unsupported != null)
+            {
+                result.Error = unsupported;
+                return result;
+            }
+
+            if (!scene.IsValid() || !scene.isLoaded)
+            {
+                result.Error = "シーンが読み込まれていません。";
                 return result;
             }
 

@@ -101,6 +101,20 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
+            // 未知の設定版は、編集・保存・生成・配置の入口を出さない（RF-01）。
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
+            {
+                EditorGUILayout.HelpBox(unsupported, MessageType.Error);
+                if (GUILayout.Button("新しい設定アセットを作る"))
+                {
+                    CreateSettings();
+                }
+
+                EditorGUILayout.EndScrollView();
+                return;
+            }
+
             using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
             {
                 DrawSettings();
@@ -474,9 +488,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (GUILayout.Button("作業値を設定に保存"))
             {
-                YakimaTankPlayTuning.SaveWorkingValues(working, settings);
+                string saveError = YakimaTankPlayTuning.SaveWorkingValues(working, settings);
                 _messages.Clear();
-                _messages.Add("作業値を設定に保存しました: " + AssetDatabase.GetAssetPath(settings));
+                _messages.Add(saveError == null
+                    ? "作業値を設定に保存しました: " + AssetDatabase.GetAssetPath(settings)
+                    : "Error 作業値を保存しませんでした: " + saveError);
             }
 
             EditorGUILayout.EndHorizontal();
