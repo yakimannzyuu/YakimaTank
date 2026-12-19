@@ -214,7 +214,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(YakimaTankTrackClipRecipe.Find(settings, root), Is.Not.Null, "履帯クリップのレシピが消えた");
                 Assert.That(File.ReadAllBytes(settingsPath), Is.Not.EqualTo(settingsBefore), "設定の保存が巻き戻っている");
 
-                YakimaTankSetupSettings reloaded = TestWorkspace.Reload(settings);
+                YakimaTankSetupSettingsV0_8 reloaded = TestWorkspace.Reload(settings);
                 Assert.That(AssetDatabase.GetAssetPath(reloaded.leftTrackClip), Is.EqualTo(leftClipPath), "保存された設定が左のクリップを指していない");
                 Assert.That(AssetDatabase.GetAssetPath(reloaded.rightTrackClip), Is.EqualTo(rightClipPath), "保存された設定が右のクリップを指していない");
                 Assert.That(reloaded.leftTrackTarget, Is.SameAs(left.target), "保存された設定の左の対象が違う");

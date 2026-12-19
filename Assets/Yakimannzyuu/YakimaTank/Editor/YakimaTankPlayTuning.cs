@@ -15,7 +15,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// </summary>
     public static class YakimaTankPlayTuning
     {
-        public static void Reapply(UdonBehaviour vehicle, YakimaTankSetupSettings values)
+        public static void Reapply(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
         {
             RequirePlaying();
             if (vehicle == null)
@@ -36,7 +36,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>車両と、その座席・VR の入力・同期・武器・生存の状態・走行の演出に値を書き、座席のずらしを入れ直す。</summary>
-        private static void WriteAll(YakimaTankSetupSettings values, GameObject root)
+        private static void WriteAll(YakimaTankSetupSettingsV0_8 values, GameObject root)
         {
             foreach (Type receiver in YakimaTankRuntimeValues.Receivers)
             {
@@ -54,7 +54,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        public static GameObject Respawn(GameObject current, GameObject prefab, YakimaTankSetupSettings values)
+        public static GameObject Respawn(GameObject current, GameObject prefab, YakimaTankSetupSettingsV0_8 values)
         {
             RequirePlaying();
             if (prefab == null)
@@ -144,7 +144,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         // Play を抜けても自動では保存しない。試した値を残すかは利用者が決める。
-        public static void SaveWorkingValues(YakimaTankSetupSettings working, YakimaTankSetupSettings asset)
+        public static void SaveWorkingValues(YakimaTankSetupSettingsV0_8 working, YakimaTankSetupSettingsV0_8 asset)
         {
             Undo.RecordObject(asset, "YakimaTank の作業値を保存");
             YakimaTankRuntimeValues.Copy(working, asset);

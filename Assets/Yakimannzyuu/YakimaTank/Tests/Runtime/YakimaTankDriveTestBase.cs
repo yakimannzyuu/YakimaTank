@@ -21,7 +21,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
     public abstract partial class YakimaTankDriveTestBase : ClientSimTestBase, IPrebuildSetup, IPostBuildCleanup
     {
         private GameObject _prefab;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
         private GameObject _vehicleRoot;
         private UdonBehaviour _vehicle;
 
@@ -30,7 +30,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         /// <summary>生成に使った設定。出力先の Prefab が生成済みであること。</summary>
-        protected abstract YakimaTankSetupSettings LoadSettings();
+        protected abstract YakimaTankSetupSettingsV0_8 LoadSettings();
 
         /// <summary>車両を置く高さ（床の上面は 0）。転輪が床にめり込まず、落ちる距離が短い高さ。</summary>
         protected virtual float SpawnHeight => 0.1f;
@@ -39,7 +39,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         /// 床と車両を置く。withPlayer なら先に ClientSim を始め、ローカルのプレイヤーと座席（VRCStation）の処理を使えるようにする。
         /// 走行だけのテストでは始めない（Udon VM だけで足りる）。settings を渡せば、その設定で生成した車両を置く（既定は <see cref="LoadSettings"/>）。
         /// </summary>
-        private IEnumerator Place(bool withPlayer = false, YakimaTankSetupSettings settings = null)
+        private IEnumerator Place(bool withPlayer = false, YakimaTankSetupSettingsV0_8 settings = null)
         {
             if (withPlayer)
             {
@@ -164,9 +164,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         private float ForwardSpeed => Vector3.Dot(Body.velocity, _vehicleRoot.transform.forward);
 
-        private YakimaTankSetupSettings Working(System.Action<YakimaTankSetupSettings> change)
+        private YakimaTankSetupSettingsV0_8 Working(System.Action<YakimaTankSetupSettingsV0_8> change)
         {
-            YakimaTankSetupSettings working = Object.Instantiate(_settings);
+            YakimaTankSetupSettingsV0_8 working = Object.Instantiate(_settings);
             change(working);
             return working;
         }

@@ -88,42 +88,42 @@ namespace Yakimannzyuu.YakimaTank.Editor
     {
         private static readonly HashSet<string> ProtectedFields = new HashSet<string>
         {
-            nameof(YakimaTankSetupSettings.schemaVersion),
-            nameof(YakimaTankSetupSettings.placementId),
-            nameof(YakimaTankSetupSettings.hasPlacement),
-            nameof(YakimaTankSetupSettings.placementPosition),
-            nameof(YakimaTankSetupSettings.placementRotation)
+            nameof(YakimaTankSetupSettingsV0_8.schemaVersion),
+            nameof(YakimaTankSetupSettingsV0_8.placementId),
+            nameof(YakimaTankSetupSettingsV0_8.hasPlacement),
+            nameof(YakimaTankSetupSettingsV0_8.placementPosition),
+            nameof(YakimaTankSetupSettingsV0_8.placementRotation)
         };
 
         private static readonly HashSet<string> BoolFields = new HashSet<string>
         {
-            nameof(YakimaTankSetupSettings.animateRoadWheels),
-            nameof(YakimaTankSetupSettings.invertLeftWheels),
-            nameof(YakimaTankSetupSettings.invertRightWheels)
+            nameof(YakimaTankSetupSettingsV0_8.animateRoadWheels),
+            nameof(YakimaTankSetupSettingsV0_8.invertLeftWheels),
+            nameof(YakimaTankSetupSettingsV0_8.invertRightWheels)
         };
 
         private static readonly HashSet<string> AssetFields = new HashSet<string>
         {
-            nameof(YakimaTankSetupSettings.engineLoopClip),
-            nameof(YakimaTankSetupSettings.fireClip),
-            nameof(YakimaTankSetupSettings.leftTrackClip),
-            nameof(YakimaTankSetupSettings.rightTrackClip),
-            nameof(YakimaTankSetupSettings.muzzleFlashPrefab),
-            nameof(YakimaTankSetupSettings.impactEffectPrefab),
-            nameof(YakimaTankSetupSettings.destroyedEffectPrefab),
-            nameof(YakimaTankSetupSettings.destroyedBurstPrefab)
+            nameof(YakimaTankSetupSettingsV0_8.engineLoopClip),
+            nameof(YakimaTankSetupSettingsV0_8.fireClip),
+            nameof(YakimaTankSetupSettingsV0_8.leftTrackClip),
+            nameof(YakimaTankSetupSettingsV0_8.rightTrackClip),
+            nameof(YakimaTankSetupSettingsV0_8.muzzleFlashPrefab),
+            nameof(YakimaTankSetupSettingsV0_8.impactEffectPrefab),
+            nameof(YakimaTankSetupSettingsV0_8.destroyedEffectPrefab),
+            nameof(YakimaTankSetupSettingsV0_8.destroyedBurstPrefab)
         };
 
         private static readonly HashSet<string> RendererFields = new HashSet<string>
         {
-            nameof(YakimaTankSetupSettings.leftTrackTarget),
-            nameof(YakimaTankSetupSettings.rightTrackTarget)
+            nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget),
+            nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget)
         };
 
         private static readonly HashSet<string> TransformArrayFields = new HashSet<string>
         {
-            nameof(YakimaTankSetupSettings.leftExtraWheels),
-            nameof(YakimaTankSetupSettings.rightExtraWheels)
+            nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels),
+            nameof(YakimaTankSetupSettingsV0_8.rightExtraWheels)
         };
 
         public static SettingsWriteResult Write(string settingsPath, SettingsRequest request)
@@ -135,7 +135,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
-            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(settingsPath);
+            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(settingsPath);
             bool creating = settings == null;
             if (creating && AssetDatabase.LoadMainAssetAtPath(settingsPath) != null)
             {
@@ -143,7 +143,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
-            YakimaTankSetupSettings target = creating ? ScriptableObject.CreateInstance<YakimaTankSetupSettings>() : settings;
+            YakimaTankSetupSettingsV0_8 target = creating ? ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>() : settings;
             GameObject model = target.modelPrefab;
             if (!string.IsNullOrEmpty(request.ModelPath))
             {
@@ -199,7 +199,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return result;
         }
 
-        private static void CollectModelReferences(SettingsRequest request, YakimaTankSetupSettings target, GameObject model, SettingsWriteResult result, List<Action> pending)
+        private static void CollectModelReferences(SettingsRequest request, YakimaTankSetupSettingsV0_8 target, GameObject model, SettingsWriteResult result, List<Action> pending)
         {
             // 砲塔と砲身は、要素を指す名前（turrets[0].turret）と、前からの TurretPath・BarrelPath のどちらでも書ける。
             // 書く所は同じ要素 0。両方で同じ所を指したら、どちらを採るかを決めずに断る。
@@ -365,7 +365,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void CollectValues(SettingsRequest request, YakimaTankSetupSettings target, SettingsWriteResult result, List<Action> pending)
+        private static void CollectValues(SettingsRequest request, YakimaTankSetupSettingsV0_8 target, SettingsWriteResult result, List<Action> pending)
         {
             foreach (KeyValuePair<string, object> pair in request.Values)
             {
@@ -388,7 +388,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void CollectAssets(SettingsRequest request, YakimaTankSetupSettings target, SettingsWriteResult result, List<Action> pending)
+        private static void CollectAssets(SettingsRequest request, YakimaTankSetupSettingsV0_8 target, SettingsWriteResult result, List<Action> pending)
         {
             foreach (KeyValuePair<string, SettingsAssetReference> pair in request.Assets)
             {
@@ -461,7 +461,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static FieldInfo SettingsField(string name)
         {
-            return typeof(YakimaTankSetupSettings).GetField(name, BindingFlags.Public | BindingFlags.Instance);
+            return typeof(YakimaTankSetupSettingsV0_8).GetField(name, BindingFlags.Public | BindingFlags.Instance);
         }
 
         private static bool TryConvert(object value, Type type, out object converted)

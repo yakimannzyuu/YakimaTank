@@ -4,11 +4,12 @@ using UnityEngine;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップの正本（ADR 0008）。モデルの対応は元のモデルのアセットの中のオブジェクトを指し、
-    /// シーンのインスタンスは指さない。生成物から逆算しない。
+    /// 旧設定（設定版7以下）の識別と案内だけに残す型（ADR 0011、リファクタ 2B）。
+    /// 新しい設定は <see cref="YakimaTankSetupSettingsV0_8"/> で作り直す。自動変換はしない。
+    /// 読み込みで版を進める移行・自動補完は止めた。項目は、旧アセットを開いて保存しても値が消えないよう、
+    /// 版7のまま凍結して残す（新しい項目は足さない）。編集・生成・配置・Play 保存の入口はこの型を受け付けない。
     /// </summary>
-    [CreateAssetMenu(fileName = "YakimaTankSetup", menuName = "YakimaTank/Setup Settings")]
-    public sealed class YakimaTankSetupSettings : ScriptableObject, ISerializationCallbackReceiver
+    public sealed class YakimaTankSetupSettings : ScriptableObject
     {
         public const int CurrentSchemaVersion = 7;
 
@@ -28,7 +29,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         [Tooltip("砲塔のリスト。今の版で生成できるのは 1 組だけ（要素 0）。2 組以上あっても、余分な組を自動では消さない")]
         public YakimaTankTurretEntry[] turrets = new YakimaTankTurretEntry[0];
 
-        /// <summary>版 6 までの砲塔。古いアセットを読むためだけに残す。読み込みで <see cref="turrets"/> の要素 0 へ移す。</summary>
+        /// <summary>版 6 までの砲塔。古いアセットを読むためだけに残す。旧設定では移さない（案内だけ）。</summary>
         [SerializeField, HideInInspector] internal Transform turret;
 
         /// <summary>版 6 までの砲身。<see cref="turret"/> と一緒に移す。</summary>
@@ -225,7 +226,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public Vector3 placementPosition;
         public Vector3 placementRotation;
 
-        /// <summary>0.7.0 の生成が使う砲塔（要素 0）。要素がなければ null。</summary>
+        /// <summary>砲塔のリストの要素 0。要素がなければ null。旧設定の参照用。</summary>
         public YakimaTankTurretEntry FirstTurret => turrets != null && turrets.Length > 0 ? turrets[0] : null;
 
         /// <summary>
@@ -253,54 +254,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             turrets[0].barrel = barrelValue;
         }
 
-        public void OnBeforeSerialize()
-        {
-        }
-
-        /// <summary>読み込んだときに今の版へ移す。書き戻しは、利用者が次に保存したとき。</summary>
-        public void OnAfterDeserialize()
-        {
-            schemaVersion = Migrate(schemaVersion);
-        }
-
-        // 砲塔の移し方は OnAfterDeserialize に置かない。そこでは Unity の API を呼べず、Editor では空の参照が
-        // 「偽の null」のオブジェクトになることがあるので、古いフィールドに参照があるかを C# の null で確かめられない。
-        // OnEnable は、読み込み・Reload・複製の後にメインスレッドで呼ばれ、Unity の null の判定が使える。
-        private void OnEnable()
-        {
-            MoveLegacyTurret();
-        }
-
-        /// <summary>
-        /// 版 6 までの <see cref="turret"/>・<see cref="barrel"/> を、<see cref="turrets"/> の要素 0（砲口は空）へ移し、古いフィールドを空にする。
-        /// 移すのは、古いフィールドのどちらかに参照があり、<see cref="turrets"/> が空のときだけ。版の番号では決めない。
-        /// 版は OnAfterDeserialize で先に 7 になり、移せずに古いフィールドを残したまま保存したアセットも、次に読んだときに移したいため。
-        /// 参照先が消えている（Missing）などで移せないときは、古いフィールドをそのまま残す（検証は「砲塔が 1 つでない」の Error）。
-        /// 書き戻しは版と同じく、利用者が次に保存したとき。
-        /// </summary>
-        internal void MoveLegacyTurret()
-        {
-            if ((turrets != null && turrets.Length > 0) || (turret == null && barrel == null))
-            {
-                return;
-            }
-
-            turrets = new[] { new YakimaTankTurretEntry { turret = turret, barrel = barrel } };
-            turret = null;
-            barrel = null;
-        }
-
-        /// <summary>
-        /// 版 1 → 2（座席と VR の項目）、版 2 → 3（同期の項目）、版 3 → 4（接触の項目）、版 4 → 5（砲塔・武器の項目）、版 5 → 6（HP・復活の項目）、
-        /// 版 6 → 7（演出の 25 項目と車両構成の 4 項目）：
-        /// 足した項目は、古いアセットに値がないので、読み込みで初期化子の既定値のまま残る。
-        /// 前からある値と参照は名前を変えていないので、そのまま読める。版だけを上げればよい。今より新しい版は変えない（検証で Error）。
-        /// 版 7 で砲塔のリストへ移した砲塔・砲身だけは、版を上げた後に <see cref="MoveLegacyTurret"/> が移す。
-        /// </summary>
-        public static int Migrate(int version)
-        {
-            return version >= 1 && version < CurrentSchemaVersion ? CurrentSchemaVersion : version;
-        }
     }
 
     /// <summary>砲塔のリストの要素。砲塔・武器の数値は要素に入れず、全砲塔で共通にする（設定の本体に置く）。</summary>

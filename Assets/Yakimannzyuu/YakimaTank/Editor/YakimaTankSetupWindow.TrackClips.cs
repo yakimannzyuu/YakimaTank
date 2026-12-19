@@ -9,7 +9,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 {
     public sealed partial class YakimaTankSetupWindow
     {
-        [SerializeField] private YakimaTankSetupSettings trackChoiceSettings;
+        [SerializeField] private YakimaTankSetupSettingsV0_8 trackChoiceSettings;
         [SerializeField] private GameObject trackChoiceModel;
         [SerializeReference] private YakimaTankTrackClipChoice leftTrackChoice;
         [SerializeReference] private YakimaTankTrackClipChoice rightTrackChoice;
@@ -58,12 +58,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             using (new EditorGUI.IndentLevelScope())
             {
                 var assigned = serialized.FindProperty(left ?
-                    nameof(YakimaTankSetupSettings.leftTrackClip) : nameof(YakimaTankSetupSettings.rightTrackClip));
+                    nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) : nameof(YakimaTankSetupSettingsV0_8.rightTrackClip));
                 EditorGUILayout.PropertyField(assigned, new GUIContent("割当済みクリップ"));
                 if (assigned.objectReferenceValue != null)
                 {
                     var playbackTarget = serialized.FindProperty(left ?
-                        nameof(YakimaTankSetupSettings.leftTrackTarget) : nameof(YakimaTankSetupSettings.rightTrackTarget));
+                        nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget) : nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget));
                     string[] playbackOptions = new[] { "クリップから解決" }
                         .Concat(candidates.Select(candidate => candidate.BindingPath)).ToArray();
                     int playback = candidates.ToList().FindIndex(candidate => candidate.Renderer == playbackTarget.objectReferenceValue) + 1;
@@ -80,7 +80,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     }
                 }
                 EditorGUILayout.PropertyField(serialized.FindProperty(left ?
-                    nameof(YakimaTankSetupSettings.leftTrackCycleMeters) : nameof(YakimaTankSetupSettings.rightTrackCycleMeters)),
+                    nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters) : nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters)),
                     new GUIContent("周期距離 (m)"));
 
                 if (stored?.model == null || !stored.model.SameAs(YakimaTankAssetIdentity.Of(settings.modelPrefab)))

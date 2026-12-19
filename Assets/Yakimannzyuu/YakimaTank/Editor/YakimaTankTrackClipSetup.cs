@@ -97,7 +97,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 前段の判定は <see cref="Apply"/> の通常経路（確認なし）に合わせる：
         /// すでにクリップがある側と、正規クリップがすでにある側は、前段では書かない。
         /// </summary>
-        internal static YakimaTankGenerationPlan PlanVehicle(YakimaTankSetupSettings settings,
+        internal static YakimaTankGenerationPlan PlanVehicle(YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
             string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
@@ -208,7 +208,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return YakimaTankGenerationPlan.Create(settings, frontStageWrites, extraDiagnostics);
         }
 
-        internal static SetupResult GenerateVehicle(YakimaTankSetupSettings settings, YakimaTankTrackClipChoice left,
+        internal static SetupResult GenerateVehicle(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipChoice left,
             YakimaTankTrackClipChoice right, out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
             AssetDatabase.SaveAssetIfDirty(settings);
@@ -219,7 +219,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         internal static List<string> Apply(
-            YakimaTankSetupSettings settings, YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
+            YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
             Func<string, bool> confirmOverwrite = null, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
             var messages = new List<string>();
@@ -335,7 +335,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static bool StillMatches(YakimaTankSetupSettings settings, YakimaTankTrackClipRecipe recipe, string root,
+        private static bool StillMatches(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipRecipe recipe, string root,
             YakimaTankTrackClipOutput expected, AnimationClip assigned, float cycle, float currentCycle)
         {
             var plan = YakimaTankTrackClipAssets.Plan(settings, recipe, expected.Side, root);
@@ -352,7 +352,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 candidate.Renderer.sharedMesh == mesh && candidate.Shapes.Count(shape => shape == choice.shape) == 1);
         }
 
-        private static YakimaTankTrackClipSaveResult ApplyChoices(YakimaTankSetupSettings settings,
+        private static YakimaTankTrackClipSaveResult ApplyChoices(YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe, Dictionary<Sides, YakimaTankTrackClipChoice> choices, string root)
         {
             var oldLeftTarget = settings.leftTrackTarget;

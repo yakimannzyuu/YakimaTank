@@ -398,7 +398,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return Place();
             UdonBehaviour effects = Part(typeof(Effects));
             Transform wheel = Read<Transform[]>(effects, nameof(Effects.leftRoadWheels))[0];
-            YakimaTankSetupSettings working = Working(w =>
+            YakimaTankSetupSettingsV0_8 working = Working(w =>
             {
                 w.animateRoadWheels = true;
                 w.leftWheelAxis = new Vector3(0f, 1f, 0f);
@@ -482,7 +482,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 TestWorkspace.TrackShape(TestWorkspace.GeneratedRightTrackPath, TestWorkspace.RightTrackShape));
             foreach (bool leftOnly in new[] { false, true })
             {
-                YakimaTankSetupSettings settings = workspace.CreateSettings(model, leftOnly ? "LeftOnlySettings" : "TracksSettings");
+                YakimaTankSetupSettingsV0_8 settings = workspace.CreateSettings(model, leftOnly ? "LeftOnlySettings" : "TracksSettings");
                 settings.outputPrefabPath = workspace.Folder + (leftOnly ? "/Generated/LeftOnly.prefab" : "/Generated/Tracks.prefab");
                 settings.leftTrackClip = left;
                 settings.rightTrackClip = leftOnly ? null : right;
@@ -497,7 +497,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 }
 
                 SetupDiagnostic unusable = result.Diagnostics.FirstOrDefault(d =>
-                    d.Field == nameof(YakimaTankSetupSettings.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettings.rightTrackClip));
+                    d.Field == nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettingsV0_8.rightTrackClip));
                 if (unusable != null)
                 {
                     throw new System.InvalidOperationException("履帯の試験の車両のクリップを使えません: " + unusable.Message);
@@ -514,10 +514,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         /// <summary>履帯の試験の車両の設定。leftOnly なら、右のクリップがない車両。</summary>
-        private static YakimaTankSetupSettings TrackSettings(bool leftOnly)
+        private static YakimaTankSetupSettingsV0_8 TrackSettings(bool leftOnly)
         {
             string path = new TestWorkspace(TrackWorkspaceName).Folder + (leftOnly ? "/LeftOnlySettings.asset" : "/TracksSettings.asset");
-            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(path);
             Assert.That(settings, Is.Not.Null, "履帯の試験の車両の設定がない（Setup で生成していない）: " + path);
             return settings;
         }

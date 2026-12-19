@@ -215,7 +215,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(result.Errors, Is.Empty);
             Assert.That(result.Succeeded, Is.True);
             Assert.That(result.Notes, Has.Count.EqualTo(1), "拾ったことを知らせる");
-            YakimaTankSetupSettings settings = TestWorkspace.Reload(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path));
+            YakimaTankSetupSettingsV0_8 settings = TestWorkspace.Reload(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(path));
             Assert.That(settings.modelPrefab, Is.SameAs(model));
             Assert.That(settings.leftWheels, Is.EqualTo(WheelsUnder(model, "LeftSuspension2", "LeftSuspension1")));
             Assert.That(settings.rightWheels, Is.EqualTo(WheelsUnder(model, "RightSuspension2", "RightSuspension1")));
@@ -226,11 +226,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             _workspace = new TestWorkspace();
             GameObject model = _workspace.CreateModel();
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(model);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(model);
             Transform[] leftBefore = settings.leftWheels.ToArray();
             Transform[] rightBefore = settings.rightWheels.ToArray();
             var request = new SettingsRequest { PickWheels = true };
-            request.Values[nameof(YakimaTankSetupSettings.mass)] = 1234.0;
+            request.Values[nameof(YakimaTankSetupSettingsV0_8.mass)] = 1234.0;
 
             SettingsWriteResult result = YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), request);
 

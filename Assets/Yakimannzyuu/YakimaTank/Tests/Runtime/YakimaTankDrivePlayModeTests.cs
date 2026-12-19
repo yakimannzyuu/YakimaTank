@@ -18,7 +18,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         {
             base.Setup();
             var workspace = new TestWorkspace(WorkspaceName);
-            YakimaTankSetupSettings settings = workspace.CreateSettings(workspace.CreateModel());
+            YakimaTankSetupSettingsV0_8 settings = workspace.CreateSettings(workspace.CreateModel());
 
             // 生成の値だけで輪が回ることを確かめるため、輪を回すにして生成する（設定の既定は回さない）。
             settings.animateRoadWheels = true;
@@ -37,9 +37,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             base.Cleanup();
         }
 
-        protected override YakimaTankSetupSettings LoadSettings()
+        protected override YakimaTankSetupSettingsV0_8 LoadSettings()
         {
-            return AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(new TestWorkspace(WorkspaceName).Folder + "/Settings.asset");
+            return AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(new TestWorkspace(WorkspaceName).Folder + "/Settings.asset");
         }
     }
 }

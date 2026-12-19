@@ -21,7 +21,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
     {
         private TestWorkspace _workspace;
         private GameObject _model;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
 
         [SetUp]
         public void SetUp()
@@ -94,7 +94,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             SetupResult result = YakimaTankSetupService.Generate(_settings);
 
             Assert.That(result.Succeeded, Is.False);
-            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(YakimaTankSetupSettings.outputPrefabPath)), Is.True);
+            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(YakimaTankSetupSettingsV0_8.outputPrefabPath)), Is.True);
             Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before));
         }
 
@@ -237,21 +237,19 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             SetupResult result = YakimaTankSetupService.Generate(_settings);
 
             Assert.That(result.Succeeded, Is.False);
-            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(YakimaTankSetupSettings.turrets)), Is.True);
+            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == nameof(YakimaTankSetupSettingsV0_8.turrets)), Is.True);
             Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null);
         }
 
         [Test]
-        public void 版6の形の設定から生成した車両は砲塔のリストの要素0から生成した車両と構成と参照が同じ()
+        public void 別出力へ再生成した車両は最初の出力と構成と参照が同じ()
         {
             string[] current = Describe(GenerateOrFail());
-            _settings.outputPrefabPath = _workspace.Folder + "/Generated/Legacy.prefab";
-            _settings = TestWorkspace.ReloadAsLegacyVersion(_settings, 6);
-            Assert.That(_settings.FirstTurret.turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)), "前提：要素 0 に移っている");
+            _settings.outputPrefabPath = _workspace.Folder + "/Generated/Other.prefab";
 
-            string[] legacy = Describe(GenerateOrFail());
+            string[] other = Describe(GenerateOrFail());
 
-            Assert.That(legacy, Is.EqualTo(current));
+            Assert.That(other, Is.EqualTo(current));
         }
 
         /// <summary>
@@ -584,7 +582,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void コライダー付きのモデルでは元のトリガーでないコライダーを生成Prefabの中で無効にし元のアセットは変えない()
         {
             GameObject withColliders = _workspace.CreateModel("ColliderTank", withColliders: true);
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(withColliders, "ColliderSettings");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(withColliders, "ColliderSettings");
             string before = TestWorkspace.Hash(AssetDatabase.GetAssetPath(withColliders));
 
             SetupResult result = YakimaTankSetupService.Generate(settings);
@@ -633,7 +631,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             Quaternion own = Quaternion.Euler(0f, 30f, 0f);
             GameObject rotated = _workspace.CreateModel("RotatedTank", own);
-            YakimaTankSetupSettings settings = _workspace.CreateSettings(rotated, "RotatedSettings");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(rotated, "RotatedSettings");
             settings.modelRotation = new Vector3(0f, 90f, 0f);
 
             SetupResult result = YakimaTankSetupService.Generate(settings);
@@ -826,7 +824,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 画面経由と直接生成で構成と診断とUdonの結線が一致し繰り返しても重ならない()
         {
-            YakimaTankSetupSettings screenSettings = _workspace.CreateSettings(_model, "ScreenSettings");
+            YakimaTankSetupSettingsV0_8 screenSettings = _workspace.CreateSettings(_model, "ScreenSettings");
             screenSettings.outputPrefabPath = _workspace.Folder + "/GeneratedScreen/Vehicle.prefab";
 
             SetupResult direct = YakimaTankSetupService.Generate(_settings);
@@ -973,7 +971,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(scene.rootCount, Is.EqualTo(rootsBefore), "成功時に開いているシーンへ一時オブジェクトが残る");
                 Assert.That(scene.isDirty, Is.False, "成功時に開いているシーンが未保存になる");
 
-                YakimaTankSetupSettings failing = _workspace.CreateSettings(_model, "FailingSettings");
+                YakimaTankSetupSettingsV0_8 failing = _workspace.CreateSettings(_model, "FailingSettings");
                 failing.outputPrefabPath = _workspace.Folder + "/GeneratedFailing/Vehicle.prefab";
                 YakimaTankSetupService.BeforeSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
                 SetupResult result = YakimaTankSetupService.Generate(failing);
@@ -1002,7 +1000,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 作業値を設定に保存してから生成し直すと値が再現する()
         {
             GenerateOrFail();
-            YakimaTankSetupSettings working = Object.Instantiate(_settings);
+            YakimaTankSetupSettingsV0_8 working = Object.Instantiate(_settings);
             try
             {
                 working.maxTurnRate = 45f;
@@ -1051,14 +1049,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 設定を替えると作業値は新しい設定から作り直し前の設定の値で上書きしない()
         {
-            YakimaTankSetupSettings other = _workspace.CreateSettings(_model, "OtherSettings");
+            YakimaTankSetupSettingsV0_8 other = _workspace.CreateSettings(_model, "OtherSettings");
             other.maxTurnRate = 20f;
             var working = new YakimaTankWorkingValues();
             try
             {
                 working.For(_settings).maxTurnRate = 45f;
 
-                YakimaTankSetupSettings forOther = working.For(other);
+                YakimaTankSetupSettingsV0_8 forOther = working.For(other);
                 YakimaTankPlayTuning.SaveWorkingValues(forOther, other);
 
                 Assert.That(forOther.maxTurnRate, Is.EqualTo(20f));
@@ -1078,7 +1076,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             long wheel = LocalId(Value<WheelCollider[]>(Vehicle(first), nameof(YakimaTankVehicle.leftWheels))[0]);
             long seat = LocalId(Udon<YakimaTankSeat>(first).gameObject);
             GameObject other = _workspace.CreateModel("OtherTank");
-            YakimaTankSetupSettings otherSettings = _workspace.CreateSettings(other, "OtherSettings");
+            YakimaTankSetupSettingsV0_8 otherSettings = _workspace.CreateSettings(other, "OtherSettings");
             YakimaTankRuntimeValues.Copy(_settings, otherSettings);
             _settings.modelPrefab = other;
             _settings.body = otherSettings.body;
@@ -1284,7 +1282,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             _settings.leftTrackCycleMeters = 1.5f;
             _settings.rightTrackCycleMeters = 2.5f;
             UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(GenerateOrFail());
-            var defaults = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var defaults = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
             try
             {
                 Assert.That(YakimaTankRuntimeValues.EffectsNames.Count, Is.EqualTo(13));
@@ -1333,7 +1331,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             return result.Diagnostics
                 .Where(d => d.Severity == SetupSeverity.Warning &&
-                            (d.Field == nameof(YakimaTankSetupSettings.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettings.rightTrackClip)))
+                            (d.Field == nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) || d.Field == nameof(YakimaTankSetupSettingsV0_8.rightTrackClip)))
                 .ToArray();
         }
 
@@ -1453,7 +1451,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(LeftTrackLayer(effects), Is.EqualTo(leftUsed ? 0 : -1), pass + "：左");
                 Assert.That(TrackState(TrackController(), 0).motion, Is.SameAs(leftUsed ? _leftClip : null), pass + "：使わない側の状態はクリップを持たない");
                 Assert.That(RightTrackLayer(effects), Is.EqualTo(1), pass + "：右");
-                Assert.That(TrackWarnings(result).Select(d => d.Field), Is.EqualTo(leftUsed ? new string[0] : new[] { nameof(YakimaTankSetupSettings.leftTrackClip) }), pass);
+                Assert.That(TrackWarnings(result).Select(d => d.Field), Is.EqualTo(leftUsed ? new string[0] : new[] { nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) }), pass);
             }
         }
 
@@ -1520,7 +1518,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(TrackState(TrackController(), 1).motion, Is.SameAs(_settings.rightTrackClip));
             Assert.That(prefab.GetComponent<Animator>().enabled, Is.True, "右を使うので有効");
             SetupDiagnostic[] warnings = TrackWarnings(result);
-            Assert.That(warnings.Select(d => d.Field), Is.EqualTo(new[] { nameof(YakimaTankSetupSettings.leftTrackClip) }), "左のクリップの Warning が 1 つ");
+            Assert.That(warnings.Select(d => d.Field), Is.EqualTo(new[] { nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) }), "左のクリップの Warning が 1 つ");
             Assert.That(warnings[0].Message, Does.StartWith("左の履帯のクリップを使えないので"));
         }
 
@@ -1585,7 +1583,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(TrackState(TrackController(), 1).motion, Is.Null);
             Assert.That(prefab.GetComponent<Animator>().enabled, Is.False);
             Assert.That(TrackWarnings(result).Select(d => d.Field),
-                Is.EquivalentTo(new[] { nameof(YakimaTankSetupSettings.leftTrackClip), nameof(YakimaTankSetupSettings.rightTrackClip) }));
+                Is.EquivalentTo(new[] { nameof(YakimaTankSetupSettingsV0_8.leftTrackClip), nameof(YakimaTankSetupSettingsV0_8.rightTrackClip) }));
         }
 
         [Test]
@@ -1662,7 +1660,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             Assert.That(result.Succeeded, Is.False);
             SetupDiagnostic error = result.Diagnostics.Single(d => d.Severity == SetupSeverity.Error);
-            Assert.That(error.Field, Is.EqualTo(nameof(YakimaTankSetupSettings.outputPrefabPath)));
+            Assert.That(error.Field, Is.EqualTo(nameof(YakimaTankSetupSettingsV0_8.outputPrefabPath)));
             Assert.That(error.Message, modelController ? Does.Contain("元のモデルの Controller") : Does.Contain("この出力 Prefab が使っていない"));
             Assert.That(TestWorkspace.Hash(TrackControllerPath), Is.EqualTo(before), "置き場所のファイルを変えない");
             Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null, "Prefab も作らない");
@@ -1959,7 +1957,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             GameObject burst = CreatePenginFixture("Explosion", "FX_GroundMedium");
 
             var created = YakimaTankSetupWindow.CreateSettingsAsset(_workspace.Folder + "/Prefilled.asset", _workspace.Folder);
-            YakimaTankSetupSettings saved = TestWorkspace.Reload(created);
+            YakimaTankSetupSettingsV0_8 saved = TestWorkspace.Reload(created);
 
             Assert.That(saved.muzzleFlashPrefab, Is.SameAs(flash));
             Assert.That(saved.impactEffectPrefab, Is.SameAs(impact));
@@ -1972,7 +1970,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 既定の演出の素材がなくても空欄の設定を作成できValidatorは空欄を許す()
         {
             var created = YakimaTankSetupWindow.CreateSettingsAsset(_workspace.Folder + "/Unfilled.asset", _workspace.Folder);
-            YakimaTankSetupSettings saved = TestWorkspace.Reload(created);
+            YakimaTankSetupSettingsV0_8 saved = TestWorkspace.Reload(created);
 
             Assert.That(new Object[] { saved.muzzleFlashPrefab, saved.impactEffectPrefab,
                 saved.destroyedEffectPrefab, saved.destroyedBurstPrefab, saved.fireClip }, Is.All.Null);
@@ -2009,7 +2007,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             AssertCombat(GenerateFromSavedSettings(), "空欄の着弾を追加したとき");
 
             var cleared = new SerializedObject(_settings);
-            cleared.FindProperty(nameof(YakimaTankSetupSettings.impactEffectPrefab)).objectReferenceValue = null;
+            cleared.FindProperty(nameof(YakimaTankSetupSettingsV0_8.impactEffectPrefab)).objectReferenceValue = null;
             cleared.ApplyModifiedProperties();
             SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(_settings, null, null, out _, root: _workspace.Folder);
             Assert.That(result.Succeeded, Is.True, result.Error);
@@ -2100,7 +2098,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             CombatMaterials materials = CreateCombatMaterials();
             UseCombat(materials, true, true, true, true, true);
-            YakimaTankSetupSettings other = _workspace.CreateSettings(_model, "OtherSettings");
+            YakimaTankSetupSettingsV0_8 other = _workspace.CreateSettings(_model, "OtherSettings");
             other.outputPrefabPath = _workspace.Folder + "/Generated/OtherVehicle.prefab";
             other.fireClip = _settings.fireClip;
             other.muzzleFlashPrefab = _settings.muzzleFlashPrefab;

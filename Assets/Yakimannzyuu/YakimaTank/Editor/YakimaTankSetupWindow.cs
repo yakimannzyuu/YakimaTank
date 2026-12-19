@@ -20,38 +20,38 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static readonly string[] SyncFieldNames = YakimaTankRuntimeValues.SyncNames.ToArray();
         private static readonly string[] ContactFieldNames = YakimaTankRuntimeValues.ContactNames.ToArray();
         // 1 発のダメージは武器の Udon が受けるが、ウィンドウでは「HP・復活」に並べる（仕様書 0.6.0 の 1.5）。
-        private static readonly string[] WeaponFieldNames = YakimaTankRuntimeValues.WeaponNames.Where(name => name != nameof(YakimaTankSetupSettings.damage)).ToArray();
+        private static readonly string[] WeaponFieldNames = YakimaTankRuntimeValues.WeaponNames.Where(name => name != nameof(YakimaTankSetupSettingsV0_8.damage)).ToArray();
 
         private static readonly string[] EffectsFieldNames = YakimaTankRuntimeValues.EffectsNames.ToArray();
 
         private const string PenginPrefabRoot = "Assets/PENGIN/PENGIN_ParticleFX/Prefabs";
         private static readonly (string Field, string Label, string PrefabPath)[] CombatEffectFields =
         {
-            (nameof(YakimaTankSetupSettings.muzzleFlashPrefab), "砲口の閃光", "OrdnanceVFX/FX_TankGunMuzzle.prefab"),
-            (nameof(YakimaTankSetupSettings.impactEffectPrefab), "着弾", "OrdnanceVFX/FX_TankShellImpact.prefab"),
-            (nameof(YakimaTankSetupSettings.destroyedEffectPrefab), "破壊されている間", "Fire/FX_SmolderingWreck.prefab"),
-            (nameof(YakimaTankSetupSettings.destroyedBurstPrefab), "破壊の瞬間", "Explosion/FX_GroundMedium.prefab")
+            (nameof(YakimaTankSetupSettingsV0_8.muzzleFlashPrefab), "砲口の閃光", "OrdnanceVFX/FX_TankGunMuzzle.prefab"),
+            (nameof(YakimaTankSetupSettingsV0_8.impactEffectPrefab), "着弾", "OrdnanceVFX/FX_TankShellImpact.prefab"),
+            (nameof(YakimaTankSetupSettingsV0_8.destroyedEffectPrefab), "破壊されている間", "Fire/FX_SmolderingWreck.prefab"),
+            (nameof(YakimaTankSetupSettingsV0_8.destroyedBurstPrefab), "破壊の瞬間", "Explosion/FX_GroundMedium.prefab")
         };
 
         private static readonly string[] LifeFieldNames =
         {
-            nameof(YakimaTankSetupSettings.maxHealth),
-            nameof(YakimaTankSetupSettings.damage),
-            nameof(YakimaTankSetupSettings.respawnDelay)
+            nameof(YakimaTankSetupSettingsV0_8.maxHealth),
+            nameof(YakimaTankSetupSettingsV0_8.damage),
+            nameof(YakimaTankSetupSettingsV0_8.respawnDelay)
         };
 
         private static readonly string[] SuspensionFieldNames =
         {
-            nameof(YakimaTankSetupSettings.wheelRadius),
-            nameof(YakimaTankSetupSettings.wheelMass),
-            nameof(YakimaTankSetupSettings.suspensionDistance),
-            nameof(YakimaTankSetupSettings.suspensionSpring),
-            nameof(YakimaTankSetupSettings.suspensionDamper),
-            nameof(YakimaTankSetupSettings.forwardFrictionStiffness),
-            nameof(YakimaTankSetupSettings.sidewaysFrictionStiffness)
+            nameof(YakimaTankSetupSettingsV0_8.wheelRadius),
+            nameof(YakimaTankSetupSettingsV0_8.wheelMass),
+            nameof(YakimaTankSetupSettingsV0_8.suspensionDistance),
+            nameof(YakimaTankSetupSettingsV0_8.suspensionSpring),
+            nameof(YakimaTankSetupSettingsV0_8.suspensionDamper),
+            nameof(YakimaTankSetupSettingsV0_8.forwardFrictionStiffness),
+            nameof(YakimaTankSetupSettingsV0_8.sidewaysFrictionStiffness)
         };
 
-        [SerializeField] private YakimaTankSetupSettings settings;
+        [SerializeField] private YakimaTankSetupSettingsV0_8 settings;
         [SerializeField] private Vector2 scroll;
         private readonly YakimaTankWorkingValues _working = new YakimaTankWorkingValues();
         private UdonBehaviour _target;
@@ -77,7 +77,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             scroll = EditorGUILayout.BeginScrollView(scroll);
-            settings = (YakimaTankSetupSettings)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettings), false);
+            if (Selection.activeObject is YakimaTankSetupSettings legacy)
+            {
+                EditorGUILayout.HelpBox(
+                    $"旧設定（設定版 {legacy.schemaVersion}）のため編集・生成はできません。自動変換も行いません。" +
+                    "新しい設定（設定版8）を作り、モデル対応と調整値を改めて入力してください。",
+                    MessageType.Warning);
+                if (GUILayout.Button("新しい設定アセットを作る"))
+                {
+                    CreateSettings();
+                }
+            }
+
+            settings = (YakimaTankSetupSettingsV0_8)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettingsV0_8), false);
             if (settings == null)
             {
                 if (GUILayout.Button("新しい設定アセットを作る"))
@@ -111,7 +123,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void CreateSettings()
         {
-            string path = EditorUtility.SaveFilePanelInProject("設定アセットを作る", "YakimaTankSetup", "asset", "保存先を選んでください");
+            string path = EditorUtility.SaveFilePanelInProject("設定アセットを作る", "YakimaTankSetupV0_8", "asset", "保存先を選んでください");
             if (string.IsNullOrEmpty(path))
             {
                 return;
@@ -120,9 +132,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             settings = CreateSettingsAsset(path);
         }
 
-        internal static YakimaTankSetupSettings CreateSettingsAsset(string path, string prefabRoot = PenginPrefabRoot)
+        internal static YakimaTankSetupSettingsV0_8 CreateSettingsAsset(string path, string prefabRoot = PenginPrefabRoot)
         {
-            var created = CreateInstance<YakimaTankSetupSettings>();
+            var created = CreateInstance<YakimaTankSetupSettingsV0_8>();
             var serialized = new SerializedObject(created);
             FillCombatEffectDefaults(serialized, prefabRoot);
             serialized.ApplyModifiedPropertiesWithoutUndo();
@@ -160,8 +172,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             var serialized = new SerializedObject(settings);
             serialized.Update();
             EditorGUILayout.LabelField("モデル", EditorStyles.boldLabel);
-            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettings.modelPrefab)));
-            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettings.modelRotation)));
+            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.modelPrefab)));
+            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.modelRotation)));
             serialized.ApplyModifiedProperties();
 
             if (settings.modelPrefab != null)
@@ -201,7 +213,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             EditorGUILayout.LabelField("出力", EditorStyles.boldLabel);
-            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettings.outputPrefabPath)));
+            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.outputPrefabPath)));
             serialized.ApplyModifiedProperties();
             if (string.IsNullOrEmpty(settings.outputPrefabPath) && settings.modelPrefab != null && GUILayout.Button("出力先を既定にする"))
             {
@@ -213,7 +225,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DrawCombatEffects(SerializedObject serialized)
         {
-            SerializedProperty fireClip = serialized.FindProperty(nameof(YakimaTankSetupSettings.fireClip));
+            SerializedProperty fireClip = serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.fireClip));
             EditorGUILayout.PropertyField(fireClip, new GUIContent("発射音", fireClip.tooltip));
             foreach (var field in CombatEffectFields)
             {
@@ -410,7 +422,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Play 中の調整（作業値。保存するまで設定には書かない）", EditorStyles.boldLabel);
-            YakimaTankSetupSettings working = _working.For(settings);
+            YakimaTankSetupSettingsV0_8 working = _working.For(settings);
             UdonBehaviour[] vehicles = FindObjectsOfType<UdonBehaviour>()
                 .Where(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == typeof(YakimaTankVehicle))
                 .ToArray();

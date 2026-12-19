@@ -31,7 +31,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         private static int LocalId => Networking.LocalPlayer.playerId;
 
         /// <summary>自分の車両の横に相手の車両を置き、シーンの車両の一覧（自分 0 番・相手 1 番）を作る。settings は <see cref="Place"/> と同じ。</summary>
-        private IEnumerator PlaceWithShooter(YakimaTankSetupSettings settings = null)
+        private IEnumerator PlaceWithShooter(YakimaTankSetupSettingsV0_8 settings = null)
         {
             yield return Place(withPlayer: true, settings);
             _other = YakimaTankPlayTuning.Spawn(_prefab, _vehicleRoot.transform.position + new Vector3(30f, 0f, 0f), _vehicleRoot.transform.rotation);

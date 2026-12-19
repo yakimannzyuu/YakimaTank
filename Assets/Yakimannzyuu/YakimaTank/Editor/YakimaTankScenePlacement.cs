@@ -77,7 +77,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return PlacementPrefix + placementId;
         }
 
-        public static PlacementResult Place(YakimaTankSetupSettings settings, Scene scene)
+        public static PlacementResult Place(YakimaTankSetupSettingsV0_8 settings, Scene scene)
         {
             var result = new PlacementResult();
             if (settings == null)
@@ -217,7 +217,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private sealed class FieldVehicle
         {
-            public YakimaTankSetupSettings Owner;
+            public YakimaTankSetupSettingsV0_8 Owner;
             public GameObject Prefab;
             public string Id;
             public string SlotName;
@@ -237,13 +237,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// これ → 全車両リセットのパネル → 一覧の確かめ（<see cref="YakimaTankSceneRegistry.Check"/>）の順に呼び、
         /// シーンの保存成功後に CommitFieldSettings を呼ぶ。
         /// </summary>
-        public static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettings a, YakimaTankSetupSettings b, Scene scene)
+        public static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettingsV0_8 a, YakimaTankSetupSettingsV0_8 b, Scene scene)
         {
             return PlaceFieldVehicles(a, b, scene, YakimaTankFieldLayout.CreateDefault());
         }
 
         /// <summary>枠の並びを差し替える入口。台数を 6 に固定しないことを試験で確かめるために分けてある。</summary>
-        internal static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettings a, YakimaTankSetupSettings b, Scene scene,
+        internal static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettingsV0_8 a, YakimaTankSetupSettingsV0_8 b, Scene scene,
             YakimaTankFieldLayout layout)
         {
             var result = new PlacementResult();
@@ -334,9 +334,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             // 設定ごとに生成 Prefab を一度だけ確かめる（同じ Prefab の枠で同じ競合を繰り返さない）。
-            var prefabs = new Dictionary<YakimaTankSetupSettings, GameObject>();
-            var boundsBySettings = new Dictionary<YakimaTankSetupSettings, Bounds>();
-            foreach (YakimaTankSetupSettings source in new[] { a, b })
+            var prefabs = new Dictionary<YakimaTankSetupSettingsV0_8, GameObject>();
+            var boundsBySettings = new Dictionary<YakimaTankSetupSettingsV0_8, Bounds>();
+            foreach (YakimaTankSetupSettingsV0_8 source in new[] { a, b })
             {
                 var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(source.outputPrefabPath);
                 if (prefab == null)
@@ -361,10 +361,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             var vehicles = new List<FieldVehicle>();
-            var owners = new HashSet<YakimaTankSetupSettings>();
+            var owners = new HashSet<YakimaTankSetupSettingsV0_8>();
             var ids = new HashSet<string>();
             var slotNames = new HashSet<string>();
-            var bases = new Dictionary<YakimaTankSetupSettings, string>();
+            var bases = new Dictionary<YakimaTankSetupSettingsV0_8, string>();
             foreach (var slot in layout.Slots)
             {
                 if (slot == null || string.IsNullOrEmpty(slot.Name) || !slotNames.Add(slot.Name))

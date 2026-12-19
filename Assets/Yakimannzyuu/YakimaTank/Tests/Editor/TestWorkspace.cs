@@ -165,18 +165,18 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         /// <summary><see cref="CreateRiggedModel"/> の対応を全部埋めた設定（砲塔と砲身は空の GameObject）。</summary>
-        public YakimaTankSetupSettings CreateRiggedSettings(GameObject model, string name = "RiggedSettings")
+        public YakimaTankSetupSettingsV0_8 CreateRiggedSettings(GameObject model, string name = "RiggedSettings")
         {
-            YakimaTankSetupSettings settings = CreateSettings(model, name);
+            YakimaTankSetupSettingsV0_8 settings = CreateSettings(model, name);
             settings.turrets = Turret(model.transform.Find("Armature/TurretPivot"), model.transform.Find("Armature/TurretPivot/GunPivot"));
             EditorUtility.SetDirty(settings);
             return settings;
         }
 
         /// <summary><see cref="CreateMeshlessParentModel"/> の対応を全部埋めた設定（砲身も対応させる）。</summary>
-        public YakimaTankSetupSettings CreateMeshlessParentSettings(GameObject model, string name = "MeshlessParentSettings")
+        public YakimaTankSetupSettingsV0_8 CreateMeshlessParentSettings(GameObject model, string name = "MeshlessParentSettings")
         {
-            YakimaTankSetupSettings settings = CreateSettings(model, name);
+            YakimaTankSetupSettingsV0_8 settings = CreateSettings(model, name);
             settings.body = model.transform.Find("Body");
             settings.turrets = Turret(model.transform.Find("Body/Turret"), model.transform.Find("Body/Turret/Barrel"));
             EditorUtility.SetDirty(settings);
@@ -374,9 +374,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         /// <summary>モデルの対応を全部埋めた設定。軽い車両の値にして、テストの時間内に動きが見えるようにする。</summary>
-        public YakimaTankSetupSettings CreateSettings(GameObject model, string name = "Settings")
+        public YakimaTankSetupSettingsV0_8 CreateSettings(GameObject model, string name = "Settings")
         {
-            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettings>();
+            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
             settings.modelPrefab = model;
             settings.body = model.transform.Find("Hull");
             settings.leftWheels = Children(model.transform.Find("Left"));
@@ -391,18 +391,6 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public static YakimaTankTurretEntry[] Turret(Transform turret, Transform barrel)
         {
             return new[] { new YakimaTankTurretEntry { turret = turret, barrel = barrel } };
-        }
-
-        /// <summary>
-        /// 砲塔のリストの要素 0 を、版 6 までの turret・barrel に戻し、砲塔のリストを空にする（保存すると版 6 の形の行になる）。
-        /// </summary>
-        public static void ToLegacyTurret(YakimaTankSetupSettings settings)
-        {
-            YakimaTankTurretEntry first = settings.FirstTurret;
-            settings.turret = first?.turret;
-            settings.barrel = first?.barrel;
-            settings.turrets = new YakimaTankTurretEntry[0];
-            EditorUtility.SetDirty(settings);
         }
 
         /// <summary>版 7 で足した演出の 25 項目（基本演出 SPEC 第 2 節）。</summary>
@@ -427,20 +415,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             new[] { "contactStopRate", "contactPushStrength", "contactMaxPushAcceleration" },
             new[] { "turretTurnRate", "gunTurnRate", "gunPitchMin", "gunPitchMax", "shellSpeed", "shellGravity", "shellLifetime", "reloadTime" },
             new[] { "maxHealth", "damage", "respawnDelay" },
-            AddedEffectsInVersion7.Concat(AddedStructureInVersion7).ToArray()
+            AddedEffectsInVersion7.Concat(AddedStructureInVersion7).ToArray(),
+            new string[0] // 版8は項目を足さず、型を替えて移行専用の turret・barrel を廃止した
         };
 
-        /// <summary>
-        /// 古い版のアセットを再現して読み直す。砲塔と砲身を版 6 までの行に戻し、その版より後に足した行を消し、版の番号を書き換える。
-        /// </summary>
-        public static YakimaTankSetupSettings ReloadAsLegacyVersion(YakimaTankSetupSettings settings, int version)
-        {
-            ToLegacyTurret(settings);
-            return ReloadAsVersion(settings, version, AddedInVersion.Skip(version + 1).SelectMany(names => names).ToArray());
-        }
-
         /// <summary>保存した設定のアセットから added の行を消し、版の番号を書き換えて、読み直す。</summary>
-        public static YakimaTankSetupSettings ReloadAsVersion(YakimaTankSetupSettings settings, int version, params string[] added)
+        public static YakimaTankSetupSettingsV0_8 ReloadAsVersion(YakimaTankSetupSettingsV0_8 settings, int version, params string[] added)
         {
             string path = Save(settings);
             RewriteAsVersion(path, version, added);
@@ -460,7 +440,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         /// <summary>利用者が保存したときと同じく、設定のアセットを書き出す。</summary>
-        public static string Save(YakimaTankSetupSettings settings)
+        public static string Save(YakimaTankSetupSettingsV0_8 settings)
         {
             EditorUtility.SetDirty(settings);
             AssetDatabase.SaveAssetIfDirty(settings);
@@ -468,12 +448,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         /// <summary>メモリの設定を捨て、ファイルから読み直す（保存はしない）。</summary>
-        public static YakimaTankSetupSettings Reload(YakimaTankSetupSettings settings)
+        public static YakimaTankSetupSettingsV0_8 Reload(YakimaTankSetupSettingsV0_8 settings)
         {
             string path = AssetDatabase.GetAssetPath(settings);
             Resources.UnloadAsset(settings);
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-            return AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+            return AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(path);
         }
 
         /// <summary>設定のアセットの、その項目の行か（配列の要素の中の行は含めない）。</summary>

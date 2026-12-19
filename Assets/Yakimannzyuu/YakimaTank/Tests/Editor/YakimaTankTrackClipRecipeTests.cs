@@ -29,7 +29,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         private TestWorkspace _workspace;
         private GameObject _model;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
         private YakimaTankTrackClipRecipe _recipe;
 
         private string Root => _workspace.Folder + "/TrackClips";
@@ -167,7 +167,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             string copyPath = _workspace.Folder + "/Copy.asset";
             Assert.That(AssetDatabase.CopyAsset(AssetDatabase.GetAssetPath(_settings), copyPath), Is.True);
-            var copy = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(copyPath);
+            var copy = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(copyPath);
             Assert.That(YakimaTankTrackClipRecipe.FolderFor(copy, Root), Is.Not.EqualTo(YakimaTankTrackClipRecipe.FolderFor(_settings, Root)));
             Assert.That(YakimaTankTrackClipRecipe.Find(copy, Root), Is.Null);
         }
@@ -176,7 +176,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 別の設定を指すレシピでは解かない()
         {
             Use(Sides.Left, ShapeA, ShapeB);
-            YakimaTankSetupSettings other = _workspace.CreateSettings(_model, "OtherSettings");
+            YakimaTankSetupSettingsV0_8 other = _workspace.CreateSettings(_model, "OtherSettings");
 
             AssertOnly(YakimaTankTrackClipGenerator.Resolve(other, _recipe, Sides.Left), Sides.Left, Problem.NotOwner, _settings.name);
         }

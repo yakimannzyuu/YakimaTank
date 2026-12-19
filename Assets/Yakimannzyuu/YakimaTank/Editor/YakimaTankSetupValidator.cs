@@ -74,11 +74,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>0.7.0 の生成が使う砲塔（要素 0）の砲塔・砲身の項目名。</summary>
-        public static readonly string TurretField = ElementField(nameof(YakimaTankSetupSettings.turrets), 0, nameof(YakimaTankTurretEntry.turret));
+        public static readonly string TurretField = ElementField(nameof(YakimaTankSetupSettingsV0_8.turrets), 0, nameof(YakimaTankTurretEntry.turret));
 
-        public static readonly string BarrelField = ElementField(nameof(YakimaTankSetupSettings.turrets), 0, nameof(YakimaTankTurretEntry.barrel));
+        public static readonly string BarrelField = ElementField(nameof(YakimaTankSetupSettingsV0_8.turrets), 0, nameof(YakimaTankTurretEntry.barrel));
 
-        public static List<SetupDiagnostic> Validate(YakimaTankSetupSettings settings)
+        public static List<SetupDiagnostic> Validate(YakimaTankSetupSettingsV0_8 settings)
         {
             var diagnostics = new List<SetupDiagnostic>();
             void Error(string field, string message) => diagnostics.Add(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = field, Message = message });
@@ -92,9 +92,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return diagnostics;
             }
 
-            if (settings.schemaVersion != YakimaTankSetupSettings.CurrentSchemaVersion)
+            if (settings.schemaVersion != YakimaTankSetupSettingsV0_8.CurrentSchemaVersion)
             {
-                Error(nameof(settings.schemaVersion), $"設定の版 {settings.schemaVersion} は、この版の YakimaTank（{YakimaTankSetupSettings.CurrentSchemaVersion}）では読めません。");
+                Error(nameof(settings.schemaVersion), $"設定の版 {settings.schemaVersion} は、この版の YakimaTank（設定版 {YakimaTankSetupSettingsV0_8.CurrentSchemaVersion}）では読めません。自動変換は行いません。新しい設定を作り直してください。");
                 return diagnostics;
             }
 
@@ -114,7 +114,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 車両構成（駆動方式・砲塔の数・座席のロール・装甲）。設定には入るが、今の版で生成できるのは既定の形だけ（FX-STR-01）。
         /// 0.7.0 の画面に出さない項目なので、理由を分けて、修正先へ結び付けられるようにする。
         /// </summary>
-        private static void ValidateStructure(YakimaTankSetupSettings settings, Action<SetupSeverity, SetupDiagnosticReason, string, string> add)
+        private static void ValidateStructure(YakimaTankSetupSettingsV0_8 settings, Action<SetupSeverity, SetupDiagnosticReason, string, string> add)
         {
             if (settings.driveType != YakimaTankDriveType.WheelCollider)
             {
@@ -165,7 +165,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return diagnostics.Any(d => d.Severity == SetupSeverity.Error);
         }
 
-        private static void ValidateModel(YakimaTankSetupSettings settings, System.Action<string, string> error, System.Action<string, string> warning)
+        private static void ValidateModel(YakimaTankSetupSettingsV0_8 settings, System.Action<string, string> error, System.Action<string, string> warning)
         {
             GameObject model = settings.modelPrefab;
             if (model == null)
@@ -306,7 +306,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return transform != null && AssetDatabase.GetAssetPath(transform) == modelPath && transform.root == model.transform;
         }
 
-        private static void ValidateValues(YakimaTankSetupSettings settings, System.Action<string, string> error)
+        private static void ValidateValues(YakimaTankSetupSettingsV0_8 settings, System.Action<string, string> error)
         {
             void Positive(string field, float value)
             {
@@ -396,7 +396,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return !float.IsNaN(value) && !float.IsInfinity(value);
         }
 
-        private static void ValidateOutput(YakimaTankSetupSettings settings, System.Action<string, string> error)
+        private static void ValidateOutput(YakimaTankSetupSettingsV0_8 settings, System.Action<string, string> error)
         {
             string path = settings.outputPrefabPath ?? string.Empty;
             if (!path.StartsWith("Assets/") || !path.EndsWith(".prefab") || path.Length <= "Assets/.prefab".Length)

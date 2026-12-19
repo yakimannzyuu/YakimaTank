@@ -552,7 +552,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             }
 
             var workspace = new TestWorkspace(FireWorkspaceName);
-            YakimaTankSetupSettings settings = workspace.CreateSettings(workspace.CreateModel());
+            YakimaTankSetupSettingsV0_8 settings = workspace.CreateSettings(workspace.CreateModel());
             settings.muzzleFlashPrefab = workspace.CreateEffectPrefab("MuzzleFlash");
             settings.fireClip = workspace.CreateAudioClip("Fire", FireClipSeconds);
             AudioClip impactClip = workspace.CreateAudioClip("ImpactSound", ImpactClipSeconds);
@@ -585,10 +585,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             _fireVehicleGenerated = false;
         }
 
-        private static YakimaTankSetupSettings FireSettings()
+        private static YakimaTankSetupSettingsV0_8 FireSettings()
         {
             string path = new TestWorkspace(FireWorkspaceName).Folder + "/Settings.asset";
-            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path);
+            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(path);
             Assert.That(settings, Is.Not.Null, "発砲の試験の車両の設定がない（Setup で生成していない）: " + path);
             return settings;
         }

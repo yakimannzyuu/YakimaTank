@@ -225,12 +225,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        public static SkinnedMeshRenderer Target(YakimaTankSetupSettings settings, YakimaTankTrackSides side)
+        public static SkinnedMeshRenderer Target(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackSides side)
         {
             return side == YakimaTankTrackSides.Left ? settings.leftTrackTarget : settings.rightTrackTarget;
         }
 
-        public static AnimationClip Clip(YakimaTankSetupSettings settings, YakimaTankTrackSides side)
+        public static AnimationClip Clip(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackSides side)
         {
             return side == YakimaTankTrackSides.Left ? settings.leftTrackClip : settings.rightTrackClip;
         }
@@ -314,7 +314,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 利用者が確かめた今のモデル・対象・メッシュを、レシピの側に記録する（メモリだけ。保存しない）。
         /// シェイプとポーズは変えない。
         /// </summary>
-        public static void Confirm(YakimaTankSetupSettings settings, YakimaTankTrackClipRecipe recipe, YakimaTankTrackSides sides)
+        public static void Confirm(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipRecipe recipe, YakimaTankTrackSides sides)
         {
             foreach (YakimaTankTrackSides side in Each(sides))
             {
@@ -333,7 +333,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 反対側が clearing（同じ操作で参照を外す側）に入っていれば、そのクリップは照合しない。
         /// </summary>
         public static YakimaTankTrackClipResolution Resolve(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe,
             YakimaTankTrackSides sides,
             YakimaTankTrackSides clearing = YakimaTankTrackSides.None)
@@ -402,7 +402,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 途中で例外が出れば、組み立てたクリップを捨ててから例外をそのまま投げる。clearing は <see cref="Resolve"/> と同じで、結果にも残す。
         /// </summary>
         public static YakimaTankTrackClipBuild Build(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipRecipe recipe,
             YakimaTankTrackSides sides,
             YakimaTankTrackSides clearing = YakimaTankTrackSides.None)
@@ -481,7 +481,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 今の元のモデルを生成車両の形（ルートの子 Model）に置くと、どの書き込み先もその側の今の対象のシェイプに結び付き、
         /// 左右、または作る側と反対側に割り当て済みのクリップで重ならない（反対側が組み立ての結果の Clearing に入っていれば照合しない）。
         /// </summary>
-        public static List<YakimaTankTrackClipDiagnostic> CheckClips(YakimaTankSetupSettings settings, YakimaTankTrackClipBuild build)
+        public static List<YakimaTankTrackClipDiagnostic> CheckClips(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipBuild build)
         {
             if (settings == null)
             {
@@ -541,7 +541,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         private static void CheckTargets(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             IReadOnlyList<YakimaTankTrackClipPlan> plans,
             Action<YakimaTankTrackSides, YakimaTankTrackClipProblem, string> add)
         {
@@ -597,7 +597,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         private static YakimaTankTrackClipPlan ResolveSide(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             YakimaTankTrackClipSideRecipe input,
             YakimaTankTrackSides side,
             Action<YakimaTankTrackSides, YakimaTankTrackClipProblem, string> add)
@@ -777,7 +777,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 解く前の入力（Resolve）と、組み立てたクリップ（CheckClips）の両方に使う。
         /// </summary>
         private static void CheckOverlap(
-            YakimaTankSetupSettings settings,
+            YakimaTankSetupSettingsV0_8 settings,
             IReadOnlyList<(YakimaTankTrackSides side, EditorCurveBinding[] bindings)> made,
             YakimaTankTrackSides clearing,
             Action<YakimaTankTrackSides, YakimaTankTrackClipProblem, string> add)

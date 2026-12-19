@@ -21,7 +21,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private const string BlueprintId = "wrld_00000000-0000-0000-0000-000000000000";
 
         private TestWorkspace _workspace;
-        private YakimaTankSetupSettings _settings;
+        private YakimaTankSetupSettingsV0_8 _settings;
         private Scene _scene;
         private Transform _spawn;
 
@@ -134,8 +134,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             string secondPath = AssetDatabase.GetAssetPath(second);
             yield return TestWorkspace.WaitForDelayCalls();
             _scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
-            _settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(firstPath);
-            second = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(secondPath);
+            _settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(firstPath);
+            second = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(secondPath);
             var reload = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
             Assert.That(reload.Succeeded, Is.True, reload.Error);
             Assert.That(reload.Changes, Is.Empty);
@@ -486,9 +486,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         /// <summary>同じ生成 Prefab を、違う位置と向きで count 台置く設定。1 台目は SetUp の設定。</summary>
-        private List<YakimaTankSetupSettings> SettingsAtPoses(int count)
+        private List<YakimaTankSetupSettingsV0_8> SettingsAtPoses(int count)
         {
-            var all = new List<YakimaTankSetupSettings> { _settings };
+            var all = new List<YakimaTankSetupSettingsV0_8> { _settings };
             for (int i = 1; i < count; i++)
             {
                 all.Add(_workspace.CreateSettings(_settings.modelPrefab, "Settings" + i));
@@ -533,8 +533,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [UnityTest]
         public IEnumerator 同じPrefabを違う位置と向きで置くと各車両に開始姿勢が記録され保存と再読込と再生成2回で位置と回転と順番と台数が変わらない([Values(2, 6)] int count)
         {
-            List<YakimaTankSetupSettings> all = SettingsAtPoses(count);
-            foreach (YakimaTankSetupSettings settings in all)
+            List<YakimaTankSetupSettingsV0_8> all = SettingsAtPoses(count);
+            foreach (YakimaTankSetupSettingsV0_8 settings in all)
             {
                 PlacementResult placed = YakimaTankScenePlacement.Place(settings, _scene);
                 Assert.That(placed.Succeeded, Is.True, placed.Error);
@@ -556,11 +556,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             for (int round = 1; round <= 2; round++)
             {
-                SetupResult generated = YakimaTankSetupService.Generate(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(paths[0]));
+                SetupResult generated = YakimaTankSetupService.Generate(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(paths[0]));
                 Assert.That(generated.Succeeded, Is.True, generated.Error);
                 foreach (string path in paths)
                 {
-                    PlacementResult again = YakimaTankScenePlacement.Place(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path), _scene);
+                    PlacementResult again = YakimaTankScenePlacement.Place(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(path), _scene);
                     Assert.That(again.Succeeded, Is.True, $"再生成 {round} 回目の更新：{again.Error} {string.Join(" / ", again.Conflicts)}");
                     Assert.That(again.Created, Is.False);
                 }
@@ -962,10 +962,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [UnityTest]
         public IEnumerator 全車両リセットのパネルは違う登録順と姿勢の車両で置いても再生成2回と保存再読込で1枚のまま全部の参照が有効([Values(2, 6)] int count)
         {
-            List<YakimaTankSetupSettings> all = SettingsAtPoses(count);
+            List<YakimaTankSetupSettingsV0_8> all = SettingsAtPoses(count);
 
             // 一覧の順（置いた順）を、設定と位置の順の逆にする。
-            foreach (YakimaTankSetupSettings settings in Enumerable.Reverse(all))
+            foreach (YakimaTankSetupSettingsV0_8 settings in Enumerable.Reverse(all))
             {
                 PlacementResult placed = YakimaTankScenePlacement.Place(settings, _scene);
                 Assert.That(placed.Succeeded, Is.True, placed.Error);
@@ -990,11 +990,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             for (int round = 1; round <= 2; round++)
             {
-                SetupResult generated = YakimaTankSetupService.Generate(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(paths[0]));
+                SetupResult generated = YakimaTankSetupService.Generate(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(paths[0]));
                 Assert.That(generated.Succeeded, Is.True, generated.Error);
                 foreach (string path in paths)
                 {
-                    PlacementResult again = YakimaTankScenePlacement.Place(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettings>(path), _scene);
+                    PlacementResult again = YakimaTankScenePlacement.Place(AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(path), _scene);
                     Assert.That(again.Succeeded, Is.True, $"再生成 {round} 回目の配置：{again.Error} {string.Join(" / ", again.Conflicts)}");
                 }
 
@@ -1095,7 +1095,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
         // ---- 6 台配置（PlaceFieldVehicles。単一設定の入口は廃止し、厳しい事前チェックと試験観点を取り込んだ） ----
 
-        private YakimaTankSetupSettings SecondSettings()
+        private YakimaTankSetupSettingsV0_8 SecondSettings()
         {
             var second = _workspace.CreateSettings(_settings.modelPrefab, "Second");
             second.outputPrefabPath = _settings.outputPrefabPath;
@@ -1133,7 +1133,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             return layout;
         }
 
-        private PlacementResult PlaceFleet(YakimaTankSetupSettings second, YakimaTankFieldLayout layout = null)
+        private PlacementResult PlaceFleet(YakimaTankSetupSettingsV0_8 second, YakimaTankFieldLayout layout = null)
         {
             Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True, "前提：フィールドがある");
             PlacementResult result = layout == null
@@ -1176,7 +1176,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 初回は2設定で両軍3台ずつを置きパネルと一覧を枠順にし二回目は変更なし()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
 
             Assert.That(VehicleCount(), Is.EqualTo(6));
@@ -1198,7 +1198,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 競合があれば欠けた枠も作らず何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             Object.DestroyImmediate(Holder(second.placementId + "_B3").gameObject);
             new GameObject("Extra").transform.SetParent(Holder(_settings.placementId), false);
@@ -1219,7 +1219,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 管理の外の車両があれば何も作らずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             Assert.That(YakimaTankFieldPlacement.Ensure(_scene).Succeeded, Is.True, "前提：フィールドがある");
             var unmanaged = (GameObject)PrefabUtility.InstantiatePrefab(
                 AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), _scene);
@@ -1237,7 +1237,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 同期のない車両も管理外として止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             UdonSharpUndo.AddComponent<YakimaTankVehicle>(new GameObject("SyncLess"));
             string before = FleetSnapshot();
@@ -1253,7 +1253,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 枠の入れ物が重なっていれば何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             Transform duplicate = Object.Instantiate(Holder(_settings.placementId).gameObject, ManagedRoot()).transform;
             duplicate.name = Holder(_settings.placementId).name;
@@ -1269,7 +1269,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 対応枠のない入れ物があれば何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             var extra = new GameObject(YakimaTankScenePlacement.ContainerName("legacy")).transform;
             extra.SetParent(ManagedRoot(), false);
@@ -1289,7 +1289,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 枠の中が別のPrefabなら何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             Transform holder = Holder(_settings.placementId + "_A2");
             GameObject vehicle = holder.Cast<Transform>().Select(t => t.gameObject)
@@ -1310,7 +1310,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 非表示の入れ物やパネルがあれば何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             Transform holder = Holder(_settings.placementId + "_A2");
             holder.gameObject.SetActive(false);
@@ -1336,7 +1336,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void パネルの大きさが手で変えられていれば何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             GameObject panel = Holder(_settings.placementId).Cast<Transform>().Select(t => t.gameObject)
                 .Single(g => YakimaTankDebugPanelPlacement.IsPanel(g));
@@ -1354,7 +1354,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 一覧が2個あれば何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             UdonSharpUndo.AddComponent<YakimaTankVehicleRegistry>(new GameObject("ExtraRegistry"));
             string before = FleetSnapshot();
@@ -1370,7 +1370,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 枠が2台でも台数を固定せずに置ける()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             YakimaTankFieldLayout two = LayoutWithSlots(
                 new YakimaTankFieldSlot { Name = "X1", Team = YakimaTankFieldTeam.A, Position = new Vector2(-10f, -48f), Yaw = 0f },
                 new YakimaTankFieldSlot { Name = "Y1", Team = YakimaTankFieldTeam.B, Position = new Vector2(10f, 48f), Yaw = 180f });
@@ -1382,7 +1382,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 枠が7台でも台数を固定せずに置ける()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             YakimaTankFieldSlot[] slots = Enumerable.Range(0, 7).Select(i => new YakimaTankFieldSlot
             {
                 Name = (i < 4 ? "A" : "B") + (i % 4 + 1),
@@ -1399,7 +1399,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 配置の枠を動かすと先頭車以外も追随する()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             YakimaTankFieldLayout before = LayoutWithSlots(
                 new YakimaTankFieldSlot { Name = "X1", Team = YakimaTankFieldTeam.A, Position = new Vector2(-10f, -48f), Yaw = 0f },
                 new YakimaTankFieldSlot { Name = "X2", Team = YakimaTankFieldTeam.A, Position = new Vector2(0f, -48f), Yaw = 0f },
@@ -1425,7 +1425,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 生成し直して再実行しても6台とパネルと一覧順が保たれる()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             List<YakimaTankVehicleSync> vehicles = YakimaTankSceneRegistry.FindVehicles(_scene);
             List<GameObject> panels = ManagedRoot().GetComponentsInChildren<Transform>(true)
@@ -1462,7 +1462,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 別の車両を指すパネルがあれば何も変えずに止める()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             Transform holder = Holder(_settings.placementId + "_A2");
             GameObject panel = holder.Cast<Transform>().Select(t => t.gameObject)
@@ -1513,7 +1513,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void フィールドとリセットパネルを含む更新を2回しても2回目は変更なし()
         {
-            YakimaTankSetupSettings second = SecondSettings();
+            YakimaTankSetupSettingsV0_8 second = SecondSettings();
             PlaceFleet(second);
             ResetPanelResult panel = YakimaTankResetPanelPlacement.Ensure(_scene);
             Assert.That(panel.Succeeded, Is.True, panel.Error + " " + string.Join(" / ", panel.Problems));
