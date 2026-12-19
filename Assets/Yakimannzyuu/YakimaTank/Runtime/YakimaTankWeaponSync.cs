@@ -272,11 +272,7 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         private void _TakeResetBaseline()
         {
-            if (resetApplied < 0)
-            {
-                resetApplied = 0;
-            }
-
+            resetApplied = YakimaTankResetController.ResetBaseline(resetApplied);
             resetApplying = resetApplied;
         }
 
@@ -336,12 +332,13 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>初期化を終えたときに呼ぶ（_CheckReset が角度・装填を戻した直後）。始めた R を適用済みにして、角度・装填と同じ送信で送る。所有権を失っていたら書かない。</summary>
         public void _CompleteReset()
         {
-            if (!isOwnerMode || !_IsLocalOwner() || resetApplying <= resetApplied)
+            int completed = YakimaTankResetController.CompletedResetApplied(isOwnerMode, _IsLocalOwner(), resetApplying, resetApplied);
+            if (completed == resetApplied)
             {
                 return;
             }
 
-            resetApplied = resetApplying;
+            resetApplied = completed;
             _pendingSend = true;
         }
 
