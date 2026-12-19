@@ -322,7 +322,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("検証"))
             {
-                Show(YakimaTankSetupValidator.Validate(settings), null);
+                // 生成前表示は、Editor 連携の事前確認と同じ共通生成計画を見る（何も書かない）。
+                YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(
+                    settings, _leftTrackSelection, _rightTrackSelection);
+                Show(plan.Diagnostics, null, plan);
             }
 
             if (GUILayout.Button("生成"))
@@ -372,13 +375,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private void Show(IEnumerable<SetupDiagnostic> diagnostics, SetupResult result)
+        private void Show(IEnumerable<SetupDiagnostic> diagnostics, SetupResult result,
+            YakimaTankGenerationPlan plan = null)
         {
             _messages.Clear();
             _messages.AddRange(diagnostics.Select(d => $"{d.Severity} {d.Field}: {d.Message}"));
             if (result == null)
             {
                 _messages.Add(_messages.Any(m => m.StartsWith("Error")) ? "検証：Error があります。" : "検証：生成できます。");
+                if (plan != null)
+                {
+                    _messages.Add(plan.CanWrite
+                        ? $"計画：書き込めます（出力先 {plan.OutputPath}、既存 {(plan.OutputExists ? "あり" : "なし")}）。" +
+                          $"前段で書く：{string.Join(", ", plan.FrontStageWrites)}。" +
+                          $"作る：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Create).Select(c => c.Path))}。" +
+                          $"更新する：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Update).Select(c => c.Path))}。" +
+                          $"消す：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Remove).Select(c => c.Path))}。"
+                        : $"計画：書き込み不可（競合 {string.Join(", ", plan.Conflicts)}）。");
+                }
+
                 return;
             }
 

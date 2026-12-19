@@ -102,6 +102,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>テストで「控えから戻す直前」に失敗させ、復元失敗を成功扱いしないことを確かめるための口。引数は戻す対象のアセットのパス。</summary>
         internal static Action<string> BeforeRestoreForTests;
 
+        /// <summary>
+        /// 生成の実行前の計画を作る（何も書かない）。画面の生成前表示と Editor 連携の事前確認は、同じ計画を見る。
+        /// 画面経由の前段（設定保存・履帯クリップ適用）も含める場合は
+        /// <see cref="YakimaTankTrackClipSetup.PlanVehicle"/> を使う。
+        /// </summary>
+        internal static YakimaTankGenerationPlan Plan(YakimaTankSetupSettings settings)
+        {
+            return YakimaTankGenerationPlan.Create(settings);
+        }
+
         public static SetupResult Generate(YakimaTankSetupSettings settings)
         {
             var result = new SetupResult { OutputPath = settings != null ? settings.outputPrefabPath : null };

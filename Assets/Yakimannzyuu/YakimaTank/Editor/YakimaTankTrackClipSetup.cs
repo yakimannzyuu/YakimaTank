@@ -89,6 +89,125 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return left != right && left == (side == Sides.Left) && words.Any(TrackWords.Contains);
         }
 
+        /// <summary>
+        /// 画面経由の生成（<see cref="GenerateVehicle"/>）の実行前の計画を作る（何も書かない）。
+        /// 前段で書き込むもの（設定の保存、履帯クリップ素材とレシピ、設定への割当）を
+        /// <see cref="YakimaTankGenerationPlan.FrontStageWrites"/> に分け、生成本体の候補は
+        /// 直接生成の計画（<see cref="YakimaTankSetupService.Plan"/>）と同じ判定で作る。
+        /// 前段の判定は <see cref="Apply"/> の通常経路（確認なし）に合わせる：
+        /// すでにクリップがある側と、正規クリップがすでにある側は、前段では書かない。
+        /// </summary>
+        internal static YakimaTankGenerationPlan PlanVehicle(YakimaTankSetupSettings settings,
+            YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
+            string root = YakimaTankTrackClipRecipe.OutputRoot)
+        {
+            var frontStageWrites = new List<YakimaTankGenerationChange>();
+            var extraDiagnostics = new List<SetupDiagnostic>();
+
+            if (settings != null && EditorUtility.IsDirty(settings))
+            {
+                frontStageWrites.Add(new YakimaTankGenerationChange(
+                    YakimaTankGenerationChangeKind.Update, YakimaTankGenerationTargetKind.Settings,
+                    AssetDatabase.GetAssetPath(settings)));
+            }
+
+            // GenerateVehicle と同じく、検証に Error があれば前段の履帯クリップ適用はしない。
+            bool hasErrors = YakimaTankSetupValidator.HasErrors(
+                YakimaTankSetupValidator.Validate(settings));
+            if (settings != null && !hasErrors)
+            {
+                var candidates = Candidates(settings.modelPrefab);
+                YakimaTankTrackClipRecipe recipe = YakimaTankTrackClipRecipe.Find(settings, root);
+                bool temporary = recipe == null;
+                if (temporary)
+                {
+                    recipe = YakimaTankTrackClipRecipe.CreateFor(settings);
+                }
+
+                try
+                {
+                    bool assignsSettings = false;
+                    foreach (Sides side in YakimaTankTrackClipGenerator.Each(Sides.Both))
+                    {
+                        var clip = YakimaTankTrackClipGenerator.Clip(settings, side);
+                        var choice = side == Sides.Left ? left : right;
+                        if (clip != null || string.IsNullOrEmpty(choice?.shape))
+                        {
+                            continue;
+                        }
+
+                        string label = YakimaTankTrackClipGenerator.Label(side);
+                        string field = side == Sides.Left
+                            ? nameof(settings.leftTrackClip)
+                            : nameof(settings.rightTrackClip);
+                        var candidate = candidates.FirstOrDefault(item => item.Renderer == choice.target);
+                        if (candidate == null || candidate.Shapes.Count(shape => shape == choice.shape) != 1)
+                        {
+                            extraDiagnostics.Add(new SetupDiagnostic
+                            {
+                                Severity = SetupSeverity.Warning,
+                                Field = field,
+                                Message = $"{label}の履帯の対象とシェイプを選び直してください。"
+                            });
+                            continue;
+                        }
+
+                        var outputPlan = YakimaTankTrackClipAssets.Plan(settings, recipe, side, root);
+                        if (!outputPlan.Succeeded)
+                        {
+                            extraDiagnostics.AddRange(outputPlan.Diagnostics.Select(item => new SetupDiagnostic
+                            {
+                                Severity = SetupSeverity.Warning,
+                                Field = field,
+                                Message = item.Message
+                            }));
+                            continue;
+                        }
+
+                        var output = outputPlan.Output(side);
+                        if (output.Write == YakimaTankTrackClipWrite.Overwrite)
+                        {
+                            extraDiagnostics.Add(new SetupDiagnostic
+                            {
+                                Severity = SetupSeverity.Warning,
+                                Field = field,
+                                Message = $"{label}の履帯の正規クリップがすでにあります。履帯欄から明示的に作成・再生成できます。"
+                            });
+                            continue;
+                        }
+
+                        frontStageWrites.Add(new YakimaTankGenerationChange(
+                            YakimaTankGenerationChangeKind.Create,
+                            YakimaTankGenerationTargetKind.TrackClip, output.Path));
+                        assignsSettings = true;
+                    }
+
+                    if (assignsSettings)
+                    {
+                        string recipePath = YakimaTankTrackClipRecipe.PathFor(settings, root);
+                        frontStageWrites.Add(new YakimaTankGenerationChange(
+                            AssetDatabase.LoadMainAssetAtPath(recipePath) != null
+                                ? YakimaTankGenerationChangeKind.Update
+                                : YakimaTankGenerationChangeKind.Create,
+                            YakimaTankGenerationTargetKind.TrackRecipe, recipePath));
+                        frontStageWrites.Add(new YakimaTankGenerationChange(
+                            YakimaTankGenerationChangeKind.Update,
+                            YakimaTankGenerationTargetKind.Settings,
+                            AssetDatabase.GetAssetPath(settings)));
+                    }
+                }
+                finally
+                {
+                    if (temporary)
+                    {
+                        Object.DestroyImmediate(recipe);
+                    }
+                }
+            }
+
+            return YakimaTankGenerationPlan.Create(settings, frontStageWrites, extraDiagnostics);
+        }
+
         internal static SetupResult GenerateVehicle(YakimaTankSetupSettings settings, YakimaTankTrackClipChoice left,
             YakimaTankTrackClipChoice right, out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
