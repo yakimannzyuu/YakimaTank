@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -36,6 +37,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             YakimaTankSetupService.BeforeSaveForTests = null;
             YakimaTankSetupService.AfterSaveForTests = null;
             YakimaTankSetupService.AfterTrackControllerSaveForTests = null;
+            YakimaTankSetupService.BeforeRestoreForTests = null;
             yield return TestWorkspace.WaitForDelayCalls();
             _workspace.Dispose();
         }
@@ -794,6 +796,197 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(result.Succeeded, Is.False);
             Assert.That(result.RestoredPrevious, Is.True);
             Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before));
+        }
+
+        // ---- リファクタ第一段階 1B 特性テスト（RF-03・RF-04） ----
+
+        private string[] MaterialPaths()
+        {
+            string folder = Path.GetDirectoryName(_settings.outputPrefabPath).Replace(Path.DirectorySeparatorChar, '/');
+            return new[]
+            {
+                folder + "/" + YakimaTankSetupService.ShellMaterialName,
+                folder + "/" + YakimaTankSetupService.HealthBackMaterialName,
+                folder + "/" + YakimaTankSetupService.HealthFillMaterialName,
+            };
+        }
+
+        // 記録のうち、出力先フォルダの部分だけを共通の表記に置き換える。
+        // フォルダより後ろ（ファイル名など）はそのまま残すので、本当の差異は見える。
+        private static string[] NormalizeOutputFolder(IEnumerable<string> records, string outputPrefabPath)
+        {
+            string folder = Path.GetDirectoryName(outputPrefabPath).Replace(Path.DirectorySeparatorChar, '/');
+            return records
+                .Select(record => record.StartsWith(folder + "/", StringComparison.Ordinal)
+                    ? "<出力先>/" + record.Substring(folder.Length + 1)
+                    : record)
+                .ToArray();
+        }
+
+        [Test]
+        public void 画面経由と直接生成で構成と診断とUdonの結線が一致し繰り返しても重ならない()
+        {
+            YakimaTankSetupSettings screenSettings = _workspace.CreateSettings(_model, "ScreenSettings");
+            screenSettings.outputPrefabPath = _workspace.Folder + "/GeneratedScreen/Vehicle.prefab";
+
+            SetupResult direct = YakimaTankSetupService.Generate(_settings);
+            Assert.That(direct.Succeeded, Is.True, direct.Error);
+            SetupResult screen = YakimaTankTrackClipSetup.GenerateVehicle(screenSettings, null, null, out _, root: _workspace.Folder);
+            Assert.That(screen.Succeeded, Is.True, screen.Error);
+
+            Assert.That(
+                screen.Diagnostics.Select(d => d.Severity + ":" + d.Field + ":" + d.Message),
+                Is.EqualTo(direct.Diagnostics.Select(d => d.Severity + ":" + d.Field + ":" + d.Message)),
+                "診断が経路で違う");
+            // 出力先フォルダだけが経路で違う（Generated と GeneratedScreen）ので、その部分だけを
+            // 揃えて比べる。ファイル名・種類・数の違いは隠れない。
+            Assert.That(
+                NormalizeOutputFolder(screen.Created, screenSettings.outputPrefabPath),
+                Is.EqualTo(NormalizeOutputFolder(direct.Created, _settings.outputPrefabPath)),
+                "作ったものの記録が経路で違う");
+            Assert.That(
+                NormalizeOutputFolder(screen.Removed, screenSettings.outputPrefabPath),
+                Is.EqualTo(NormalizeOutputFolder(direct.Removed, _settings.outputPrefabPath)),
+                "消したものの記録が経路で違う");
+
+            GameObject directPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            GameObject screenPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(screenSettings.outputPrefabPath);
+            string[] directShape = Describe(directPrefab);
+            Assert.That(Describe(screenPrefab), Is.EqualTo(directShape), "構成・部品・Udon の結線先が経路で違う");
+
+            // 繰り返しても重ならず、形も変わらない。
+            Assert.That(YakimaTankSetupService.Generate(_settings).Succeeded, Is.True);
+            Assert.That(YakimaTankTrackClipSetup.GenerateVehicle(screenSettings, null, null, out _, root: _workspace.Folder).Succeeded, Is.True);
+            Assert.That(Describe(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath)), Is.EqualTo(directShape), "直接生成を繰り返すと形が変わる");
+            Assert.That(Describe(AssetDatabase.LoadAssetAtPath<GameObject>(screenSettings.outputPrefabPath)), Is.EqualTo(directShape), "画面経由を繰り返すと形が変わる");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void 初めての生成に失敗したら作った材質とControllerとPrefabを残さない(bool afterSave)
+        {
+            if (afterSave)
+            {
+                YakimaTankSetupService.AfterSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+            }
+            else
+            {
+                YakimaTankSetupService.BeforeSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+            }
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), Is.Null, "Prefab が残る");
+            Assert.That(AssetDatabase.LoadMainAssetAtPath(TrackControllerPath), Is.Null, "Controller が残る");
+            foreach (string materialPath in MaterialPaths())
+            {
+                Assert.That(AssetDatabase.LoadMainAssetAtPath(materialPath), Is.Null, "材質が残る: " + materialPath);
+                Assert.That(File.Exists(Path.GetFullPath(materialPath)), Is.False, "材質のファイルが残る: " + materialPath);
+            }
+        }
+
+        [Test]
+        public void 生成に失敗しても前からある材質は消さない()
+        {
+            AssetDatabase.CreateFolder(_workspace.Folder, "Generated");
+            var colors = new Dictionary<string, Color>();
+            foreach (string materialPath in MaterialPaths())
+            {
+                var material = new Material(Shader.Find("Unlit/Color")) { color = Color.magenta };
+                AssetDatabase.CreateAsset(material, materialPath);
+                colors[materialPath] = material.color;
+            }
+
+            YakimaTankSetupService.BeforeSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            foreach (string materialPath in MaterialPaths())
+            {
+                Material kept = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
+                Assert.That(kept, Is.Not.Null, "前からある材質が消えた: " + materialPath);
+                Assert.That(kept.color, Is.EqualTo(colors[materialPath]), "利用者の色が変わった: " + materialPath);
+            }
+        }
+
+        [Test]
+        public void Prefabの復元に失敗したら成功扱いにせず対象をエラーに含める()
+        {
+            GenerateOrFail();
+            string controllerBefore = TestWorkspace.Hash(TrackControllerPath);
+            YakimaTankSetupService.AfterSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+            YakimaTankSetupService.BeforeRestoreForTests = targetPath =>
+            {
+                if (targetPath == _settings.outputPrefabPath)
+                {
+                    throw new InvalidOperationException("復元のテストの失敗");
+                }
+            };
+            _settings.mass = 1f;
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.RestoredPrevious, Is.False, "部分復元を戻せたことにしている");
+            Assert.That(result.Error, Does.Contain("テストの失敗").And.Contain("復元にも失敗").And.Contain(_settings.outputPrefabPath),
+                "どの対象の復元に失敗したか分からない");
+            Assert.That(TestWorkspace.Hash(TrackControllerPath), Is.EqualTo(controllerBefore), "Prefab の復元失敗で Controller の復元まで止まる");
+        }
+
+        [Test]
+        public void Controllerの復元に失敗したら成功扱いにせず対象をエラーに含める()
+        {
+            GenerateOrFail();
+            string prefabBefore = TestWorkspace.Hash(_settings.outputPrefabPath);
+            YakimaTankSetupService.BeforeSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+            YakimaTankSetupService.BeforeRestoreForTests = targetPath =>
+            {
+                if (targetPath == TrackControllerPath)
+                {
+                    throw new InvalidOperationException("復元のテストの失敗");
+                }
+            };
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.RestoredPrevious, Is.False, "復元失敗を戻せたことにしている");
+            Assert.That(result.Error, Does.Contain("テストの失敗").And.Contain("復元にも失敗").And.Contain(TrackControllerPath),
+                "どの対象の復元に失敗したか分からない");
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(prefabBefore), "保存前の失敗で Prefab が変わる");
+        }
+
+        [UnityTest]
+        public IEnumerator 初めての生成の成功時と失敗時でプレビューシーンと一時オブジェクトを残さない()
+        {
+            Scene scene = TestWorkspace.OpenEmptyScene();
+            try
+            {
+                Assert.That(EditorSceneManager.SaveScene(scene, _workspace.Folder + "/Open.unity"), Is.True);
+                int previewBefore = EditorSceneManager.previewSceneCount;
+                int rootsBefore = scene.rootCount;
+
+                GenerateOrFail();
+                yield return TestWorkspace.WaitForDelayCalls();
+                Assert.That(EditorSceneManager.previewSceneCount, Is.EqualTo(previewBefore), "成功時にプレビューシーンが残る");
+                Assert.That(scene.rootCount, Is.EqualTo(rootsBefore), "成功時に開いているシーンへ一時オブジェクトが残る");
+                Assert.That(scene.isDirty, Is.False, "成功時に開いているシーンが未保存になる");
+
+                YakimaTankSetupSettings failing = _workspace.CreateSettings(_model, "FailingSettings");
+                failing.outputPrefabPath = _workspace.Folder + "/GeneratedFailing/Vehicle.prefab";
+                YakimaTankSetupService.BeforeSaveForTests = _ => throw new InvalidOperationException("テストの失敗");
+                SetupResult result = YakimaTankSetupService.Generate(failing);
+                Assert.That(result.Succeeded, Is.False);
+                yield return TestWorkspace.WaitForDelayCalls();
+                Assert.That(EditorSceneManager.previewSceneCount, Is.EqualTo(previewBefore), "失敗時にプレビューシーンが残る");
+                Assert.That(scene.rootCount, Is.EqualTo(rootsBefore), "失敗時に開いているシーンへ一時オブジェクトが残る");
+                Assert.That(scene.isDirty, Is.False, "失敗時に開いているシーンが未保存になる");
+            }
+            finally
+            {
+                TestWorkspace.OpenEmptyScene();
+            }
         }
 
         [Test]
