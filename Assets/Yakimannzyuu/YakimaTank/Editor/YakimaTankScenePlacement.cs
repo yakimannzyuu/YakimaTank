@@ -117,11 +117,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
-            if (result.Conflicts.Count > 0)
-            {
-                result.Error = "シーン内の車両の同期形式が合わないので、変えずに止めました。";
-                return result;
-            }
+            // ここでは戻らず、下の既存の配置の確かめまで理由を集める（書き込みはその後）。
+            // 配置インスタンスの値の問題は、手で消したオブジェクトなど手の変更の結果として出ることが多く、元の理由も示すため。
+            bool formatConflict = result.Conflicts.Count > 0;
 
             List<GameObject> roots = scene.GetRootGameObjects().Where(g => g.name == RootName).ToList();
             if (roots.Count > 1)
@@ -151,7 +149,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (result.Conflicts.Count > 0)
             {
-                result.Error = "シーンが自動の管理と食い違っています。変えずに止めました。";
+                result.Error = formatConflict
+                    ? "シーン内の車両の同期形式か値が合わないので、変えずに止めました。"
+                    : "シーンが自動の管理と食い違っています。変えずに止めました。";
                 return result;
             }
 

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using UdonSharp;
 using UdonSharpEditor;
 using UnityEditor;
@@ -121,9 +122,151 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return "車両の生成 Prefab を確認できません（unpack・ネスト・Variant を含む）。同期形式3で再生成した Prefab そのものを置き直してください";
             }
 
-            return YakimaTankGenerationPlan.HasSyncFormat3Record(asset)
+            if (!YakimaTankGenerationPlan.HasSyncFormat3Record(asset))
+            {
+                return $"車両の生成 Prefab（{path}）に同期形式3の記録がありません。旧形式の生成物とは混ぜられないので、同じ設定で再生成してから配置・ビルドしてください";
+            }
+
+            return EditorUtility.IsPersistent(root) ? null : InstanceValueProblem(root);
+        }
+
+        private const string SyncFormatConstName = "SyncFormat";
+        private const string SyncFormatFieldName = "syncFormat";
+        private const string ProgramSourcePath = "programSource";
+        private const string SerializedProgramPath = "serializedProgramAsset";
+
+        /// <summary>
+        /// 配置インスタンスの実効値が、参照元の生成 Prefab と合わない所。なければ null。
+        /// Prefab のラベルだけでは、シーンのインスタンスで Udon の値を上書きした配置が旧形式の値や古い参照のまま通る。
+        /// 上書きの有無では見ない。U# が Play とビルドで C# 側を Udon 側へ写すと、値が同じでも上書きの記録ができるため。
+        /// C# 側も見るのは、ビルドで C# 側が Udon 側へ写り、実効値になるため。
+        /// Play 中は参照を比べない。実行時に一覧（registry）など車両の外の物が入るため（形式とプログラムは見る）。
+        /// </summary>
+        internal static string InstanceValueProblem(GameObject root)
+        {
+            GameObject instanceRoot = PrefabUtility.GetNearestPrefabInstanceRoot(root) ?? root;
+            bool compareReferences = !EditorApplication.isPlaying;
+            var problems = new List<string>();
+            foreach (UdonBehaviour udon in instanceRoot.GetComponentsInChildren<UdonBehaviour>(true))
+            {
+                string where = PathOf(udon);
+                var source = PrefabUtility.GetCorrespondingObjectFromSource(udon) as UdonBehaviour;
+                if (source == null)
+                {
+                    problems.Add($"{where} の Udon が生成 Prefab にありません");
+                    continue;
+                }
+
+                if (ProgramReference(udon, ProgramSourcePath) != ProgramReference(source, ProgramSourcePath) ||
+                    ProgramReference(udon, SerializedProgramPath) != ProgramReference(source, SerializedProgramPath))
+                {
+                    problems.Add($"{where} の Udon のプログラムの参照が生成 Prefab と違います");
+                    continue;
+                }
+
+                System.Type type = UdonSharpEditorUtility.GetUdonSharpBehaviourType(udon);
+                FieldInfo formatConst = type?.GetField(SyncFormatConstName, BindingFlags.Public | BindingFlags.Static);
+                byte? format = formatConst != null && formatConst.IsLiteral ? (byte?)(byte)formatConst.GetRawConstantValue() : null;
+
+                foreach (string symbol in udon.publicVariables?.VariableSymbols.ToList() ?? new List<string>())
+                {
+                    udon.publicVariables.TryGetVariableValue(symbol, out object value);
+                    object expected = source.publicVariables != null && source.publicVariables.TryGetVariableValue(symbol, out object sourceValue) ? sourceValue : null;
+                    CompareValue($"{where} の Udon の {symbol}", symbol, value, expected, format, compareReferences, instanceRoot.transform, problems);
+                }
+
+                UdonSharpBehaviour proxy = type != null ? UdonSharpEditorUtility.GetProxyBehaviour(udon) : null;
+                UdonSharpBehaviour sourceProxy = proxy != null ? UdonSharpEditorUtility.GetProxyBehaviour(source) : null;
+                if (proxy == null || sourceProxy == null)
+                {
+                    continue;
+                }
+
+                foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    CompareValue($"{where} の {type.Name} の {field.Name}", field.Name, field.GetValue(proxy), field.GetValue(sourceProxy), format,
+                        compareReferences, instanceRoot.transform, problems);
+                }
+            }
+
+            return problems.Count == 0
                 ? null
-                : $"車両の生成 Prefab（{path}）に同期形式3の記録がありません。旧形式の生成物とは混ぜられないので、同じ設定で再生成してから配置・ビルドしてください";
+                : "配置した車両の値が生成 Prefab と合いません（旧い同期形式か古い参照）。インスタンスの上書きを元に戻すか、同期形式3で再生成した Prefab を置き直してください: " +
+                  string.Join(" / ", problems);
+        }
+
+        private static void CompareValue(string label, string name, object value, object expected, byte? format, bool compareReferences,
+            Transform root, List<string> problems)
+        {
+            if (name == SyncFormatFieldName && format.HasValue)
+            {
+                if (!(value is byte actual && actual == format.Value))
+                {
+                    problems.Add($"{label}（同期形式）が {value} です（今の形式は {format.Value}）");
+                }
+            }
+            else if (compareReferences && !SameReference(value, expected, root))
+            {
+                problems.Add($"{label} が、生成 Prefab と違う物を指しています");
+            }
+        }
+
+        private static Object ProgramReference(UdonBehaviour udon, string path)
+        {
+            return new SerializedObject(udon).FindProperty(path)?.objectReferenceValue;
+        }
+
+        /// <summary>
+        /// オブジェクトの参照としての一致。オブジェクトでない値（調整値など）は比べない。利用者がインスタンスで変えてよい値まで止めないため。
+        /// null の配列は空とみなす。Udon 側の表と C# 側で、空の配列の持ち方が違うことがあるため。
+        /// </summary>
+        private static bool SameReference(object actual, object expected, Transform root)
+        {
+            if (actual is System.Array || expected is System.Array)
+            {
+                if (!IsReferenceArray(actual) && !IsReferenceArray(expected))
+                {
+                    return true;
+                }
+
+                var actualItems = actual as System.Array;
+                var expectedItems = expected as System.Array;
+                int length = actualItems?.Length ?? 0;
+                if (length != (expectedItems?.Length ?? 0))
+                {
+                    return false;
+                }
+
+                for (int i = 0; i < length; i++)
+                {
+                    if (!SameReference(actualItems.GetValue(i), expectedItems.GetValue(i), root))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            var actualObject = actual as Object;
+            var expectedObject = expected as Object;
+            if (actualObject == null)
+            {
+                return expectedObject == null;
+            }
+
+            if (EditorUtility.IsPersistent(actualObject))
+            {
+                return actualObject == expectedObject;
+            }
+
+            GameObject owner = actualObject is Component component ? component.gameObject : actualObject as GameObject;
+            return owner != null && owner.transform.IsChildOf(root) && PrefabUtility.GetCorrespondingObjectFromSource(actualObject) == expectedObject;
+        }
+
+        private static bool IsReferenceArray(object value)
+        {
+            return value is System.Array array && typeof(Object).IsAssignableFrom(array.GetType().GetElementType());
         }
 
         /// <summary>
