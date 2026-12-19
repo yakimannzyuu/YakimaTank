@@ -93,7 +93,7 @@ sequenceDiagram
   U->>S: モデルと対応・値を書く
   U->>G: 生成
   G->>S: 検証（Error なら作らない）
-  Note over G,P: 履帯の表示用の Controller は Prefab より先に保存する。以降で失敗したら、Prefab と組で前の中身に戻す
+  Note over G,P: 生成前に Prefab・Controller・材質とメタ情報を控える。Controller は Prefab より先に保存し、以降で失敗したら依存順の逆に復元して再検査する
   G->>P: 保存（GUID と中のオブジェクトを保つ）
   G->>P: 読み直して値と参照を確かめる（違えば前の版に戻す）
   U->>W: 配置（配置 ID ごとに 1 台）
@@ -269,7 +269,7 @@ sequenceDiagram
 | `YakimaTankSetupSettings` | Editor | 設定アセット（正本）。読み込むときに今の版へ移す |
 | `YakimaTankSetupValidator` | Editor | 設定の検証（Error・Warning）。`Walkthrough` レイヤー・砲塔・元のモデルのコライダー・砲塔と砲身を除いた車体のメッシュも見る。履帯の表示用の Controller の置き場所に、この出力 Prefab が使っていないアセットや元のモデルの Controller があれば Error |
 | `YakimaTankSettingsWriter` | Editor | 階層パスとアセットの指定で設定を書く（対応・数値・ベクトル・許した bool・演出の素材・履帯の対象・回すだけの輪・砲塔のリストの要素 0 の砲塔と砲身）。項目を省けば今の値を残し、null なら解除する。1 つのファイルに同じ型のアセットが複数あれば、名前か local file ID で 1 つに決める。左右の転輪は、指定があれば `YakimaTankWheelPicker` で階層から拾って書く（形に合わなければ転輪を変えず理由を返す。転輪のパスと一緒には指定できない）。解決できない指定・書けない項目が 1 つでもあれば何も書かない |
-| `YakimaTankSetupService` | Editor | 生成（座席・乗車の判定・入力・レイヤー・武器・砲弾・命中用のトリガー・砲口・生存の状態・HP のバー・走行の演出とエンジンの音源・履帯の表示用 Animator と Controller を含む。音源と Animator・Controller は素材がなくても置き、音源のクリップを空に、Animator を無効にする）。ウィンドウと連携が共用する。砲口は砲身の下の印（名前に Muzzle）か砲身のメッシュの前の端。履帯の表示用の Controller は Prefab より先に保存し、失敗したら Prefab と組で前の中身に戻す（この生成で作ったものなら消す） |
+| `YakimaTankSetupService` | Editor | 生成（座席・乗車の判定・入力・レイヤー・武器・砲弾・命中用のトリガー・砲口・生存の状態・HP のバー・走行の演出とエンジンの音源・履帯の表示用 Animator と Controller を含む。音源と Animator・Controller は素材がなくても置き、音源のクリップを空に、Animator を無効にする）。ウィンドウと連携が共用する。砲口は砲身の下の印（名前に Muzzle）か砲身のメッシュの前の端。履帯の表示用の Controller は Prefab より先に保存する。退避・復元・再検査は `YakimaTankGenerationTransaction` にまとめ、Prefab・Controller・単色材質とメタ情報を生成前に控え、失敗時は依存順の逆に復元して新規作成分だけを取り除き、復元後に旧出力を再検査する。対応未記録の生成物（旧出力）は通常生成で上書きせず、対象・関連素材・参照する配置・未確認の範囲を示した今回限りの明示上書きだけを許可する。成功（保存後の再検査通過）後に設定との対応を出力 Prefab のアセットラベルへ記録し、次回は通常更新になる |
 | `YakimaTankTrackDisplay` | Editor | 履帯の表示。設定の左右のクリップを、生成車両のルートからのバインド（`Model/…`）で、生成した車両の中の 1 つの SkinnedMeshRenderer のシェイプキーだけに解く（パスの各段の名前が 1 つに決まること。設定の対象があればそれと同じ Renderer。イベント・参照のカーブがないこと。左右で同じ値を動かさないこと）。使える側のクリップを、出力 Prefab ごとの Controller（`<出力 Prefab の名前>_YakimaTankTracks.controller`。左右 2 レイヤー `Left`・`Right` に状態 `Track`）の状態に結線し、使えない側の状態はクリップを持たない。生成し直しても GUID と状態のオブジェクトを保つ |
 | `YakimaTankScenePlacement` | Editor | シーンへの配置。車両は生成 Prefab のインスタンスで見分け、その車両を指すデバッグ UI を 1 枚まで許す。ほかの手の変更があれば変えずに止める（UdonSharp が書く上書きと、一覧の更新が記録する開始姿勢は除く）。配置のたびにシーンの車両の一覧を作り直し、開始姿勢を記録する |
 | `YakimaTankSceneRegistry` | Editor | シーンの車両の一覧を作り直す・実際の車両と合っているかを確かめる。一覧の更新では、各車両のインスタンスに編集中の車体の位置と向きを開始姿勢として記録する（#7。合っていれば書かない。既存のシーンも置き直さずに付く。書くのは U# の C# 側だけで、Udon へは Play とビルドのときに U# が写す。実行中は記録しない）。確かめでは、車両の同期が自分の車体を指さないもの、開始姿勢の欠損、今の車体の位置・向きとのずれ（実行中は比べない）も見つける。車両の中を指す型の古い Network ID（前の版でビルドしたシーン。0.2.0 の同期の Udon・0.6.0 の生存の状態のように、ルートの Udon が増えたとき）を外す。全車両リセットの受付があれば、1 個で、シーンの一覧を指し、一覧に車両があり、表示の部品と押す当たり判定があることも確かめる（受付のないシーンは確かめない）。VRChat SDK のビルドの前に、古い ID を外してから確かめ、一覧か開始姿勢か受付が合わなければ止める（`YakimaTankRegistryBuildCheck`） |

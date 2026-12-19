@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using UdonSharp;
 using UdonSharpEditor;
 using UnityEditor;
@@ -29,6 +33,36 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public readonly List<string> Created = new List<string>();
         public readonly List<string> Updated = new List<string>();
         public readonly List<string> Removed = new List<string>();
+
+        /// <summary>旧出力への明示上書きが要るため、通常の生成では書き込まなかった（2C-2）。</summary>
+        public bool RequiresExplicitOverwrite;
+
+        /// <summary>復元できなかった対象と理由（退避先を含む）。空でなければ部分復元で、成功ではない。</summary>
+        public readonly List<string> RestoreErrors = new List<string>();
+    }
+
+    /// <summary>
+    /// 旧出力（この設定との対応が未記録の生成物）への、今回限りの明示上書きの確認（2C-2、RF-10）。
+    /// 対象パス・対象の GUID・中身・設定の値・変更予定を指紋として束ね、確認後に
+    /// 対象や設定が変わっていたら生成側で書き込まずに止める。使い回しはできない
+    /// （成功後は対応が記録され、次回は通常の再生成になる）。
+    /// </summary>
+    public sealed class YakimaTankOverwriteConfirmation
+    {
+        internal YakimaTankOverwriteConfirmation(string outputPath, string summary, string fingerprint)
+        {
+            OutputPath = outputPath;
+            Summary = summary;
+            Fingerprint = fingerprint;
+        }
+
+        /// <summary>上書きする旧出力のパス。</summary>
+        public string OutputPath { get; }
+
+        /// <summary>確認で示す内容（対象・関連素材・参照する配置・未確認の範囲）。</summary>
+        public string Summary { get; }
+
+        internal string Fingerprint { get; }
     }
 
     /// <summary>
@@ -88,7 +122,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private const int DefaultLayer = 0;
 
-        private const string BackupFolder = "Library/YakimaTank/Backups";
 
         /// <summary>テストで「保存の前」に失敗させるための口。</summary>
         internal static Action<GameObject> BeforeSaveForTests;
@@ -112,7 +145,55 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return YakimaTankGenerationPlan.Create(settings);
         }
 
+        /// <summary>
+        /// 旧出力への明示上書きの確認を作る（何も書かない）。対象が旧出力でない、
+        /// または診断 Error・競合で書き込めない場合は null。画面と Editor 連携は、
+        /// 返った <see cref="YakimaTankOverwriteConfirmation.Summary"/> を利用者に示し、
+        /// 明示操作があったときだけ確認を <see cref="Generate(YakimaTankSetupSettingsV0_8, YakimaTankOverwriteConfirmation)"/>
+        /// へ渡す。取消（確認を渡さない）では書き込まない。
+        /// </summary>
+        public static YakimaTankOverwriteConfirmation CreateOverwriteConfirmation(
+            YakimaTankSetupSettingsV0_8 settings)
+        {
+            YakimaTankGenerationPlan plan = Plan(settings);
+            if (!plan.RequiresExplicitOverwrite || !plan.CanWriteWithExplicitOverwrite)
+            {
+                return null;
+            }
+
+            return new YakimaTankOverwriteConfirmation(
+                plan.OutputPath, OverwriteSummary(plan), OverwriteFingerprint(settings, plan));
+        }
+
+        private static string OverwriteSummary(YakimaTankGenerationPlan plan)
+        {
+            var lines = new List<string>
+            {
+                $"旧出力を上書きします: {plan.OutputPath}（GUID {AssetDatabase.AssetPathToGUID(plan.OutputPath)} は維持します）",
+                "更新する関連素材: " + string.Join(", ", plan.Changes
+                    .Where(c => c.Target == YakimaTankGenerationTargetKind.TrackController ||
+                                c.Target == YakimaTankGenerationTargetKind.Material)
+                    .Select(c => c.Path)),
+                "参照する配置（開いているシーン）: " +
+                (plan.PlacementReferences.Count == 0 ? "なし" : string.Join(", ", plan.PlacementReferences)),
+                "維持できない参照・未確認の範囲: " + string.Join("。", plan.UnconfirmedScopes)
+            };
+            return string.Join("\n", lines);
+        }
+
         public static SetupResult Generate(YakimaTankSetupSettingsV0_8 settings)
+        {
+            return Generate(settings, null);
+        }
+
+        /// <summary>
+        /// 生成する。出力先が旧出力（対応未記録の生成物）の場合は、
+        /// <paramref name="confirmation"/> が確認時点の対象・設定・変更予定と一致するときだけ上書きする。
+        /// 確認がない・取消・確認後の対象変更では書き込まない（RF-10）。
+        /// 成功後は対応を記録し、同一設定の次回の再生成は通常更新になる。
+        /// </summary>
+        public static SetupResult Generate(
+            YakimaTankSetupSettingsV0_8 settings, YakimaTankOverwriteConfirmation confirmation)
         {
             // 実行は計画駆動にする（2A-1）。可否判定は計画の CanWrite が正で、
             // 検証と競合の判定をここで二重に持たない。画面経由の前段書き込みは
@@ -120,7 +201,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankGenerationPlan plan = Plan(settings);
             var result = new SetupResult { OutputPath = plan.OutputPath };
             result.Diagnostics.AddRange(plan.Diagnostics);
-            if (!plan.CanWrite)
+            result.RequiresExplicitOverwrite = plan.RequiresExplicitOverwrite;
+            if (!plan.CanWriteWithExplicitOverwrite)
             {
                 result.Error = YakimaTankSetupValidator.HasErrors(plan.Diagnostics)
                     ? "検証に Error があるので生成しません。"
@@ -128,26 +210,36 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
+            string overwriteError = OverwriteStopError(settings, plan, confirmation);
+            if (overwriteError != null)
+            {
+                result.Error = overwriteError;
+                return result;
+            }
+
             string path = plan.OutputPath;
-            string fullPath = Path.GetFullPath(path);
             bool exists = plan.OutputExists;
+            string outputGuid = exists ? AssetDatabase.AssetPathToGUID(path) : null;
+            HashSet<long> preserved = exists ? PreservedObjectIds(path) : new HashSet<long>();
 
-            string backup = exists ? Backup(path, fullPath) : null;
-
-            // 表示用の Controller は Prefab より先に保存する。失敗したら Prefab と一緒に前の中身へ戻し、前の Prefab が新しい Controller を指さないようにする。
+            // 退避・復元・再検査は一つの生成手順にまとめる（2C-1）。
+            // 登録は依存順（Controller・材質 → Prefab）で、復元は逆順。
+            // 履帯クリップと設定保存の前段は事前に確定したものとして巻き戻さない。
+            var transaction = new YakimaTankGenerationTransaction(BeforeRestoreForTests);
             string controllerPath = YakimaTankTrackDisplay.ControllerPath(path);
-            string controllerBackup = AssetDatabase.LoadMainAssetAtPath(controllerPath) != null ? Backup(controllerPath, Path.GetFullPath(controllerPath)) : null;
+            transaction.Register(controllerPath, countsAsPrevious: true);
+            foreach (string materialPath in MaterialPaths(path))
+            {
+                transaction.Register(materialPath);
+            }
 
-            // 生成中に新規作成され得る単色材質3種。失敗したら、この生成で作った分だけ消す（前からある材質は利用者の色を保つため残す）。
-            string[] materialPaths = MaterialPaths(path);
-            var existingMaterials = new HashSet<string>(materialPaths.Where(materialPath => AssetDatabase.LoadMainAssetAtPath(materialPath) != null));
+            transaction.Register(path, countsAsPrevious: true);
 
             // 新しく作るときも、開いているシーンに一時のオブジェクトを置かない（ユーザーのシーンを未保存にしないため）。
             Scene preview = exists ? default : EditorSceneManager.NewPreviewScene();
             GameObject root = exists
                 ? PrefabUtility.LoadPrefabContents(path)
                 : CreateInScene(preview, Path.GetFileNameWithoutExtension(path));
-            bool saved = false;
             try
             {
                 Build(settings, plan, root, exists, result);
@@ -160,10 +252,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     throw new InvalidOperationException("Prefab を保存できませんでした: " + path);
                 }
 
-                saved = true;
                 AfterSaveForTests?.Invoke(path);
                 InspectSaved(settings, path);
+                InspectPreserved(path, outputGuid, preserved);
+                // 再検査が通って初めて、設定と出力の対応を確定する（RF-11）。
+                YakimaTankGenerationPlan.RecordAdoption(path, settings);
                 result.Succeeded = true;
+                result.RequiresExplicitOverwrite = false;
             }
             catch (Exception exception)
             {
@@ -172,41 +267,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Updated.Clear();
                 result.Removed.Clear();
 
-                // 復元自体が失敗しても、残りの復元は続け、失敗した対象をエラーに足す。部分復元を成功扱いにしない。
-                var restoreErrors = new List<string>();
-                bool controllerRestored = TryRestore(controllerPath, () => RestoreTrackController(controllerPath, controllerBackup), restoreErrors);
-                bool prefabRestored = false;
-                if (saved && backup != null)
+                transaction.Restore(() => ReinspectRestored(path, exists, outputGuid));
+                result.RestoreErrors.AddRange(transaction.RestoreErrors);
+                result.RestoredPrevious = transaction.RestoreErrors.Count == 0 && transaction.RestoredAny;
+                if (transaction.RestoreErrors.Count > 0)
                 {
-                    prefabRestored = TryRestore(path, () =>
-                    {
-                        File.Copy(backup, fullPath, true);
-                        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                        return true;
-                    }, restoreErrors);
-                }
-                else if (saved)
-                {
-                    TryRestore(path, () =>
-                    {
-                        DeleteCreatedAsset(path);
-                        return false;
-                    }, restoreErrors);
-                }
-
-                foreach (string materialPath in materialPaths.Where(materialPath => !existingMaterials.Contains(materialPath)))
-                {
-                    TryRestore(materialPath, () =>
-                    {
-                        DeleteCreatedAsset(materialPath);
-                        return false;
-                    }, restoreErrors);
-                }
-
-                result.RestoredPrevious = restoreErrors.Count == 0 && (controllerRestored || prefabRestored);
-                if (restoreErrors.Count > 0)
-                {
-                    result.Error += " 前の成果物への復元にも失敗しました: " + string.Join("; ", restoreErrors);
+                    result.Error += " 前の成果物への復元にも失敗しました: " +
+                                    string.Join("; ", transaction.RestoreErrors);
                 }
             }
             finally
@@ -226,6 +293,231 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// 旧出力への書き込みを止める理由。止める必要がなければ null。
+        /// 確認がない場合と、確認後に旧出力・設定・変更予定が変わった場合の両方を止める。
+        /// 画面経由では前段（設定保存・履帯クリップ適用）の前にこれを確かめる（RF-10）。
+        /// </summary>
+        internal static string OverwriteStopError(
+            YakimaTankSetupSettingsV0_8 settings, YakimaTankGenerationPlan plan,
+            YakimaTankOverwriteConfirmation confirmation)
+        {
+            if (!plan.RequiresExplicitOverwrite)
+            {
+                return null;
+            }
+
+            if (confirmation != null && confirmation.OutputPath == plan.OutputPath &&
+                confirmation.Fingerprint == OverwriteFingerprint(settings, plan))
+            {
+                return null;
+            }
+
+            return confirmation == null
+                ? $"出力先 {plan.OutputPath} は旧出力（この設定との対応が未記録の生成物）です。" +
+                  "通常の生成では上書きしません。対象を確認した明示上書きか、別の出力先を使ってください。"
+                : $"確認後に旧出力 {plan.OutputPath} または設定・変更予定が変わっています。" +
+                  "書き込まずに止めました。対象を再確認してください。";
+        }
+
+        /// <summary>
+        /// 明示上書きの指紋。対象（パス・GUID・中身）と設定の値と変更予定が、
+        /// 確認時点から変わっていないことを確かめる。履帯クリップの割当・対象・周期は
+        /// 画面経由の前段で確定するものなので除く（前段自体は確認の後にだけ走る）。
+        /// </summary>
+        private static string OverwriteFingerprint(
+            YakimaTankSetupSettingsV0_8 settings, YakimaTankGenerationPlan plan)
+        {
+            var builder = new StringBuilder();
+            builder.Append(plan.OutputPath).Append('\n');
+            builder.Append(AssetDatabase.AssetPathToGUID(plan.OutputPath)).Append('\n');
+            builder.Append(FileHash(plan.OutputPath)).Append('\n');
+            builder.Append(YakimaTankTrackDisplay.ControllerPath(plan.OutputPath)).Append('\n');
+            builder.Append(FileHash(YakimaTankTrackDisplay.ControllerPath(plan.OutputPath))).Append('\n');
+            foreach (YakimaTankGenerationChange change in plan.Changes)
+            {
+                builder.Append(change).Append('\n');
+            }
+
+            // 設定アセット自体の同一性（対応の記録先）と、項目の値の両方を束ねる。
+            builder.Append(AssetDatabase.GetAssetPath(settings)).Append('\n');
+            AppendSettingsFingerprint(builder, settings, 0);
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(builder.ToString()));
+                return string.Concat(hash.Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+            }
+        }
+
+        private static string FileHash(string assetPath)
+        {
+            string fullPath = Path.GetFullPath(assetPath);
+            if (!File.Exists(fullPath))
+            {
+                return "missing";
+            }
+
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream stream = File.OpenRead(fullPath))
+            {
+                return string.Concat(sha.ComputeHash(stream)
+                    .Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+            }
+        }
+
+        private static void AppendSettingsFingerprint(StringBuilder builder, object value, int depth)
+        {
+            if (value == null || depth > 4)
+            {
+                builder.Append("null;");
+                return;
+            }
+
+            // 設定そのものは ScriptableObject だが、パスと名前だけでは値の変更を検出できない。
+            // 設定だけは項目をたどり、それ以外の Unity オブジェクト（モデル・参照先）は
+            // パスと名前で表す。
+            if (value is Object unityObject && !(value is YakimaTankSetupSettingsV0_8))
+            {
+                builder.Append(AssetDatabase.GetAssetPath(unityObject)).Append(':')
+                    .Append(unityObject.name).Append(';');
+                return;
+            }
+
+            if (value is Array array)
+            {
+                builder.Append('[');
+                foreach (object item in array)
+                {
+                    AppendSettingsFingerprint(builder, item, depth + 1);
+                }
+
+                builder.Append(']');
+                return;
+            }
+
+            Type type = value.GetType();
+            if (type.IsPrimitive || value is string || type.IsEnum ||
+                value is Vector3 || value is Vector2 || value is Quaternion || value is Color)
+            {
+                builder.Append(Convert.ToString(value, CultureInfo.InvariantCulture)).Append(';');
+                return;
+            }
+
+            foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance)
+                         .OrderBy(field => field.Name, StringComparer.Ordinal))
+            {
+                if (field.Name == nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) ||
+                    field.Name == nameof(YakimaTankSetupSettingsV0_8.rightTrackClip) ||
+                    field.Name == nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget) ||
+                    field.Name == nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget) ||
+                    field.Name == nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters) ||
+                    field.Name == nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters))
+                {
+                    continue;
+                }
+
+                builder.Append(field.Name).Append('=');
+                AppendSettingsFingerprint(builder, field.GetValue(value), depth + 1);
+            }
+        }
+
+        /// <summary>
+        /// 生成で保つべき管理外の子のオブジェクト ID（2C-3）。
+        /// ルート直下で Builder の管理対象でない子の部分木を対象にする。
+        /// 管理対象の中の手の追加物は未確認の範囲として計画に示す。
+        /// </summary>
+        private static HashSet<long> PreservedObjectIds(string path)
+        {
+            var managed = new HashSet<string>(
+                CreateBuilders().SelectMany(builder => builder.ManagedTargets)
+                    .Select(target => target.Split('/')[0]));
+            managed.Add(ModelName);
+            var ids = new HashSet<long>();
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (prefab == null)
+            {
+                return ids;
+            }
+
+            foreach (Transform child in prefab.transform)
+            {
+                if (managed.Contains(child.name))
+                {
+                    continue;
+                }
+
+                foreach (Transform descendant in child.GetComponentsInChildren<Transform>(true))
+                {
+                    if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(descendant.gameObject, out string _, out long id))
+                    {
+                        ids.Add(id);
+                    }
+                }
+            }
+
+            return ids;
+        }
+
+        /// <summary>保存後の GUID と管理外の子の保持を確かめる。保てなければ例外にして復元へ回す（RF-10・RF-11）。</summary>
+        private static void InspectPreserved(string path, string outputGuid, HashSet<long> preserved)
+        {
+            if (!string.IsNullOrEmpty(outputGuid) &&
+                AssetDatabase.AssetPathToGUID(path) != outputGuid)
+            {
+                throw new InvalidOperationException(
+                    $"出力 Prefab の GUID が変わりました: {path}。別出力を案内します。");
+            }
+
+            if (preserved.Count == 0)
+            {
+                return;
+            }
+
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            var present = new HashSet<long>();
+            if (prefab != null)
+            {
+                foreach (Transform descendant in prefab.GetComponentsInChildren<Transform>(true))
+                {
+                    if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(descendant.gameObject, out string _, out long id))
+                    {
+                        present.Add(id);
+                    }
+                }
+            }
+
+            if (!preserved.IsSubsetOf(present))
+            {
+                throw new InvalidOperationException(
+                    $"管理外の子への参照を保てませんでした: {path}。前の成果物へ戻し、別出力を案内します。");
+            }
+        }
+
+        /// <summary>復元後の再検査。問題があれば理由を返す（RF-11）。</summary>
+        private static string ReinspectRestored(string path, bool existed, string outputGuid)
+        {
+            if (!existed)
+            {
+                return AssetDatabase.LoadMainAssetAtPath(path) == null
+                    ? null
+                    : $"新規作成分が残っています: {path}";
+            }
+
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (prefab == null)
+            {
+                return $"復元した Prefab を読み直せません: {path}";
+            }
+
+            if (!string.IsNullOrEmpty(outputGuid) &&
+                AssetDatabase.AssetPathToGUID(path) != outputGuid)
+            {
+                return $"復元した Prefab の GUID が前と違います: {path}";
+            }
+
+            return null;
         }
 
         private static readonly List<Action> PendingCleanups = new List<Action>();
@@ -277,62 +569,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             catch (Exception exception)
             {
                 Debug.LogException(exception);
-            }
-        }
-
-        private static string Backup(string path, string fullPath)
-        {
-            Directory.CreateDirectory(BackupFolder);
-            string backup = Path.Combine(BackupFolder, AssetDatabase.AssetPathToGUID(path) + Path.GetExtension(path));
-            File.Copy(fullPath, backup, true);
-            return backup;
-        }
-
-        /// <summary>
-        /// 履帯の表示用の Controller を生成の前に戻す。前からあれば控えの中身に戻し（.meta と GUID はそのまま）、この生成で作ったものなら消す。
-        /// 前の中身に戻したら true。
-        /// </summary>
-        private static bool RestoreTrackController(string controllerPath, string backup)
-        {
-            if (backup != null)
-            {
-                File.Copy(backup, Path.GetFullPath(controllerPath), true);
-                AssetDatabase.ImportAsset(controllerPath, ImportAssetOptions.ForceUpdate);
-                return true;
-            }
-
-            // 生成の前に置き場所が空いていたことは検証で確かめてあるので、今あるのはこの生成で作ったもの。
-            DeleteCreatedAsset(controllerPath);
-            return false;
-        }
-
-        /// <summary>この生成で作ったアセットを消す。消せなければ例外にし、呼び出し側で復元失敗として報告する。</summary>
-        private static void DeleteCreatedAsset(string assetPath)
-        {
-            if (AssetDatabase.LoadMainAssetAtPath(assetPath) == null)
-            {
-                return;
-            }
-
-            AssetDatabase.DeleteAsset(assetPath);
-            if (AssetDatabase.LoadMainAssetAtPath(assetPath) != null || File.Exists(Path.GetFullPath(assetPath)))
-            {
-                throw new InvalidOperationException("作ったアセットを消せませんでした。");
-            }
-        }
-
-        /// <summary>復元を1つ試す。前の中身に戻したら true。失敗したら対象と理由を集めて false（残りの復元は続ける）。</summary>
-        private static bool TryRestore(string targetPath, Func<bool> restore, List<string> restoreErrors)
-        {
-            try
-            {
-                BeforeRestoreForTests?.Invoke(targetPath);
-                return restore();
-            }
-            catch (Exception exception)
-            {
-                restoreErrors.Add(targetPath + ": " + exception.Message);
-                return false;
             }
         }
 

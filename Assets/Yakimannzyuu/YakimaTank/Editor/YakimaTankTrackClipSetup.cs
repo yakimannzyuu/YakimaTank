@@ -211,11 +211,40 @@ namespace Yakimannzyuu.YakimaTank.Editor
         internal static SetupResult GenerateVehicle(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipChoice left,
             YakimaTankTrackClipChoice right, out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
+            return GenerateVehicle(settings, left, right, null, out trackMessages, root);
+        }
+
+        /// <summary>
+        /// 画面経由の生成。出力先が旧出力の場合は、前段（設定保存・履帯クリップ適用）の前に
+        /// 明示上書きの確認を確かめ、確認がない・確認後に変わった場合は前段も含めて何も書かない（2C-2、RF-10）。
+        /// </summary>
+        internal static SetupResult GenerateVehicle(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipChoice left,
+            YakimaTankTrackClipChoice right, YakimaTankOverwriteConfirmation confirmation,
+            out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
+        {
+            YakimaTankGenerationPlan plan = PlanVehicle(settings, left, right, root);
+            // 確認がない場合だけでなく、確認後に設定などが変わった場合も、
+            // 前段（設定保存・履帯クリップ適用）の前に止める。
+            string overwriteError =
+                YakimaTankSetupService.OverwriteStopError(settings, plan, confirmation);
+            if (overwriteError != null)
+            {
+                trackMessages = new List<string>();
+                var stopped = new SetupResult
+                {
+                    OutputPath = plan.OutputPath,
+                    RequiresExplicitOverwrite = true,
+                    Error = overwriteError
+                };
+                stopped.Diagnostics.AddRange(plan.Diagnostics);
+                return stopped;
+            }
+
             AssetDatabase.SaveAssetIfDirty(settings);
             var diagnostics = YakimaTankSetupValidator.Validate(settings);
             trackMessages = YakimaTankSetupValidator.HasErrors(diagnostics)
                 ? new List<string>() : Apply(settings, left, right, root: root);
-            return YakimaTankSetupService.Generate(settings);
+            return YakimaTankSetupService.Generate(settings, confirmation);
         }
 
         internal static List<string> Apply(
