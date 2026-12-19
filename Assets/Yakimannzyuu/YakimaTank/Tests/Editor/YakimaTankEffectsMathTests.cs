@@ -901,6 +901,23 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Effects.ImpactUp(new Vector3(0f, float.PositiveInfinity, 0f)), Is.EqualTo(Vector3.up), "無限大");
         }
 
+        // ---- 表示が読む値（3A-2） ----
+
+        [Test]
+        public void 表示は読んだ表示用速度と角速度と運転手の有無を控え入力の値を書き換えない()
+        {
+            Begin();
+            var velocity = new Vector3(1f, 2f, 3f);
+            var angularVelocity = new Vector3(0.1f, 0.2f, 0.3f);
+            _effects._Step(velocity, angularVelocity, true, 0.5f);
+            Assert.That(_effects.presentationVelocity, Is.EqualTo(velocity));
+            Assert.That(_effects.presentationAngularVelocity, Is.EqualTo(angularVelocity));
+            Assert.That(_effects.presentationDriven, Is.True);
+            _effects._Step(Vector3.zero, Vector3.zero, false, 0.5f);
+            Assert.That(_effects.presentationVelocity, Is.EqualTo(Vector3.zero));
+            Assert.That(_effects.presentationDriven, Is.False);
+        }
+
         // ---- 同期しない（FX-DRV-01） ----
 
         [Test]

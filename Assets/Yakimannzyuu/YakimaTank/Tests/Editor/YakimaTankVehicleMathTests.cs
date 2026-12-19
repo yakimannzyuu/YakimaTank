@@ -51,6 +51,61 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
         }
 
+        // ---- 採用入力の確定（3A-1・3A-3、RF-06） ----
+
+        [TestCase(true, true, true, YakimaTankVehicle.InputSourceBlocked)]
+        [TestCase(true, false, false, YakimaTankVehicle.InputSourceBlocked)]
+        [TestCase(false, true, true, YakimaTankVehicle.InputSourceManual)]
+        [TestCase(false, true, false, YakimaTankVehicle.InputSourceDirect)]
+        [TestCase(false, false, true, YakimaTankVehicle.InputSourceDirect)]
+        [TestCase(false, false, false, YakimaTankVehicle.InputSourceDirect)]
+        public void 有効な入力元は破壊中を最優先に座席の手動次に直接注入の順で1つだけ選ぶ(
+            bool destroyed, bool seated, bool hasControl, int expected)
+        {
+            Assert.That(YakimaTankVehicle.SelectInputSource(destroyed, seated, hasControl), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void 採用入力の出所は直接注入で直接降りるとなしになり前の入力を残さない()
+        {
+            var gameObject = new GameObject("Vehicle");
+            try
+            {
+                var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone), "最初は入力なし");
+                vehicle.SetDriveInput(0.5f, 0.25f, 0.5f);
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceDirect));
+                vehicle._SetLocalDriver(true);
+                vehicle._SetLocalDriver(false);
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone), "降りたら出所も消す");
+                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.All.EqualTo(0f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void 所有権を外すと採用入力の出所もなしになり直接注入を受けない()
+        {
+            var gameObject = new GameObject("Vehicle");
+            try
+            {
+                var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
+                vehicle.SetDriveInput(1f, 1f, 1f);
+                vehicle._SetAuthority(false);
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone));
+                vehicle.SetDriveInput(1f, 1f, 1f);
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone), "保留中の前の入力を使わない");
+                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.All.EqualTo(0f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+            }
+        }
+
         [Test]
         public void 前進の入力では入力の割合だけ駆動トルクを掛ける()
         {

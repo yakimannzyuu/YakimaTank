@@ -75,6 +75,26 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator 表示と音を止めても走行と同期は進む()
+        {
+            yield return Place();
+            UdonBehaviour effects = EffectsUdon;
+            effects.gameObject.SetActive(false);
+            Vector3 start = _vehicleRoot.transform.position;
+            Vector3 forward = _vehicleRoot.transform.forward;
+            SetInput(1f, 0f, 0f);
+            yield return PhysicsSeconds(2f);
+
+            Assert.That(Vector3.Dot(_vehicleRoot.transform.position - start, forward),
+                Is.GreaterThanOrEqualTo(0.5f), "表示を止めると走行が止まる");
+            UdonBehaviour sync = Part(typeof(YakimaTankVehicleSync));
+            sync.OnPreSerialization();
+            Assert.That(Vector3.Distance(Read<Vector3>(sync, nameof(YakimaTankVehicleSync.syncPosition)), Body.position),
+                Is.LessThan(0.01f), "表示を止めると同期の送信値が進まない");
+            effects.gameObject.SetActive(true);
+        }
+
+        [UnityTest]
         public IEnumerator 運転手が乗ると車両の音源のうちエンジンの1本だけが車体の中でアイドルの高さと大きさで鳴る()
         {
             yield return Place(withPlayer: true);

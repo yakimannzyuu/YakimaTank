@@ -6,7 +6,8 @@ using VRC.Udon.Common;
 namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
-    /// 座席。VRCStation の出入りで、乗車の判定と入力を切り替え、降りたら共通操作値と車両の入力を初期値に戻す。
+    /// 座席。VRCStation の出入りで、乗車の判定と入力元の有効化を切り替え、降りたら共通操作値と車両の入力を初期値に戻す。
+    /// 責任は着席・所有権の確認と、Desktop／VR のどちらを有効にするかまで（3A-3）。採用入力の確定は車両が行い、ここでは決めない。
     /// 自分が座ったら車体（ルート）と武器（Weapon）の両方の所有権を取り、両方そろってから入力を有効にする。
     /// 座席は車体の下にあり、砲塔の下の位置の参照に、位置だけ毎フレーム合わせる（向きは車体のまま）。
     /// 砲塔の子にしない。砲塔と一緒に回ると、車体から見た頭と手の入力に回転が返り、回り続けるため。
@@ -165,8 +166,7 @@ namespace Yakimannzyuu.YakimaTank
             }
             else
             {
-                desktopInput._SetActive(!vr);
-                vrInput._SetActive(vr);
+                _SelectLocalInputSource(vr);
             }
 
             if (Utilities.IsValid(weapon))
@@ -264,9 +264,7 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             inputHeld = false;
-            bool vr = Networking.LocalPlayer.IsUserInVR();
-            desktopInput._SetActive(!vr);
-            vrInput._SetActive(vr);
+            bool vr = _SelectLocalInputSource(Networking.LocalPlayer.IsUserInVR());
             if (vr)
             {
                 vrInput._WaitGripRelease();
@@ -279,12 +277,29 @@ namespace Yakimannzyuu.YakimaTank
             return resetRequest > resetSettled;
         }
 
+        /// <summary>
+        /// 自分の入力元を1つだけ有効にする（VR なら VR、そうでなければ Desktop）。有効な入力元は常に1つ以下。
+        /// どちらが有効かを返す（武器の照準方式と VR のグリップの扱いに使う）。
+        /// </summary>
+        private bool _SelectLocalInputSource(bool vr)
+        {
+            desktopInput._SetActive(!vr);
+            vrInput._SetActive(vr);
+            return vr;
+        }
+
+        /// <summary>自分の入力元を両方止める（保留・降車）。前の入力が共通操作値に残らないよう、呼び出し側で初期値に戻す。</summary>
+        private void _DisableLocalInputSources()
+        {
+            desktopInput._SetActive(false);
+            vrInput._SetActive(false);
+        }
+
         /// <summary>入力元を止め、共通操作値を初期値に戻す。座ったまま、運転手と所有権は変えない。</summary>
         private void _HoldInputs()
         {
             inputHeld = true;
-            desktopInput._SetActive(false);
-            vrInput._SetActive(false);
+            _DisableLocalInputSources();
             control._ResetToDefaults();
         }
 
@@ -366,8 +381,7 @@ namespace Yakimannzyuu.YakimaTank
             localSeated = false;
             waitingOwnership = false;
             inputHeld = false;
-            desktopInput._SetActive(false);
-            vrInput._SetActive(false);
+            _DisableLocalInputSources();
             control._ResetToDefaults();
             vehicle._SetLocalDriver(false);
             if (wasDriving && Utilities.IsValid(sync))

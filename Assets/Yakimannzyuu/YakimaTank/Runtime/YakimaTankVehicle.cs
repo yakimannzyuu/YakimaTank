@@ -8,6 +8,8 @@ namespace Yakimannzyuu.YakimaTank
     /// 戦車の走行。値はセットアップの生成と、Play 中の再適用（SetProgramVariable）で Editor から書く。
     /// 実行中に設定アセットは読まない（Udon から ScriptableObject は読めない）。
     /// 物理を計算するのはオーナーの画面だけ（同期の Udon が hasAuthority を切り替える）。車両同士の接触の速度の変化は、同期の Udon が求める。
+    /// 採用入力の確定はここだけが行う（3A-3）。入力元の有効化は座席、共通操作値への書き込みは入力アダプターの責任で、
+    /// ここは物理更新ごとに有効な入力元を1つ選び、制限を適用して採用入力（throttleInput ほか）に確定する。
     /// Manual にするのは、同じ GameObject の同期の Udon と同期の方式をそろえるため。同期変数は持たない。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
@@ -23,6 +25,18 @@ namespace Yakimannzyuu.YakimaTank
         /// 車体を動かす力にはならない大きさ。張り付きは、駆動のトルクが 0 でなければ外れる（0.4.0 の実装の最初の確かめ）。
         /// </summary>
         public const float ReleaseTorque = 1f;
+
+        /// <summary>採用入力の出所。入力がない（降車・権限喪失・初期化の後）。</summary>
+        public const int InputSourceNone = 0;
+
+        /// <summary>採用入力の出所。座っている自分の共通操作値（手動）。直接注入より優先する。</summary>
+        public const int InputSourceManual = 1;
+
+        /// <summary>採用入力の出所。<see cref="SetDriveInput"/> の直接注入（Bot の接続点）。</summary>
+        public const int InputSourceDirect = 2;
+
+        /// <summary>採用入力の出所。破壊中で入力を受けない（採用入力は 0）。</summary>
+        public const int InputSourceBlocked = 3;
 
         [Header("走行（Play 中に再適用できる）")]
         public float mass = 20000f;
@@ -61,9 +75,13 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>自分（ローカルのプレイヤー）が座席に座っている。座席が書く。</summary>
         public bool localDriverSeated;
 
+        /// <summary>採用入力。確定は <see cref="_AdoptInput"/> だけが行い、走行の計算と将来の入力同期（3C）はこの値を読む。</summary>
         public float throttleInput;
         public float steerInput;
         public float brakeInput;
+
+        /// <summary>最後に確定した採用入力の出所（InputSourceNone ほか）。</summary>
+        public int adoptedInputSource;
 
         /// <summary>車体に与えている旋回の速さ（度/秒、右が正）。旋回の加速度で入力の目標へ近づける。</summary>
         public float turnRate;
@@ -87,7 +105,10 @@ namespace Yakimannzyuu.YakimaTank
             }
         }
 
-        /// <summary>入力。throttle と steer は -1〜1、brake は 0〜1 に丸める。steer が正なら右へ回る。</summary>
+        /// <summary>
+        /// 直接注入の入力（Bot の接続点）。throttle と steer は -1〜1、brake は 0〜1 に丸める。steer が正なら右へ回る。
+        /// 座っている間は物理更新ごとに共通操作値が上書きし、破壊の間は 0 に上書きする（手動と破壊が優先）。
+        /// </summary>
         public void SetDriveInput(float throttle, float steer, float brake)
         {
             if (!hasAuthority)
@@ -95,9 +116,36 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
+            _AdoptInput(throttle, steer, brake, InputSourceDirect);
+        }
+
+        /// <summary>
+        /// 有効な入力元を1つ選ぶ（3A-3）。破壊中は入力を受けず、座っていて共通操作値があれば手動、
+        /// それ以外は直接注入の値を保つ。座っていても共通操作値がなければ直接注入のまま（従来どおり）。
+        /// </summary>
+        public static int SelectInputSource(bool destroyed, bool localDriverSeated, bool hasControl)
+        {
+            if (destroyed)
+            {
+                return InputSourceBlocked;
+            }
+
+            return localDriverSeated && hasControl ? InputSourceManual : InputSourceDirect;
+        }
+
+        /// <summary>採用入力の確定箇所。制限を適用して出所と一緒に確定する。ほかの場所では採用入力に書かない。</summary>
+        private void _AdoptInput(float throttle, float steer, float brake, int source)
+        {
             throttleInput = Mathf.Clamp(throttle, -1f, 1f);
             steerInput = Mathf.Clamp(steer, -1f, 1f);
             brakeInput = Mathf.Clamp01(brake);
+            adoptedInputSource = source;
+        }
+
+        /// <summary>採用入力を捨てる（降車・権限喪失・初期化）。前の入力を残さない。</summary>
+        private void _ClearAdoptedInput()
+        {
+            _AdoptInput(0f, 0f, 0f, InputSourceNone);
         }
 
         /// <summary>
@@ -109,7 +157,7 @@ namespace Yakimannzyuu.YakimaTank
             localDriverSeated = seated;
             if (!seated)
             {
-                SetDriveInput(0f, 0f, 0f);
+                _ClearAdoptedInput();
             }
         }
 
@@ -119,9 +167,7 @@ namespace Yakimannzyuu.YakimaTank
             hasAuthority = value;
             if (!value)
             {
-                throttleInput = 0f;
-                steerInput = 0f;
-                brakeInput = 0f;
+                _ClearAdoptedInput();
                 turnRate = 0f;
                 _ReleaseWheels(leftWheels);
                 _ReleaseWheels(rightWheels);
@@ -151,9 +197,7 @@ namespace Yakimannzyuu.YakimaTank
         {
             isReady = false;
             generation++;
-            throttleInput = 0f;
-            steerInput = 0f;
-            brakeInput = 0f;
+            _ClearAdoptedInput();
             turnRate = 0f;
 
             if (!_ValidateSettings())
@@ -210,15 +254,19 @@ namespace Yakimannzyuu.YakimaTank
                 push = sync.contactPush;
             }
 
-            if (Utilities.IsValid(life) && life._IsDestroyed())
+            int source = SelectInputSource(
+                Utilities.IsValid(life) && life._IsDestroyed(), localDriverSeated, Utilities.IsValid(control));
+            if (source == InputSourceBlocked)
             {
                 // 破壊の間は入力を止め、停止中のブレーキにする（直接の SetDriveInput も上書きする）。
-                SetDriveInput(0f, 0f, 0f);
+                _AdoptInput(0f, 0f, 0f, InputSourceBlocked);
             }
-            else if (localDriverSeated && Utilities.IsValid(control))
+            else if (source == InputSourceManual)
             {
-                SetDriveInput(ControlThrottle(control.throttle, control.gear), control.steering, control.brake);
+                _AdoptInput(ControlThrottle(control.throttle, control.gear), control.steering, control.brake, InputSourceManual);
             }
+
+            // 直接注入のときは、SetDriveInput で確定した採用入力をそのまま使う。
 
             Transform bodyTransform = body.transform;
             Vector3 forward = bodyTransform.forward;
