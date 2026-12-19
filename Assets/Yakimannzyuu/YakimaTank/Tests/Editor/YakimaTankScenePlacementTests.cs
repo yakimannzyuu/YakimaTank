@@ -167,6 +167,151 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 同期形式3の記録がない生成Prefabは旧形式として配置とシーンの確かめで止める()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            Assert.That(YakimaTankGenerationPlan.HasSyncFormat3Record(prefab), Is.True, "生成直後は記録がある（判定にならない）");
+            AssetDatabase.SetLabels(prefab, AssetDatabase.GetLabels(prefab)
+                .Where(label => label != YakimaTankGenerationPlan.SyncFormat3Label).ToArray());
+
+            PlacementResult result = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Conflicts.Any(c => c.Contains("同期形式3")), Is.True, string.Join(" / ", result.Conflicts));
+            Assert.That(VehicleCount(), Is.EqualTo(0), "止めたのに置いた");
+
+            // 既に置かれた車両も、記録がなければビルド前の確かめで止める。
+            PrefabUtility.InstantiatePrefab(prefab, _scene);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("同期形式3")), Is.True);
+        }
+
+        private const string InstanceValueProblem = "配置した車両の値が生成 Prefab と合いません";
+
+        private static UdonBehaviour UdonOf(GameObject root, System.Type type)
+        {
+            return root.GetComponentsInChildren<UdonBehaviour>(true).Single(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == type);
+        }
+
+        private static void SetSerialized(Object target, string path, System.Action<SerializedProperty> set)
+        {
+            var serialized = new SerializedObject(target);
+            set(serialized.FindProperty(path));
+            serialized.ApplyModifiedProperties();
+        }
+
+        /// <summary>
+        /// 生成 Prefab はラベルのある形式3のまま、シーンのインスタンスだけを上書きする。
+        /// Udon 側は、インスペクターで値を変えたときと同じく U# の C# 側から写して上書きにする。
+        /// </summary>
+        private void OverrideInstance(GameObject instance, string kind)
+        {
+            UdonBehaviour syncUdon = UdonOf(instance, typeof(YakimaTankVehicleSync));
+            var sync = (YakimaTankVehicleSync)UdonSharpEditorUtility.GetProxyBehaviour(syncUdon);
+            const int old = YakimaTankVehicleSync.SyncFormat - 1;
+            switch (kind)
+            {
+                case "Udonの同期形式":
+                    SetSerialized(sync, nameof(YakimaTankVehicleSync.syncFormat), p => p.intValue = old);
+                    UdonSharpEditorUtility.CopyProxyToUdon(sync);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(syncUdon);
+                    SetSerialized(sync, nameof(YakimaTankVehicleSync.syncFormat), p => p.intValue = YakimaTankVehicleSync.SyncFormat);
+                    Assert.That(syncUdon.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.syncFormat), out byte written) && written == old, Is.True,
+                        "前提：Udon 側だけが旧形式");
+                    break;
+                case "CSharpの同期形式":
+                    SetSerialized(sync, nameof(YakimaTankVehicleSync.syncFormat), p => p.intValue = old);
+                    break;
+                case "Lifeの同期形式":
+                    SetSerialized(UdonSharpEditorUtility.GetProxyBehaviour(UdonOf(instance, typeof(YakimaTankLife))), nameof(YakimaTankLife.syncFormat),
+                        p => p.intValue = YakimaTankLife.SyncFormat - 1);
+                    break;
+                case "プログラムの参照":
+                    Object weaponProgram = new SerializedObject(UdonOf(instance, typeof(YakimaTankWeaponSync))).FindProperty("serializedProgramAsset").objectReferenceValue;
+                    SetSerialized(UdonOf(instance, typeof(YakimaTankLife)), "serializedProgramAsset", p => p.objectReferenceValue = weaponProgram);
+                    break;
+                case "車両の外への参照":
+                    var outside = Root("Unmanaged").AddComponent<Rigidbody>();
+                    SetSerialized(sync, nameof(YakimaTankVehicleSync.body), p => p.objectReferenceValue = outside);
+                    break;
+                default:
+                    Assert.Fail("知らない上書き: " + kind);
+                    break;
+            }
+        }
+
+        [TestCase("Udonの同期形式")]
+        [TestCase("CSharpの同期形式")]
+        [TestCase("Lifeの同期形式")]
+        [TestCase("プログラムの参照")]
+        [TestCase("車両の外への参照")]
+        public void 配置インスタンスの上書きで旧形式の値か古い参照を持つ車両は配置とシーンの確かめとビルド前の確かめで止める(string kind)
+        {
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(first.Succeeded, Is.True, first.Error);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, "前提：上書きのない配置は通る");
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            Assert.That(YakimaTankGenerationPlan.HasSyncFormat3Record(prefab), Is.True, "前提：参照元の Prefab は形式3の記録を持つ");
+
+            OverrideInstance(first.Instance, kind);
+
+            List<string> problems = YakimaTankSceneRegistry.Check(_scene);
+            Assert.That(problems.Any(p => p.Contains(InstanceValueProblem)), Is.True, string.Join(" / ", problems));
+
+            PlacementResult again = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(again.Succeeded, Is.False, "単体配置");
+            Assert.That(again.Conflicts.Any(c => c.Contains(InstanceValueProblem)), Is.True, string.Join(" / ", again.Conflicts));
+            Assert.That(VehicleCount(), Is.EqualTo(1), "止めたのに置いた");
+
+            LogAssert.Expect(LogType.Error, new Regex(InstanceValueProblem));
+            Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.False, "ビルド前");
+        }
+
+        [Test]
+        public void 配置インスタンスで調整値だけを上書きし車両の中を指したままの配置はシーンの確かめとビルド前の確かめを通す()
+        {
+            PlacementResult first = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(first.Succeeded, Is.True, first.Error);
+            UdonBehaviour syncUdon = UdonOf(first.Instance, typeof(YakimaTankVehicleSync));
+            var sync = (YakimaTankVehicleSync)UdonSharpEditorUtility.GetProxyBehaviour(syncUdon);
+
+            // インスペクターで調整値を変えたときと同じく、C# 側を変えて Udon 側へ写し、上書きとして記録する。
+            SetSerialized(sync, nameof(YakimaTankVehicleSync.sendInterval), p => p.floatValue = sync.sendInterval + 0.05f);
+            SetSerialized(sync, nameof(YakimaTankVehicleSync.contactPushStrength), p => p.floatValue = sync.contactPushStrength + 1f);
+            UdonSharpEditorUtility.CopyProxyToUdon(sync);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(syncUdon);
+            Assert.That(PrefabUtility.GetPropertyModifications(first.Instance).Any(m => m.target == PrefabUtility.GetCorrespondingObjectFromSource(syncUdon)),
+                Is.True, "前提：Udon 側に上書きの記録がある");
+
+            List<string> problems = YakimaTankSceneRegistry.Check(_scene);
+            Assert.That(problems, Is.Empty, string.Join(" / ", problems));
+            Assert.That(YakimaTankRegistryBuildCheck.Allows(_scene), Is.True, "ビルド前");
+        }
+
+        [Test]
+        public void 六台配置で既存の車両が配置インスタンスの上書きで旧形式の値を持てば変えずに止める()
+        {
+            var second = _workspace.CreateSettings(_settings.modelPrefab, "Second");
+            second.outputPrefabPath = _settings.outputPrefabPath;
+            Assert.That(YakimaTankScenePlacement.Place(_settings, _scene).Succeeded, Is.True);
+            var field = YakimaTankFieldPlacement.Ensure(_scene);
+            Assert.That(field.Succeeded, Is.True, field.Error);
+            var fleet = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(fleet.Succeeded, Is.True, fleet.Error);
+            Assert.That(VehicleCount(), Is.EqualTo(6));
+            fleet.CommitFieldSettings();
+            var unchanged = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(unchanged.Succeeded, Is.True, "前提：上書きがなければ再配置は通る: " + unchanged.Error + " / " + string.Join(" / ", unchanged.Conflicts));
+
+            GameObject overridden = YakimaTankSceneRegistry.FindVehicles(_scene).Last().gameObject;
+            Assert.That(overridden, Is.Not.SameAs(fleet.Instance), "前提：単体配置した車両とは別の 1 台");
+            OverrideInstance(overridden, "CSharpの同期形式");
+
+            var repeat = YakimaTankScenePlacement.PlaceFieldVehicles(_settings, second, _scene);
+            Assert.That(repeat.Succeeded, Is.False);
+            Assert.That(repeat.Conflicts.Any(c => c.Contains(InstanceValueProblem)), Is.True, string.Join(" / ", repeat.Conflicts));
+            Assert.That(VehicleCount(), Is.EqualTo(6), "止めたのに置き直した");
+        }
+
+        [Test]
         public void 演出の素材が空の設定を読み直して生成した車両も配置でき置いた車両の走行の演出は置いた車両の中を指す()
         {
             _settings = TestWorkspace.Reload(_settings);

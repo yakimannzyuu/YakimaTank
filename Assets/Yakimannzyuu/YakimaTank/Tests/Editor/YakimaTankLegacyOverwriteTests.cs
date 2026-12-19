@@ -2,10 +2,13 @@ using System;
 using System.Collections;
 using System.Linq;
 using NUnit.Framework;
+using UdonSharp;
+using UdonSharpEditor;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
+using VRC.Udon;
 using Object = UnityEngine.Object;
 
 namespace Yakimannzyuu.YakimaTank.Editor.Tests
@@ -107,6 +110,147 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(after.Ownership, Is.EqualTo(YakimaTankGenerationOwnership.Generated));
             Assert.That(after.CanWrite, Is.True, after.Describe());
             GenerateOrFail();
+        }
+
+        [Test]
+        public void 未割り当て参照を持つ設定でも明示上書きの確認を作成できる()
+        {
+            GenerateOrFail();
+            MakeLegacy();
+
+            // 未割り当て・破棄済みの Unity 参照は object 型の null 比較を通るため、
+            // 指紋計算が名前を読もうとして例外にならないことを固定する。
+            var burst = new GameObject("DestroyedBurst");
+            _settings.destroyedBurstPrefab = burst;
+            Object.DestroyImmediate(burst);
+            Assert.That(_settings.destroyedBurstPrefab == null, Is.True);
+
+            YakimaTankOverwriteConfirmation confirmation = null;
+            Assert.DoesNotThrow(() =>
+                confirmation = YakimaTankSetupService.CreateOverwriteConfirmation(_settings));
+            Assert.That(confirmation, Is.Not.Null);
+            Assert.That(confirmation.OutputPath, Is.EqualTo(_settings.outputPrefabPath));
+            Assert.That(confirmation.Summary, Does.Contain(_settings.outputPrefabPath));
+
+            SetupResult overwritten = YakimaTankSetupService.Generate(_settings, confirmation);
+            Assert.That(overwritten.Succeeded, Is.True, overwritten.Error);
+        }
+
+        [Test]
+        public void 旧形式の同期値を持つ既存Prefabを更新すると同期の初期値に戻る()
+        {
+            GenerateOrFail();
+
+            // 旧形式で生成した Prefab その場更新の再現。proxy が保持した旧い同期値が
+            // 接続工程で裏の Udon へ写し戻され、保存後検査で落ちていた（形式3切替時）。
+            GameObject contents = PrefabUtility.LoadPrefabContents(_settings.outputPrefabPath);
+            YakimaTankVehicleSync sync = Proxy<YakimaTankVehicleSync>(contents);
+            sync.syncFormat = 1;
+            sync.syncEpoch = 7;
+            sync.syncPosition = new Vector3(1f, 2f, 3f);
+            sync.syncRotation = Quaternion.Euler(0f, 90f, 0f);
+            sync.syncVelocity = Vector3.one;
+            sync.syncAngularVelocity = Vector3.one;
+            sync.syncStopped = true;
+            sync.syncDriver = 3;
+            sync.syncSender = 3;
+            sync.syncResetApplied = 5;
+            sync.syncThrottle = 0.5f;
+            sync.syncSteer = -0.5f;
+            sync.syncBrake = 1f;
+            sync.syncEngineRpm = 2000f;
+            YakimaTankWeaponSync weapon = Proxy<YakimaTankWeaponSync>(contents);
+            weapon.syncFormat = 1;
+            weapon.syncYaw = 30f;
+            weapon.syncPitch = -10f;
+            weapon.syncLoaded = false;
+            weapon.syncFireNumber = 9;
+            weapon.syncFirePosition = Vector3.one;
+            weapon.syncFireDirection = Vector3.forward;
+            weapon.syncResetApplied = 5;
+            YakimaTankLife life = Proxy<YakimaTankLife>(contents);
+            life.syncFormat = 1;
+            life.syncHealth = 10;
+            life.syncRespawnGeneration = 2;
+            life.syncHitPlayers = new[] { 3 };
+            life.syncHitNumbers = new[] { 4 };
+            life.syncResetApplied = 5;
+            foreach (UdonSharpBehaviour proxy in new UdonSharpBehaviour[] { sync, weapon, life })
+            {
+                UdonSharpEditorUtility.CopyProxyToUdon(proxy);
+            }
+
+            PrefabUtility.SaveAsPrefabAsset(contents, _settings.outputPrefabPath);
+            PrefabUtility.UnloadPrefabContents(contents);
+            MakeLegacy();
+            string guid = AssetDatabase.AssetPathToGUID(_settings.outputPrefabPath);
+
+            YakimaTankOverwriteConfirmation confirmation =
+                YakimaTankSetupService.CreateOverwriteConfirmation(_settings);
+            Assert.That(confirmation, Is.Not.Null);
+            SetupResult overwritten = YakimaTankSetupService.Generate(_settings, confirmation);
+            Assert.That(overwritten.Succeeded, Is.True, overwritten.Error);
+            Assert.That(AssetDatabase.AssetPathToGUID(_settings.outputPrefabPath), Is.EqualTo(guid));
+
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath);
+            UdonBehaviour savedSync = SavedUdon<YakimaTankVehicleSync>(prefab);
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncFormat), YakimaTankVehicleSync.SyncFormat),
+                Is.EqualTo(YakimaTankVehicleSync.SyncFormat));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncEpoch), 0), Is.EqualTo(0));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncPosition), Vector3.zero), Is.EqualTo(Vector3.zero));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncRotation), Quaternion.identity), Is.EqualTo(Quaternion.identity));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncVelocity), Vector3.zero), Is.EqualTo(Vector3.zero));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncAngularVelocity), Vector3.zero), Is.EqualTo(Vector3.zero));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncStopped), false), Is.False);
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncDriver), YakimaTankVehicleSync.NoPlayer),
+                Is.EqualTo(YakimaTankVehicleSync.NoPlayer));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncSender), YakimaTankVehicleSync.NoPlayer),
+                Is.EqualTo(YakimaTankVehicleSync.NoPlayer));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncResetApplied), YakimaTankResetController.Unknown),
+                Is.EqualTo(YakimaTankResetController.Unknown));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncThrottle), 0f), Is.EqualTo(0f));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncSteer), 0f), Is.EqualTo(0f));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncBrake), 0f), Is.EqualTo(0f));
+            Assert.That(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncEngineRpm), 0f), Is.EqualTo(0f));
+
+            UdonBehaviour savedWeapon = SavedUdon<YakimaTankWeaponSync>(prefab);
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFormat), YakimaTankWeaponSync.SyncFormat),
+                Is.EqualTo(YakimaTankWeaponSync.SyncFormat));
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncYaw), 0f), Is.EqualTo(0f));
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncPitch), 0f), Is.EqualTo(0f));
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncLoaded), true), Is.True);
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFireNumber), 0), Is.EqualTo(0));
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFirePosition), Vector3.zero), Is.EqualTo(Vector3.zero));
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFireDirection), Vector3.zero), Is.EqualTo(Vector3.zero));
+            Assert.That(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncResetApplied), YakimaTankResetController.Unknown),
+                Is.EqualTo(YakimaTankResetController.Unknown));
+
+            UdonBehaviour savedLife = SavedUdon<YakimaTankLife>(prefab);
+            Assert.That(SavedOr(savedLife, nameof(YakimaTankLife.syncFormat), YakimaTankLife.SyncFormat),
+                Is.EqualTo(YakimaTankLife.SyncFormat));
+            Assert.That(SavedOr(savedLife, nameof(YakimaTankLife.syncHealth), -1), Is.EqualTo(-1));
+            Assert.That(SavedOr(savedLife, nameof(YakimaTankLife.syncRespawnGeneration), 0), Is.EqualTo(0));
+            Assert.That(SavedOr(savedLife, nameof(YakimaTankLife.syncHitPlayers), new int[0]), Is.Empty);
+            Assert.That(SavedOr(savedLife, nameof(YakimaTankLife.syncHitNumbers), new int[0]), Is.Empty);
+            Assert.That(SavedOr(savedLife, nameof(YakimaTankLife.syncResetApplied), YakimaTankResetController.Unknown),
+                Is.EqualTo(YakimaTankResetController.Unknown));
+        }
+
+        private static UdonBehaviour SavedUdon<T>(GameObject root)
+        {
+            return root.GetComponentsInChildren<UdonBehaviour>(true)
+                .Single(b => UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == typeof(T));
+        }
+
+        private static T Proxy<T>(GameObject root) where T : UdonSharpBehaviour
+        {
+            return (T)UdonSharpEditorUtility.GetProxyBehaviour(SavedUdon<T>(root));
+        }
+
+        // UdonSharp は宣言の初期値と同じ値を裏の Udon に書かないことがある。
+        private static T SavedOr<T>(UdonBehaviour behaviour, string name, T initial)
+        {
+            return behaviour.publicVariables.TryGetVariableValue(name, out T value) ? value : initial;
         }
 
         [Test]

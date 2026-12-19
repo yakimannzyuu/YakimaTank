@@ -41,8 +41,59 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 形式が違う状態は使わない()
         {
-            Assert.That(Classify(format: 1), Is.EqualTo(Sync.StateReject), "適用済みの番号のない前の形式");
-            Assert.That(Classify(format: 3), Is.EqualTo(Sync.StateReject), "知らない形式");
+            Assert.That(Classify(format: 2), Is.EqualTo(Sync.StateReject), "前の形式2は混ぜて使わない");
+            Assert.That(Classify(format: 4), Is.EqualTo(Sync.StateReject), "知らない形式");
+            Assert.That(Classify(format: 3), Is.EqualTo(Sync.StateUse), "今の形式3");
+        }
+
+        [Test]
+        public void 形式3の拡張値は有人と無人と停止で決まった形だけが有効()
+        {
+            Assert.That(Sync.ExtensionValid(Owner, false, 1f, -1f, 1f, Sync.MaxEngineRpm), Is.True, "有人の上限");
+            Assert.That(Sync.ExtensionValid(Owner, false, 0f, 0f, 0f, Sync.IdleEngineRpm), Is.True, "有人のアイドル");
+            Assert.That(Sync.ExtensionValid(Sync.NoPlayer, false, 0f, 0f, 0f, 0f), Is.True, "無人は4値とも0");
+            Assert.That(Sync.ExtensionValid(Sync.NoPlayer, true, 0f, 0f, 0f, 0f), Is.True, "無人の停止");
+            Assert.That(Sync.ExtensionValid(Owner, true, 0f, 0f, 0f, Sync.IdleEngineRpm), Is.True, "有人の停止は中立とアイドル");
+        }
+
+        [Test]
+        public void 拡張値だけが壊れていても基本状態の判定は変わらず拡張値だけが無効になる()
+        {
+            // RF-08：基本状態と適用済みの番号は受け付け、入力予測と回転数の音だけを止める。
+            Assert.That(Classify(applied: 4, accepted: 3), Is.EqualTo(Sync.StateUse), "基本状態は使う");
+            Assert.That(Sync.ExtensionValid(Owner, false, float.NaN, 0f, 0f, 2000f), Is.False, "スロットル NaN");
+            Assert.That(Sync.ExtensionValid(Owner, false, 1.01f, 0f, 0f, 2000f), Is.False, "スロットル範囲外");
+            Assert.That(Sync.ExtensionValid(Owner, false, 0f, float.PositiveInfinity, 0f, 2000f), Is.False, "操舵が無限大");
+            Assert.That(Sync.ExtensionValid(Owner, false, 0f, 0f, -0.01f, 2000f), Is.False, "ブレーキ範囲外");
+            Assert.That(Sync.ExtensionValid(Owner, false, 0f, 0f, 0f, 799f), Is.False, "有人で回転数がアイドル未満");
+            Assert.That(Sync.ExtensionValid(Owner, false, 0f, 0f, 0f, 3201f), Is.False, "回転数が上限超え");
+            Assert.That(Sync.ExtensionValid(Owner, false, 0f, 0f, 0f, float.NaN), Is.False, "回転数 NaN");
+            Assert.That(Sync.ExtensionValid(Sync.NoPlayer, false, 0.5f, 0f, 0f, 0f), Is.False, "無人の入力は送らない決まり");
+            Assert.That(Sync.ExtensionValid(Sync.NoPlayer, false, 0f, 0f, 0f, Sync.IdleEngineRpm), Is.False, "無人の回転数");
+            Assert.That(Sync.ExtensionValid(Owner, true, 0.5f, 0f, 0f, Sync.IdleEngineRpm), Is.False, "停止の印に操作が残っている");
+            Assert.That(Sync.ExtensionValid(Owner, true, 0f, 0f, 0f, 2000f), Is.False, "停止の印で回転数がアイドルでない");
+        }
+
+        [Test]
+        public void 表示用回転数はスロットルとブレーキと左右の速さの大きい方から800から3200で求める()
+        {
+            Assert.That(Sync.PresentationEngineRpm(1f, 0f, 0f, 0f, 4f), Is.EqualTo(3200f).Within(1e-4f), "踏み始め");
+            Assert.That(Sync.PresentationEngineRpm(-1f, 0f, 0f, 0f, 4f), Is.EqualTo(3200f).Within(1e-4f), "後退も絶対値");
+            Assert.That(Sync.PresentationEngineRpm(0.5f, 0.5f, 0f, 0f, 4f), Is.EqualTo(1400f).Within(1e-4f), "ブレーキで下がる");
+            Assert.That(Sync.PresentationEngineRpm(0f, 0f, 4f, 4f, 4f), Is.EqualTo(3200f).Within(1e-4f), "速度由来");
+            Assert.That(Sync.PresentationEngineRpm(0f, 0f, 6f, 2f, 4f), Is.EqualTo(3200f).Within(1e-4f), "旋回は左右の平均");
+            Assert.That(Sync.PresentationEngineRpm(0.25f, 0f, 2f, 2f, 4f), Is.EqualTo(2000f).Within(1e-4f), "大きい方を取る");
+            Assert.That(Sync.PresentationEngineRpm(0f, 0f, 0f, 0f, 4f), Is.EqualTo(800f).Within(1e-4f), "アイドル");
+            Assert.That(Sync.PresentationEngineRpm(float.NaN, float.NaN, float.NaN, 0f, 0f), Is.EqualTo(800f).Within(1e-4f), "壊れた値はアイドル");
+        }
+
+        [Test]
+        public void 観戦側の回転数は期限を過ぎたら捨て停止の印では期限を当てない()
+        {
+            Assert.That(Sync.EngineRpmUsable(true, false, 0.35f, Interval, 0.25f), Is.True, "送る間隔と外挿上限の境目");
+            Assert.That(Sync.EngineRpmUsable(true, false, 0.36f, Interval, 0.25f), Is.False, "期限切れ");
+            Assert.That(Sync.EngineRpmUsable(true, true, 100f, Interval, 0.25f), Is.True, "停止の印は1回だけ届く");
+            Assert.That(Sync.EngineRpmUsable(false, true, 0f, Interval, 0.25f), Is.False, "拡張値が壊れている");
         }
 
         [Test]
@@ -146,6 +197,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private static Vector3[] _velocities;
         private static Vector3[] _angulars;
         private static bool[] _stops;
+        private static float[] _throttles;
+        private static float[] _steers;
+        private static float[] _brakes;
+        private static float[] _engineRpms;
+        private static bool[] _extensionValid;
 
         private static int History(params (float time, float z, bool stop)[] states)
         {
@@ -155,11 +211,18 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             _velocities = new Vector3[Sync.HistorySize];
             _angulars = new Vector3[Sync.HistorySize];
             _stops = new bool[Sync.HistorySize];
+            _throttles = new float[Sync.HistorySize];
+            _steers = new float[Sync.HistorySize];
+            _brakes = new float[Sync.HistorySize];
+            _engineRpms = new float[Sync.HistorySize];
+            _extensionValid = new bool[Sync.HistorySize];
             int count = 0;
             foreach (var state in states)
             {
-                count = Sync.PushHistory(_times, _positions, _rotations, _velocities, _angulars, _stops, count,
-                    state.time, new Vector3(0f, 0f, state.z), Quaternion.identity, new Vector3(0f, 0f, 1f), Vector3.zero, state.stop);
+                count = Sync.PushHistory(_times, _positions, _rotations, _velocities, _angulars, _stops,
+                    _throttles, _steers, _brakes, _engineRpms, _extensionValid, count,
+                    state.time, new Vector3(0f, 0f, state.z), Quaternion.identity, new Vector3(0f, 0f, 1f), Vector3.zero, state.stop,
+                    state.time, -state.time * 0.1f, 0.5f, 800f + state.time, state.time % 2f == 0f);
             }
 
             return count;
@@ -193,6 +256,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_times[0], Is.EqualTo(2f), "古い 2 つを捨てた");
             Assert.That(_times[Sync.HistorySize - 1], Is.EqualTo(9f));
             Assert.That(_positions[Sync.HistorySize - 1].z, Is.EqualTo(9f), "並んだ配列も同じだけずれる");
+            Assert.That(_throttles[0], Is.EqualTo(2f), "拡張値も同じだけずれる");
+            Assert.That(_engineRpms[Sync.HistorySize - 1], Is.EqualTo(809f), "回転数も標本と一組");
+            Assert.That(_extensionValid[0], Is.True, "拡張値の有効性も標本と一組");
         }
 
         [Test]
@@ -221,8 +287,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             int count = History((10f, 0f, false), (10.1f, 0.1f, false));
             int kept = Sync.KeepHistory(4, 3, count);
             Assert.That(kept, Is.EqualTo(0), "世代が変われば古い履歴を捨てる");
-            count = Sync.PushHistory(_times, _positions, _rotations, _velocities, _angulars, _stops, kept,
-                10.2f, new Vector3(0f, 0f, 5f), Quaternion.identity, Vector3.zero, Vector3.zero, true);
+            count = Sync.PushHistory(_times, _positions, _rotations, _velocities, _angulars, _stops,
+                _throttles, _steers, _brakes, _engineRpms, _extensionValid, kept,
+                10.2f, new Vector3(0f, 0f, 5f), Quaternion.identity, Vector3.zero, Vector3.zero, true,
+                0f, 0f, 0f, Sync.IdleEngineRpm, true);
             Assert.That(count, Is.EqualTo(1));
             Assert.That(Sync.SamplePosition(_times, _positions, _velocities, _stops, count, 10.15f, 0.25f).z,
                 Is.EqualTo(5f).Within(1e-5f), "古い世代の位置へ補間しない");
@@ -379,6 +447,128 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Sync.DisplayVelocity(true, velocity, true, 9.8f, 10f, 0.25f), Is.EqualTo(Vector3.zero), "止まった印");
             Assert.That(Sync.DisplayVelocity(true, velocity, false, 10.3f, 10f, 0.25f), Is.EqualTo(Vector3.zero), "表示も止まっている");
             Assert.That(Sync.DisplayVelocity(false, velocity, false, 9.8f, 10f, 0.25f), Is.EqualTo(Vector3.zero), "状態をまだ受けていない");
+        }
+
+        // ---- 入力予測（#41 段階2、表示の外挿区間だけ） ----
+
+        private static Vector3 PredictPosition(Vector3 velocity, float throttle, float steer = 0f, float brake = 0f,
+            float elapsed = 0.25f, float maxExtrapolation = 0.25f, Vector3 angular = default, Quaternion? rotation = null)
+        {
+            return Sync.PredictPosition(Vector3.zero, rotation ?? Quaternion.identity, velocity, angular,
+                throttle, steer, brake, elapsed, maxExtrapolation,
+                20000f, 12000f, 60000f, 20000f, 10f, 4f, 0.5f, 30f, 90f);
+        }
+
+        private static Vector3 PredictVelocity(Vector3 velocity, float throttle, float steer = 0f, float brake = 0f,
+            float elapsed = 0.25f, float maxExtrapolation = 0.25f)
+        {
+            return Sync.PredictVelocity(Quaternion.identity, velocity, Vector3.zero,
+                throttle, steer, brake, elapsed, maxExtrapolation,
+                20000f, 12000f, 60000f, 20000f, 10f, 4f, 0.5f, 30f, 90f);
+        }
+
+        [Test]
+        public void 入力予測は止まった所からスロットルで加速し後退では逆へ進む()
+        {
+            // 駆動の加速は 12000 / 0.5 / 20000 = 1.2 m/s²。0.25 秒で距離は 0.0375 m。
+            Assert.That(PredictPosition(Vector3.zero, 1f).z, Is.EqualTo(0.0375f).Within(1e-4f), "前進");
+            Assert.That(PredictPosition(Vector3.zero, -1f).z, Is.EqualTo(-0.0375f).Within(1e-4f), "後退");
+            Assert.That(PredictVelocity(Vector3.zero, 1f).z, Is.EqualTo(0.3f).Within(1e-4f), "終わりの速さ");
+            Assert.That(PredictPosition(new Vector3(0f, 0f, 4f), 1f).z, Is.GreaterThan(1f), "等速外挿より進む");
+        }
+
+        [Test]
+        public void 入力予測はブレーキと反対向き入力と中立で既存の制動の式どおりに減速する()
+        {
+            var moving = new Vector3(0f, 0f, 4f);
+            Assert.That(PredictVelocity(moving, 0f, brake: 1f).z, Is.EqualTo(2.5f).Within(1e-3f), "ブレーキ入力");
+            Assert.That(PredictVelocity(moving, -1f).z, Is.EqualTo(2.5f).Within(1e-3f), "反対向き入力はまず止める");
+            Assert.That(PredictVelocity(moving, 0f).z, Is.EqualTo(3.5f).Within(1e-3f), "中立は停止中のブレーキ");
+            // 旋回では速度ベクトルが新しい向きへ回るので z 成分は減るが、速さ自体は変わらない
+            // （停止中のブレーキはスロットル・操舵とも中立のときだけ。CalculateBrakeTorque）。
+            Vector3 steering = PredictVelocity(moving, 0f, steer: 1f);
+            Assert.That(steering.magnitude, Is.EqualTo(4f).Within(1e-4f), "旋回だけでは停止中のブレーキを掛けない");
+            Assert.That(steering.z, Is.LessThan(4f), "向きが回った分だけ z 成分は減る");
+        }
+
+        [Test]
+        public void 制動だけでは逆向きに走り出さず反対向き入力では止まった後に入力の向きへ出る()
+        {
+            Assert.That(PredictVelocity(new Vector3(0f, 0f, 1f), 0f, brake: 1f, elapsed: 1f, maxExtrapolation: 1f).z,
+                Is.EqualTo(0f).Within(1e-4f), "ブレーキだけ");
+            Assert.That(PredictPosition(new Vector3(0f, 0f, 1f), 0f, brake: 1f, elapsed: 1f, maxExtrapolation: 1f).z,
+                Is.EqualTo(1f / 12f).Within(0.01f), "止まるまでの距離");
+            float reversed = PredictVelocity(new Vector3(0f, 0f, 4f), -1f, elapsed: 1f, maxExtrapolation: 1f).z;
+            Assert.That(reversed, Is.LessThan(0f).And.GreaterThan(-0.5f), "止まった後に後退へ出る");
+        }
+
+        [Test]
+        public void 入力予測は最高速度を超えて加速せず上限を過ぎたら表示速度を0にする()
+        {
+            Assert.That(PredictVelocity(new Vector3(0f, 0f, 9.9f), 1f).z, Is.EqualTo(10f).Within(1e-3f), "最高速度で止める");
+            Assert.That(PredictPosition(new Vector3(0f, 0f, 9.9f), 1f).z, Is.LessThan(2.5f), "最高速度のままの距離を超えない");
+            Assert.That(PredictVelocity(new Vector3(0f, 0f, 4f), 1f, elapsed: 0.3f), Is.EqualTo(Vector3.zero), "外挿上限の先");
+            Assert.That(PredictPosition(Vector3.zero, 1f, elapsed: 3f).z,
+                Is.EqualTo(PredictPosition(Vector3.zero, 1f, elapsed: 0.25f).z).Within(1e-5f), "位置は上限で凍る");
+        }
+
+        [Test]
+        public void 入力予測の旋回は操舵で角加速度の分だけ進み中立では受けた旋回を保つ()
+        {
+            Quaternion turned = Sync.PredictRotation(Quaternion.identity, Vector3.zero, 1f, 0.25f, 0.25f, 30f, 90f);
+            Assert.That(Quaternion.Angle(turned, Quaternion.Euler(0f, 2.8125f, 0f)), Is.LessThan(0.01f), "平均の旋回で進む");
+            Vector3 angular = Sync.PredictAngularVelocity(Quaternion.identity, Vector3.zero, 1f, 0.25f, 0.25f, 30f, 90f);
+            Assert.That(angular.y, Is.EqualTo(22.5f * Mathf.Deg2Rad).Within(1e-4f), "終わりの旋回");
+            // 目標（30度/秒）へ途中で届く区間は、届いた後の分も積分する（1秒で25度）。
+            Quaternion saturated = Sync.PredictRotation(Quaternion.identity, Vector3.zero, 1f, 1f, 1f, 30f, 90f);
+            Assert.That(Quaternion.Angle(saturated, Quaternion.Euler(0f, 25f, 0f)), Is.LessThan(0.01f), "飽和区間の平均");
+
+            var spinning = new Vector3(0f, 30f * Mathf.Deg2Rad, 0f);
+            Quaternion kept = Sync.PredictRotation(Quaternion.identity, spinning, 0f, 0.25f, 0.25f, 30f, 90f);
+            Assert.That(Quaternion.Angle(kept, Quaternion.Euler(0f, 7.5f, 0f)), Is.LessThan(0.01f), "中立では物理の回転を残す");
+            Assert.That(Sync.PredictAngularVelocity(Quaternion.identity, spinning, 0f, 0.25f, 0.25f, 30f, 90f),
+                Is.EqualTo(spinning), "角速度も保つ");
+        }
+
+        [Test]
+        public void 入力予測は横と上下の速度とピッチの回転を受け取ったまま保つ()
+        {
+            Vector3 position = PredictPosition(new Vector3(2f, 1f, 4f), 0f, steer: 1f);
+            Assert.That(position.y, Is.EqualTo(0.25f).Within(1e-4f), "上下は等速");
+            Assert.That(position.x, Is.GreaterThan(0.5f), "横の速度に、旋回した前向きの分が足る");
+            Assert.That(position.z, Is.LessThan(1f).And.GreaterThan(0.99f), "前向きは中間の向きで進む");
+
+            var pitch = new Vector3(1f, 0f, 0f);
+            Assert.That(Sync.PredictAngularVelocity(Quaternion.identity, pitch, 0f, 0.25f, 0.25f, 30f, 90f),
+                Is.EqualTo(pitch), "ピッチの角速度");
+            Quaternion tilted = Sync.PredictRotation(Quaternion.identity, pitch, 0f, 0.25f, 0.25f, 30f, 90f);
+            Assert.That(Quaternion.Angle(tilted, Quaternion.Euler(0.25f * Mathf.Rad2Deg, 0f, 0f)), Is.LessThan(0.01f));
+        }
+
+        [Test]
+        public void 入力予測の値が使えなければ従来の等速外挿へ戻す()
+        {
+            Vector3 conventional = Sync.ExtrapolatePosition(Vector3.zero, new Vector3(0f, 0f, 4f), 0.25f, 0.25f);
+            Vector3 invalid = Sync.PredictPosition(Vector3.zero, Quaternion.identity, new Vector3(0f, 0f, 4f), Vector3.zero,
+                float.NaN, 0f, 0f, 0.25f, 0.25f, 20000f, 12000f, 60000f, 20000f, 10f, 4f, 0.5f, 30f, 90f);
+            Assert.That(invalid, Is.EqualTo(conventional), "入力が NaN");
+            Vector3 noMass = Sync.PredictPosition(Vector3.zero, Quaternion.identity, new Vector3(0f, 0f, 4f), Vector3.zero,
+                1f, 0f, 0f, 0.25f, 0.25f, 0f, 12000f, 60000f, 20000f, 10f, 4f, 0.5f, 30f, 90f);
+            Assert.That(noMass, Is.EqualTo(conventional), "質量が使えない");
+        }
+
+        [Test]
+        public void 表示補正は上限で切り大きなずれでは使わず時定数で消える()
+        {
+            Assert.That(Sync.CorrectionPosition(new Vector3(0.05f, 0f, 0f)).x, Is.EqualTo(0.05f).Within(1e-5f), "小さい差はそのまま");
+            Assert.That(Sync.CorrectionPosition(new Vector3(0.5f, 0f, 0f)).magnitude,
+                Is.EqualTo(Sync.CorrectionMaxPosition).Within(1e-5f), "中くらいは上限まで");
+            Assert.That(Sync.CorrectionPosition(new Vector3(1f, 0f, 0f)), Is.EqualTo(Vector3.zero), "大きなずれは基準へ戻す");
+            Assert.That(Quaternion.Angle(Sync.CorrectionRotation(Quaternion.Euler(0f, 10f, 0f)), Quaternion.identity),
+                Is.EqualTo(Sync.CorrectionMaxAngle).Within(0.01f), "向きも上限まで");
+            Assert.That(Quaternion.Angle(Sync.CorrectionRotation(Quaternion.Euler(0f, 20f, 0f)), Quaternion.identity), Is.LessThan(0.01f), "大きな向きのずれ");
+            Assert.That(Sync.CorrectionFactor(0f), Is.EqualTo(1f));
+            Assert.That(Sync.CorrectionFactor(Sync.CorrectionResponseSeconds), Is.EqualTo(Mathf.Exp(-1f)).Within(1e-5f));
         }
 
         [Test]

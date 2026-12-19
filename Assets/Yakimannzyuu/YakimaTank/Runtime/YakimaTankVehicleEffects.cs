@@ -9,7 +9,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 車体の同期の表示用の速度・角速度だけを読み、左右の履帯の速さから、転輪と回すだけの輪を回し、左右の履帯の位相を進めて表示用 Animator のその側の状態に入れ、エンジン音の負荷を決める。
     /// 生存の状態を読み、破壊中は輪と位相を止めて音を止め、新しい世代を受けたら走行表示を 1 回だけ初期化する。
     /// オーナーの画面もほかの人の画面も同じ入口から読む。物理・操作・同期には書かない。計算は静的な関数に分けて EditMode で確かめる。
-    /// 表示が読む値は表示用速度・表示用角速度・生存の世代と破壊の有無・運転手の有無だけ（3A-2）。
+    /// 表示が読む値は表示用速度・表示用角速度・表示用エンジン回転数とその有効性・生存の世代と破壊の有無・運転手の有無だけ（3A-2、形式3で回転数を追加）。
     /// 読んだ値は presentationVelocity ほかに控え、表示・音を止めても走行・同期・復活は進む。
     /// 戦闘の演出（#15）の複製と発射音の音源も、生成がここへ結線する。発砲は武器の同期から <see cref="_PlayFire"/> で（S4）、着弾は砲弾から <see cref="_PlayImpact"/> で受ける（S5）。
     /// 破壊の表示（破壊中の持続表示と撃破の瞬間）は、生存の状態を読む <see cref="_ApplyLife"/> で出す（S6）。生存の状態は確定した変化のたびに表示の初期化の入口からここを呼ぶ。
@@ -174,6 +174,10 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>最後に読んだ運転手の有無（エンジン音の入力）。</summary>
         public bool presentationDriven;
 
+        /// <summary>最後に読んだ表示用エンジン回転数（rpm）と、その値が使えるか。使えなければ音は速度由来の負荷へ戻す。</summary>
+        public float presentationEngineRpm;
+        public bool presentationEngineRpmValid;
+
         /// <summary>この画面が車両の物理を計算しているか。Update が車体の同期から読む。表示輪の取得方法の切り替えにだけ使う。</summary>
         public bool presentationOwnerMode = true;
 
@@ -314,6 +318,8 @@ namespace Yakimannzyuu.YakimaTank
 
             bool driven = Utilities.IsValid(engineSource) && vehicleSync._HasDriver();
             presentationOwnerMode = vehicleSync.isOwnerMode;
+            presentationEngineRpmValid = vehicleSync._HasPresentationEngineRpm();
+            presentationEngineRpm = presentationEngineRpmValid ? vehicleSync._GetPresentationEngineRpm() : 0f;
             _Step(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), driven, FrameSeconds(Time.deltaTime));
         }
 
@@ -443,6 +449,7 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>
         /// 1 フレーム分のエンジン音。運転手がいる間は、負荷を平滑化して音の高さと大きさを決める（乗った最初のフレームはアイドル）。
+        /// 目標の負荷は、使える表示用回転数があれば回転数から、なければ左右の速さから求める（形式3、RF-08 の戻し先）。平滑化はここで1回だけ行う。
         /// 運転手がいなくなったら、音の高さを保ったまま音量を時定数で下げ、<see cref="EngineStopVolume"/> 未満で止める。
         /// 音源・クリップ・数値のどれかが使えなければ止める。
         /// </summary>
@@ -460,9 +467,10 @@ namespace Yakimannzyuu.YakimaTank
             {
                 // 降りて音量を下げている途中で乗り直しても、アイドルから頭出しする（SPEC「次に乗ったらアイドルから」）。
                 starting = !engineRunning || _engineFading;
-                engineLoad = starting
-                    ? 0f
-                    : SmoothLoad(engineLoad, EngineLoadTarget(leftSpeed, rightSpeed, engineFullLoadSpeed), deltaTime, engineResponseSeconds);
+                float target = presentationEngineRpmValid
+                    ? EngineLoadFromRpm(presentationEngineRpm)
+                    : EngineLoadTarget(leftSpeed, rightSpeed, engineFullLoadSpeed);
+                engineLoad = starting ? 0f : SmoothLoad(engineLoad, target, deltaTime, engineResponseSeconds);
                 enginePitch = Mathf.Lerp(engineIdlePitch, engineFullPitch, engineLoad);
                 engineVolume = Mathf.Lerp(engineIdleVolume, engineFullVolume, engineLoad);
                 engineRunning = true;
@@ -852,6 +860,21 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             return Mathf.Clamp01((Mathf.Abs(leftSpeed) + Mathf.Abs(rightSpeed)) * 0.5f / fullLoadSpeed);
+        }
+
+        /// <summary>
+        /// 表示用エンジン回転数から目標の負荷へ戻す（形式3）。800 rpm が 0、3200 rpm が 1。
+        /// 範囲の外と有限でない値は 0〜1 に収める。平滑化は呼び出し側で1回だけ行う。
+        /// </summary>
+        public static float EngineLoadFromRpm(float engineRpm)
+        {
+            if (!(engineRpm >= YakimaTankVehicleSync.IdleEngineRpm))
+            {
+                return 0f;
+            }
+
+            return Mathf.Clamp01((engineRpm - YakimaTankVehicleSync.IdleEngineRpm)
+                                 / (YakimaTankVehicleSync.MaxEngineRpm - YakimaTankVehicleSync.IdleEngineRpm));
         }
 
         /// <summary>負荷を、時定数 responseSeconds（秒）で目標へ近づける。係数は 1 − exp(−Δt/τ)。τ が 0 ならすぐに目標にする。</summary>

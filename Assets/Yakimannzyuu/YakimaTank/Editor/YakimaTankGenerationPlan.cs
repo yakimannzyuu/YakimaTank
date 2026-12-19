@@ -289,6 +289,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>対応の記録に使うアセットラベルの接頭辞。後ろに設定アセットの GUID が付く。</summary>
         internal const string AdoptionLabelPrefix = "yakimatank-generated-v8-";
 
+        /// <summary>
+        /// 同期形式3で生成した記録（#41 段階2）。旧形式で生成した Prefab と見分けるために、生成成功時に付ける。
+        /// スクリプト更新だけでは旧 Prefab の同期変数の並びが変わったか判別できないため、値ではなく生成の記録で見る。
+        /// </summary>
+        internal const string SyncFormat3Label = "yakimatank-sync-format-3";
+
+        /// <summary>生成 Prefab に同期形式3の記録があるか。</summary>
+        internal static bool HasSyncFormat3Record(Object asset)
+        {
+            return asset != null && AssetDatabase.GetLabels(asset).Contains(SyncFormat3Label);
+        }
+
         internal static string SettingsGuid(YakimaTankSetupSettingsV0_8 settings)
         {
             string settingsPath = settings != null ? AssetDatabase.GetAssetPath(settings) : null;
@@ -304,24 +316,30 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 生成の成功（保存後の再検査まで通過）後に、出力 Prefab とこの設定の対応を記録する。
+        /// 生成の成功（保存後の再検査まで通過）後に、出力 Prefab とこの設定の対応と、同期形式3で生成したことを記録する。
         /// ほかの設定の対応の記録は外し、利用者が付けた無関係のラベルは残す。
+        /// 設定が未保存で対応を記録できない場合も、形式3の記録だけは付ける。
         /// </summary>
         internal static void RecordAdoption(string outputPath, YakimaTankSetupSettingsV0_8 settings)
         {
             string guid = SettingsGuid(settings);
             var asset = AssetDatabase.LoadMainAssetAtPath(outputPath);
-            if (asset == null || string.IsNullOrEmpty(guid))
+            if (asset == null)
             {
                 return;
             }
 
-            string label = AdoptionLabelPrefix + guid;
-            string[] labels = AssetDatabase.GetLabels(asset)
-                .Where(existing => !existing.StartsWith(AdoptionLabelPrefix))
-                .Concat(new[] { label })
-                .ToArray();
-            AssetDatabase.SetLabels(asset, labels);
+            // 設定が未保存（GUID なし）では対応の記録を付け替えず、既存の対応ラベルを保ったまま形式3の記録だけ足す。
+            IEnumerable<string> labels = AssetDatabase.GetLabels(asset)
+                .Where(existing => existing != SyncFormat3Label
+                                   && (string.IsNullOrEmpty(guid) || !existing.StartsWith(AdoptionLabelPrefix)))
+                .Concat(new[] { SyncFormat3Label });
+            if (!string.IsNullOrEmpty(guid))
+            {
+                labels = labels.Concat(new[] { AdoptionLabelPrefix + guid });
+            }
+
+            AssetDatabase.SetLabels(asset, labels.ToArray());
         }
 
         /// <summary>開いているシーンで出力 Prefab を参照するインスタンスの一覧（配置の入れ物名を含む）。</summary>

@@ -101,15 +101,17 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         /// <summary>
         /// 3 領域へ、同じ送った人・時刻・適用済みの番号の状態を入れる（一覧が 2 台なので、Life の処理した命中は 2 台分）。
         /// 車体は今の位置に止まった状態、武器は正面・装填済み、Life は世代 0。
+        /// 形式は領域ごとに別の番号（車体は形式3、Life と武器は形式2）なので、format を省けば各領域の今の形式を入れる。
+        /// format を渡すと 3 領域に同じ番号を入れる（どの領域にとっても古い形式を試すとき）。
         /// </summary>
-        private static void InjectApplied(GameObject root, int sender, float sendTime, int applied, byte format = Sync.SyncFormat, int health = 100, bool loaded = true,
+        private static void InjectApplied(GameObject root, int sender, float sendTime, int applied, byte? format = null, int health = 100, bool loaded = true,
             Vector3? position = null)
         {
             UdonBehaviour[] regions = Regions(root);
             InjectInto(regions[0], sender, Read<int>(regions[0], nameof(Sync.epoch)), sendTime, position ?? root.transform.position, root.transform.rotation, Vector3.zero, true,
-                applied: applied, format: format);
-            InjectLife(regions[1], sendTime, health, 0, new[] { -1, -1 }, new[] { -1, -1 }, applied, format);
-            InjectWeapon(regions[2], sendTime, 0f, 0f, loaded, 0, Vector3.zero, Vector3.zero, applied, format);
+                applied: applied, format: format ?? Sync.SyncFormat);
+            InjectLife(regions[1], sendTime, health, 0, new[] { -1, -1 }, new[] { -1, -1 }, applied, format ?? Life.SyncFormat);
+            InjectWeapon(regions[2], sendTime, 0f, 0f, loaded, 0, Vector3.zero, Vector3.zero, applied, format ?? Weapon.SyncFormat);
         }
 
         /// <summary>

@@ -175,6 +175,38 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 生成したPrefabには同期形式3の記録が付き同期のUdonに回転数の計算値が入る()
+        {
+            _settings.engineFullLoadSpeed = 5f;
+            GameObject prefab = GenerateOrFail();
+            UdonBehaviour sync = Udon<YakimaTankVehicleSync>(prefab);
+            UdonBehaviour effects = Udon<YakimaTankVehicleEffects>(prefab);
+
+            Assert.That(YakimaTankGenerationPlan.HasSyncFormat3Record(prefab), Is.True, "旧形式の生成物と見分ける記録");
+            Assert.That(Value<float>(sync, nameof(YakimaTankVehicleSync.engineFullLoadSpeed)), Is.EqualTo(5f));
+            Assert.That(Value<float>(sync, nameof(YakimaTankVehicleSync.halfTrackWidth)),
+                Is.EqualTo(Value<float>(effects, nameof(YakimaTankVehicleEffects.halfTrackWidth))).Within(1e-6f),
+                "所有側と表示側で同じ間隔の半分を使う");
+            // 既定値と同じ値は裏の Udon に書かれないことがある。書かれていれば形式3・拡張値0のはず。
+            if (sync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.syncFormat), out byte format))
+            {
+                Assert.That(format, Is.EqualTo(YakimaTankVehicleSync.SyncFormat));
+            }
+
+            foreach (string name in new[]
+                     {
+                         nameof(YakimaTankVehicleSync.syncThrottle), nameof(YakimaTankVehicleSync.syncSteer),
+                         nameof(YakimaTankVehicleSync.syncBrake), nameof(YakimaTankVehicleSync.syncEngineRpm)
+                     })
+            {
+                if (sync.publicVariables.TryGetVariableValue(name, out float value))
+                {
+                    Assert.That(value, Is.EqualTo(0f), name);
+                }
+            }
+        }
+
+        [Test]
         public void 同期のUdonは接触に使う車体のBoxColliderを参照し接触の値が入る()
         {
             _settings.contactStopRate = 12f;

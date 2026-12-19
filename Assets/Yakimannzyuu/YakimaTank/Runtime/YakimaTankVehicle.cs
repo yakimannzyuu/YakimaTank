@@ -133,12 +133,15 @@ namespace Yakimannzyuu.YakimaTank
             return localDriverSeated && hasControl ? InputSourceManual : InputSourceDirect;
         }
 
-        /// <summary>採用入力の確定箇所。制限を適用して出所と一緒に確定する。ほかの場所では採用入力に書かない。</summary>
+        /// <summary>
+        /// 採用入力の確定箇所。制限を適用して出所と一緒に確定する。ほかの場所では採用入力に書かない。
+        /// 有限でない値は中立にする（形式3で送る採用入力へ壊れた値を流さない）。
+        /// </summary>
         private void _AdoptInput(float throttle, float steer, float brake, int source)
         {
-            throttleInput = Mathf.Clamp(throttle, -1f, 1f);
-            steerInput = Mathf.Clamp(steer, -1f, 1f);
-            brakeInput = Mathf.Clamp01(brake);
+            throttleInput = throttle >= -1f && throttle <= 1f ? throttle : throttle > 1f ? 1f : throttle < -1f ? -1f : 0f;
+            steerInput = steer >= -1f && steer <= 1f ? steer : steer > 1f ? 1f : steer < -1f ? -1f : 0f;
+            brakeInput = brake >= 0f && brake <= 1f ? brake : brake > 1f ? 1f : 0f;
             adoptedInputSource = source;
         }
 
