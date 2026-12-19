@@ -95,6 +95,32 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator 所有側の表示転輪は物理輪の中心に追従して上下の差がストローク内に収まる()
+        {
+            yield return Place();
+            UdonBehaviour effects = EffectsUdon;
+            yield return PhysicsSeconds(1f);
+
+            // W0/W1: 生成が結線した物理輪を Udon VM から読み、差が有限でストローク内にあること。
+            Assert.That(Read<int>(effects, nameof(Effects.roadWheelReads)), Is.GreaterThan(0),
+                "物理輪の中心を読んでいない（GetWorldPose が使えない可能性）");
+            float suspension = Read<float>(effects, nameof(Effects.suspensionDistance));
+            Assert.That(suspension, Is.GreaterThan(0f), "生成がサスペンションの長さを渡していない");
+            float rest = Effects.RestExtension(suspension, Read<float>(effects, nameof(Effects.suspensionTargetPosition)));
+            foreach (float offset in Read<float[]>(effects, nameof(Effects.leftRoadWheelOffsets))
+                         .Concat(Read<float[]>(effects, nameof(Effects.rightRoadWheelOffsets))))
+            {
+                Assert.That(float.IsNaN(offset) || float.IsInfinity(offset), Is.False, "差が有限でない");
+                Assert.That(offset, Is.InRange(rest - suspension - 1e-3f, rest + 1e-3f), "差がストロークの外");
+            }
+
+            foreach (Transform wheel in ShownWheels())
+            {
+                Assert.That(float.IsNaN(wheel.localPosition.y), Is.False, "表示転輪の位置が有限でない");
+            }
+        }
+
+        [UnityTest]
         public IEnumerator 運転手が乗ると車両の音源のうちエンジンの1本だけが車体の中でアイドルの高さと大きさで鳴る()
         {
             yield return Place(withPlayer: true);

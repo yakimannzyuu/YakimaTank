@@ -34,6 +34,12 @@ namespace Yakimannzyuu.YakimaTank
 
         private const float FullTurn = 2f * Mathf.PI;
 
+        /// <summary>観戦側の地面照会の周期（秒）。20 Hz から始める（#41 段階1、2026-12-18 決定）。</summary>
+        public const float GroundQueryInterval = 0.05f;
+
+        /// <summary>表示輪の上下の差が目標へ追従する時定数（秒）。</summary>
+        public const float WheelOffsetResponseSeconds = 0.05f;
+
         /// <summary>軸の長さがこれより短ければ、向きが決まらないとみなす。</summary>
         private const float MinAxisLength = 1e-6f;
 
@@ -97,6 +103,22 @@ namespace Yakimannzyuu.YakimaTank
         public Transform[] rightRoadWheels = new Transform[0];
         public float[] rightRoadWheelRadii = new float[0];
 
+        /// <summary>
+        /// 表示転輪と同じ添字の物理輪と、ルート座標の基準中心（生成が渡す。#41 段階1）。
+        /// 所有側は物理輪の中心位置を読み、観戦側は基準中心から地面を照会する。回すだけの輪には付けない。
+        /// </summary>
+        public WheelCollider[] leftPhysicsWheels = new WheelCollider[0];
+        public WheelCollider[] rightPhysicsWheels = new WheelCollider[0];
+        public Vector3[] leftRoadWheelCenters = new Vector3[0];
+        public Vector3[] rightRoadWheelCenters = new Vector3[0];
+
+        /// <summary>サスペンションの長さ（m）と基準の伸びの割合。生成が設定と生成式から渡す。</summary>
+        public float suspensionDistance;
+        public float suspensionTargetPosition = 0.5f;
+
+        /// <summary>観戦側の地面照会のレイヤー。生成が車両・プレイヤー・ミラーを除いたマスクを渡す。0 なら照会しない。</summary>
+        public int groundMask;
+
         /// <summary>回すだけの輪（起動輪・誘導輪・上部転輪）と、その半径（m）。同じ側の距離・軸・反転で回す。</summary>
         public Transform[] leftExtraWheels = new Transform[0];
         public float[] leftExtraWheelRadii = new float[0];
@@ -152,6 +174,17 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>最後に読んだ運転手の有無（エンジン音の入力）。</summary>
         public bool presentationDriven;
 
+        /// <summary>この画面が車両の物理を計算しているか。Update が車体の同期から読む。表示輪の取得方法の切り替えにだけ使う。</summary>
+        public bool presentationOwnerMode = true;
+
+        /// <summary>表示転輪の上下の差（m、基準中心から上向きが正。左右とも表示転輪と同じ順）。平滑化した後の値。</summary>
+        public float[] leftRoadWheelOffsets = new float[0];
+        public float[] rightRoadWheelOffsets = new float[0];
+
+        /// <summary>所有側で物理輪の中心を読んだ回数と、観戦側で地面を照会した回数（#41 段階1 の実測用）。</summary>
+        public int roadWheelReads;
+        public int groundQueries;
+
         /// <summary>左右の履帯の速さ（m/s、前が正）。止まっているとみなした側は 0。</summary>
         public float leftSpeed;
         public float rightSpeed;
@@ -196,6 +229,14 @@ namespace Yakimannzyuu.YakimaTank
         private float[] _rightRadii;
         private float[] _rightAngles;
 
+        private Vector3[] _leftRoadBasePositions;
+        private Vector3[] _rightRoadBasePositions;
+        private float[] _leftRoadTargets;
+        private float[] _rightRoadTargets;
+        private bool _lastOwnerMode = true;
+        private bool _ownerModeSeen;
+        private float _nextGroundQuery;
+
         private void Start()
         {
             _DetachImpacts();
@@ -233,6 +274,8 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         private void OnDisable()
         {
+            // 無効化では表示輪を初期位置へ戻し、古い平滑化を捨てる（#41 段階1）。
+            _ClearRoadWheelOffsets();
             if (!_impactsDetached)
             {
                 return;
@@ -270,7 +313,23 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             bool driven = Utilities.IsValid(engineSource) && vehicleSync._HasDriver();
+            presentationOwnerMode = vehicleSync.isOwnerMode;
             _Step(vehicleSync._GetDisplayVelocity(), vehicleSync._GetDisplayAngularVelocity(), driven, FrameSeconds(Time.deltaTime));
+        }
+
+        /// <summary>
+        /// 表示輪の上下（#41 段階1）。車体の同期が表示姿勢を書いた後（LateUpdate）に置く。
+        /// 所有側は物理輪の中心位置を読み、観戦側は表示姿勢から静的地形だけを 20 Hz で照会する。追加の通信はしない。
+        /// 破壊中は固定する。回転は Update の <see cref="_Advance"/> が担い、ここでは位置だけを書く。
+        /// </summary>
+        private void LateUpdate()
+        {
+            if (lifeDestroyed)
+            {
+                return;
+            }
+
+            _UpdateRoadWheelPositions(FrameSeconds(Time.deltaTime), Time.time);
         }
 
         /// <summary>
@@ -301,6 +360,7 @@ namespace Yakimannzyuu.YakimaTank
         {
             _Prepare();
             _RestoreWheels();
+            _ClearRoadWheelOffsets();
             leftSpeed = 0f;
             rightSpeed = 0f;
             leftTrackPhase = 0f;
@@ -529,6 +589,7 @@ namespace Yakimannzyuu.YakimaTank
                 if (_wheelsTurned)
                 {
                     _RestoreWheels();
+                    _ClearRoadWheelOffsets();
                 }
 
                 return;
@@ -559,6 +620,154 @@ namespace Yakimannzyuu.YakimaTank
             _rightRadii = JoinRadii(rightRoadWheels, rightRoadWheelRadii, rightExtraWheels, rightExtraWheelRadii);
             _rightBases = CaptureRotations(_rightWheels);
             _rightAngles = new float[_rightWheels.Length];
+            _leftRoadBasePositions = CapturePositions(leftRoadWheels);
+            _rightRoadBasePositions = CapturePositions(rightRoadWheels);
+            _leftRoadTargets = new float[CountOf(leftRoadWheels)];
+            _rightRoadTargets = new float[CountOf(rightRoadWheels)];
+            leftRoadWheelOffsets = new float[CountOf(leftRoadWheels)];
+            rightRoadWheelOffsets = new float[CountOf(rightRoadWheels)];
+        }
+
+        /// <summary>
+        /// 表示転輪の上下の差を 1 フレーム分進める（#41 段階1）。now は照会周期の判定に使う時刻（秒）。
+        /// 所有側は物理輪の中心位置だけを読み、基準中心との差を車体の上向きへ射影してストローク内に収める。
+        /// 観戦側は周期ごとに静的地形だけを照会し、判別できない当たり（動的なもの・壁面）では基準へ戻す。
+        /// 差は初期位置に毎回足し、現在値には積まない。所有者交代では古い平滑化を捨てる。
+        /// </summary>
+        public void _UpdateRoadWheelPositions(float deltaTime, float now)
+        {
+            _Prepare();
+            if (!animateRoadWheels || !Utilities.IsValid(root) || !(suspensionDistance > 0f) || !IsFinite(suspensionDistance))
+            {
+                return;
+            }
+
+            if (!_ownerModeSeen || _lastOwnerMode != presentationOwnerMode)
+            {
+                _ownerModeSeen = true;
+                _lastOwnerMode = presentationOwnerMode;
+                _ClearRoadWheelOffsets();
+                _nextGroundQuery = now;
+            }
+
+            if (presentationOwnerMode)
+            {
+                _ReadOwnerTargets(leftPhysicsWheels, leftRoadWheelCenters, _leftRoadTargets);
+                _ReadOwnerTargets(rightPhysicsWheels, rightRoadWheelCenters, _rightRoadTargets);
+            }
+            else if (now >= _nextGroundQuery)
+            {
+                _nextGroundQuery = now + GroundQueryInterval;
+                _QueryGroundTargets(leftRoadWheels, leftRoadWheelRadii, leftRoadWheelCenters, _leftRoadTargets);
+                _QueryGroundTargets(rightRoadWheels, rightRoadWheelRadii, rightRoadWheelCenters, _rightRoadTargets);
+            }
+
+            SmoothOffsets(leftRoadWheelOffsets, _leftRoadTargets, deltaTime);
+            SmoothOffsets(rightRoadWheelOffsets, _rightRoadTargets, deltaTime);
+            ApplyRoadWheelOffsets(root, leftRoadWheels, _leftRoadBasePositions, leftRoadWheelOffsets);
+            ApplyRoadWheelOffsets(root, rightRoadWheels, _rightRoadBasePositions, rightRoadWheelOffsets);
+        }
+
+        private void _ReadOwnerTargets(WheelCollider[] physicsWheels, Vector3[] centers, float[] targets)
+        {
+            for (int index = 0; index < targets.Length; index++)
+            {
+                WheelCollider wheel = physicsWheels != null && index < physicsWheels.Length ? physicsWheels[index] : null;
+                if (!Utilities.IsValid(wheel) || !wheel.enabled || centers == null || index >= centers.Length)
+                {
+                    targets[index] = 0f;
+                    continue;
+                }
+
+                Vector3 position;
+                Quaternion rotation;
+                wheel.GetWorldPose(out position, out rotation);
+                roadWheelReads++;
+                Vector3 local = root.InverseTransformPoint(position);
+                targets[index] = OwnerWheelOffset(local.y - centers[index].y, suspensionDistance, suspensionTargetPosition);
+            }
+        }
+
+        private void _QueryGroundTargets(Transform[] shownWheels, float[] radii, Vector3[] centers, float[] targets)
+        {
+            for (int index = 0; index < targets.Length; index++)
+            {
+                if (centers == null || index >= centers.Length || radii == null || index >= radii.Length ||
+                    !(radii[index] > 0f) || groundMask == 0)
+                {
+                    targets[index] = 0f;
+                    continue;
+                }
+
+                float rest = RestExtension(suspensionDistance, suspensionTargetPosition);
+                Vector3 anchor = root.TransformPoint(centers[index] + Vector3.up * rest);
+                Vector3 direction = -root.up;
+                groundQueries++;
+                RaycastHit hit;
+                if (!Physics.Raycast(anchor, direction, out hit, suspensionDistance + radii[index], groundMask, QueryTriggerInteraction.Ignore))
+                {
+                    // 有効な空振りは全伸び。
+                    targets[index] = rest - suspensionDistance;
+                    continue;
+                }
+
+                Collider hitCollider = hit.collider;
+                if (!Utilities.IsValid(hitCollider) || Utilities.IsValid(hitCollider.attachedRigidbody) ||
+                    !GroundNormalUsable(hit.normal, root.up))
+                {
+                    // 動的なもの・壁面など判別できない当たりでは基準へ戻す。
+                    targets[index] = 0f;
+                    continue;
+                }
+
+                targets[index] = SpectatorWheelOffset(hit.distance, radii[index], suspensionDistance, suspensionTargetPosition);
+            }
+        }
+
+        /// <summary>表示輪を初期位置へ戻し、上下の差と目標を捨てる。</summary>
+        private void _ClearRoadWheelOffsets()
+        {
+            if (!_prepared)
+            {
+                return;
+            }
+
+            ClearOffsets(leftRoadWheelOffsets, _leftRoadTargets);
+            ClearOffsets(rightRoadWheelOffsets, _rightRoadTargets);
+            ApplyRoadWheelOffsets(root, leftRoadWheels, _leftRoadBasePositions, leftRoadWheelOffsets);
+            ApplyRoadWheelOffsets(root, rightRoadWheels, _rightRoadBasePositions, rightRoadWheelOffsets);
+        }
+
+        private static void ClearOffsets(float[] offsets, float[] targets)
+        {
+            if (offsets != null)
+            {
+                for (int index = 0; index < offsets.Length; index++)
+                {
+                    offsets[index] = 0f;
+                }
+            }
+
+            if (targets != null)
+            {
+                for (int index = 0; index < targets.Length; index++)
+                {
+                    targets[index] = 0f;
+                }
+            }
+        }
+
+        private static void SmoothOffsets(float[] offsets, float[] targets, float deltaTime)
+        {
+            if (offsets == null || targets == null)
+            {
+                return;
+            }
+
+            for (int index = 0; index < offsets.Length && index < targets.Length; index++)
+            {
+                offsets[index] = SmoothOffset(offsets[index], targets[index], deltaTime, WheelOffsetResponseSeconds);
+            }
         }
 
         private void _RestoreWheels()
@@ -787,6 +996,103 @@ namespace Yakimannzyuu.YakimaTank
             }
         }
 
+        /// <summary>基準の伸び x0 = L × (1 − targetPosition)。L が使えなければ 0。</summary>
+        public static float RestExtension(float suspensionDistance, float targetPosition)
+        {
+            if (!(suspensionDistance > 0f) || !IsFinite(suspensionDistance) || !IsFinite(targetPosition))
+            {
+                return 0f;
+            }
+
+            return suspensionDistance * (1f - Mathf.Clamp01(targetPosition));
+        }
+
+        /// <summary>
+        /// 所有側の上下の差。実測した中心の基準中心からの上向きの差を、ストロークの範囲
+        /// [x0 − L, x0] に収める。有限でなければ基準（0）へ戻す。
+        /// </summary>
+        public static float OwnerWheelOffset(float measuredDelta, float suspensionDistance, float targetPosition)
+        {
+            float rest = RestExtension(suspensionDistance, targetPosition);
+            if (rest == 0f && !(suspensionDistance > 0f) || !IsFinite(measuredDelta))
+            {
+                return 0f;
+            }
+
+            return Mathf.Clamp(measuredDelta, rest - suspensionDistance, rest);
+        }
+
+        /// <summary>
+        /// 観戦側の上下の差。照会の距離 d から伸び x = clamp(d − r, 0, L) を求め、差は x0 − x。
+        /// 距離・半径が使えなければ基準（0）へ戻す。
+        /// </summary>
+        public static float SpectatorWheelOffset(float distance, float radius, float suspensionDistance, float targetPosition)
+        {
+            if (!(radius > 0f) || !IsFinite(radius) || !IsFinite(distance) || !(suspensionDistance > 0f))
+            {
+                return 0f;
+            }
+
+            float extension = Mathf.Clamp(distance - radius, 0f, suspensionDistance);
+            return RestExtension(suspensionDistance, targetPosition) - extension;
+        }
+
+        /// <summary>上下の差を時定数で目標へ近づける。係数は 1 − exp(−Δt/τ)。</summary>
+        public static float SmoothOffset(float current, float target, float deltaTime, float responseSeconds)
+        {
+            if (!IsFinite(current) || !IsFinite(target))
+            {
+                return 0f;
+            }
+
+            if (!(responseSeconds > 0f) || !(deltaTime > 0f))
+            {
+                return deltaTime > 0f ? target : current;
+            }
+
+            return current + (target - current) * (1f - Mathf.Exp(-deltaTime / responseSeconds));
+        }
+
+        /// <summary>地面の法線として使えるか。車体の上向きとの内積が 0.5 以上（斜面は約 60° まで）で、壁面を除く。</summary>
+        public static bool GroundNormalUsable(Vector3 normal, Vector3 up)
+        {
+            float normalLength = normal.magnitude;
+            float upLength = up.magnitude;
+            if (!(normalLength > MinAxisLength) || !(upLength > MinAxisLength) ||
+                !IsFinite(normalLength) || !IsFinite(upLength))
+            {
+                return false;
+            }
+
+            return Vector3.Dot(normal / normalLength, up / upLength) >= 0.5f;
+        }
+
+        /// <summary>
+        /// 表示転輪の位置を、初期位置に車体の上向きの差を足した所へ置く。
+        /// 変位は親の座標へ変換するので、回転・縮尺のある親でも取付位置を保つ。現在値には積まない。
+        /// </summary>
+        public static void ApplyRoadWheelOffsets(Transform root, Transform[] wheels, Vector3[] basePositions, float[] offsets)
+        {
+            if (!Utilities.IsValid(root) || wheels == null || basePositions == null || offsets == null)
+            {
+                return;
+            }
+
+            for (int index = 0; index < wheels.Length && index < basePositions.Length && index < offsets.Length; index++)
+            {
+                Transform wheel = wheels[index];
+                if (!Utilities.IsValid(wheel))
+                {
+                    continue;
+                }
+
+                Vector3 displacement = root.TransformVector(Vector3.up * offsets[index]);
+                Transform parent = wheel.parent;
+                Vector3 local = Utilities.IsValid(parent) ? parent.InverseTransformVector(displacement) : displacement;
+                wheel.localPosition = basePositions[index] + local;
+            }
+        }
+
         public static bool IsFinite(float value)
         {
             return Mathf.Abs(value) <= float.MaxValue;
@@ -843,6 +1149,18 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             return joined;
+        }
+
+        private static Vector3[] CapturePositions(Transform[] wheels)
+        {
+            Vector3[] positions = new Vector3[CountOf(wheels)];
+            for (int index = 0; index < positions.Length; index++)
+            {
+                Transform wheel = wheels[index];
+                positions[index] = Utilities.IsValid(wheel) ? wheel.localPosition : Vector3.zero;
+            }
+
+            return positions;
         }
 
         private static Quaternion[] CaptureRotations(Transform[] wheels)
