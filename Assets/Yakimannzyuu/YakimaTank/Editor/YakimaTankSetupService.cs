@@ -2518,7 +2518,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             // UdonSharp は、プログラムの既定値（空の配列）と同じ値を裏の Udon に書かない。書かれていなければ空の配列とみなす。
-            T[] Saved<T>(UdonBehaviour udon, string name) => SavedValue(udon, name, new T[0]) ?? new T[0];
+            T[] Saved<T>(UdonBehaviour udon, string name) => SavedValue(udon, name, Array.Empty<T>());
             bool SamePlace(Component saved, string expected) =>
                 expected == null ? saved == null : Inside(saved) && SiblingPath(saved.transform, prefab.transform) == expected;
             bool Near(float saved, float expected) => Mathf.Abs(saved - expected) <= 1e-4f;
@@ -2658,10 +2658,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             bool read = udon.publicVariables.TryGetVariableValue(name, out object value);
-            Require(read && (value is T || (value == null && default(T) == null)),
-                $"保存した Prefab の {UdonSharpEditorUtility.GetUdonSharpBehaviourType(udon)?.Name} の Udon の {name} を読めないか、型が {typeof(T).Name} ではありません" +
-                (read && value != null ? $"（{value.GetType().Name}）。" : "。"));
-            return value is T typed ? typed : default;
+            Require(udon.publicVariables.TryGetVariableType(name, out Type declared) && declared == typeof(T) &&
+                    read && value is T,
+                $"保存した Prefab の {UdonSharpEditorUtility.GetUdonSharpBehaviourType(udon)?.Name} の Udon の {name} を {typeof(T).Name} として読めません（記録した型は {declared?.Name}）。");
+            return (T)value;
         }
 
         private static UdonBehaviour SavedUdon(GameObject prefab, Type type)

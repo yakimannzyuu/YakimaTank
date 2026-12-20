@@ -167,6 +167,32 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator 全車リセット後の出し直しで発射番号を保ち次の全車リセットも完了する()
+        {
+            yield return PlaceWithReset();
+            Assert.That(CallReturning<bool>(_reset, nameof(Reset._RequestReset)), Is.True);
+            Assert.That(RequestNumber, Is.EqualTo(1));
+            Assert.That(AppliedVehicles, Is.EqualTo(2));
+            UdonBehaviour weapon = Regions(_vehicleRoot)[2];
+            weapon.SetProgramVariable(nameof(Weapon.fireNumber), 4);
+            weapon.SetProgramVariable(nameof(Weapon.lastOwnFire), 7);
+            yield return HandOverBeforeDestroy(Session.SpawnRemotePlayer("A"));
+
+            _vehicleRoot = YakimaTankPlayTuning.Respawn(_vehicleRoot, _prefab, Working(_ => { }));
+            _vehicle = YakimaTankRuntimeValues.FindVehicle(_vehicleRoot);
+            yield return PhysicsSeconds(0.5f);
+
+            AssertRegions(_vehicleRoot, nameof(Sync.resetRequest), 1, "前の要求番号");
+            AssertRegions(_vehicleRoot, nameof(Sync.resetApplied), 1, "前の適用済み番号");
+            weapon = Regions(_vehicleRoot)[2];
+            Assert.That(Read<int>(weapon, nameof(Weapon.fireNumber)), Is.EqualTo(4));
+            Assert.That(Read<int>(weapon, nameof(Weapon.lastOwnFire)), Is.EqualTo(7));
+            Assert.That(CallReturning<bool>(_reset, nameof(Reset._RequestReset)), Is.True);
+            Assert.That(RequestNumber, Is.EqualTo(2));
+            Assert.That(AppliedVehicles, Is.EqualTo(2));
+        }
+
+        [UnityTest]
         public IEnumerator 同じ基準の2つの要求は1件にまとまり3領域が全車で適用を終えるまで完了に数えず終えた後の別の押下で2件目になる()
         {
             yield return PlaceWithReset();

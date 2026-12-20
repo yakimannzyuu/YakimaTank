@@ -1257,6 +1257,41 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void シーンに置いた車両は生成元の設定にだけ対応する()
+        {
+            PlacementResult result = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(result.Succeeded, Is.True, result.Error);
+            UdonBehaviour vehicle = YakimaTankRuntimeValues.FindVehicle(result.Instance);
+            Assert.That(YakimaTankPlayTuning.TargetProblem(vehicle, _settings), Is.Null);
+            var copy = Object.Instantiate(_settings);
+            try
+            {
+                Assert.That(YakimaTankPlayTuning.TargetProblem(vehicle, copy), Is.Not.Null);
+            }
+            finally
+            {
+                Object.DestroyImmediate(copy);
+            }
+        }
+
+        [Test]
+        public void 単体配置は非表示の一覧や受付が残れば成功にしない()
+        {
+            Assert.That(YakimaTankScenePlacement.Place(_settings, _scene).Succeeded, Is.True);
+            Assert.That(YakimaTankResetPanelPlacement.Ensure(_scene).Succeeded, Is.True);
+            GameObject registry = YakimaTankSceneRegistry.FindRegistries(_scene).Single().gameObject;
+            GameObject controller = Controllers().Single().gameObject;
+            foreach (GameObject hidden in new[] { registry, controller })
+            {
+                hidden.SetActive(false);
+                PlacementResult again = YakimaTankScenePlacement.Place(_settings, _scene);
+                Assert.That(again.Succeeded, Is.False, hidden.name);
+                Assert.That(again.Error, Does.Contain("非表示"));
+                hidden.SetActive(true);
+            }
+        }
+
+        [Test]
         public void 単体配置は一覧が2個残れば成功にしない()
         {
             Assert.That(YakimaTankScenePlacement.Place(_settings, _scene).Succeeded, Is.True);

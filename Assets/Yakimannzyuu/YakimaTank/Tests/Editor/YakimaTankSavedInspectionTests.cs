@@ -123,6 +123,20 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 追加輪が異なる型のnullなら空配列として扱わない()
+        {
+            string name = nameof(YakimaTankVehicleEffects.leftExtraWheels);
+            YakimaTankSetupService.BeforeSaveForTests = root =>
+            {
+                UdonBehaviour effects = Backing<YakimaTankVehicleEffects>(root);
+                effects.publicVariables.RemoveVariable(name);
+                Assert.That(effects.publicVariables.TryAddVariable(new UdonVariable<float[]>(name, null)), Is.True);
+            };
+
+            AssertStoppedAt(name);
+        }
+
+        [Test]
         public void 保存した同期の初期値が読めなければ既定値で補わず生成を止める()
         {
             BreakBeforeSave<YakimaTankVehicleSync>(nameof(YakimaTankVehicleSync.syncEpoch));

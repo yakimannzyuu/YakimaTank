@@ -283,6 +283,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             foreach (YakimaTankResetController controller in controllers)
             {
+                if (!controller.gameObject.activeInHierarchy)
+                {
+                    problems.Add("全車両リセットの受付が非表示になっています: " + PathOf(controller));
+                }
+
                 if (controller.registry == null || registries.Count == 0 || controller.registry != registries[0])
                 {
                     problems.Add("全車両リセットの受付が、シーンの車両の一覧を指していません: " + PathOf(controller));
@@ -310,6 +315,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (registries.Count > 1)
             {
                 problems.Add($"シーンの車両の一覧が {registries.Count} 個あります（1 つにしてください）。");
+            }
+
+            if (!registries[0].gameObject.activeInHierarchy)
+            {
+                problems.Add("シーンの車両の一覧が非表示になっています: " + PathOf(registries[0]));
             }
 
             YakimaTankVehicleSync[] listed = registries[0].vehicles ?? new YakimaTankVehicleSync[0];

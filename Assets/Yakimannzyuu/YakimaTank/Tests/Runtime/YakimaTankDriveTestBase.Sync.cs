@@ -723,6 +723,31 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator 直接の再適用と出し直しでも別の出力の作業値や車両を拒む()
+        {
+            yield return Place();
+            YakimaTankSetupSettingsV0_8 fire = FireSettings();
+            var otherPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(fire.outputPrefabPath);
+            Assert.That(otherPrefab, Is.Not.Null.And.Not.EqualTo(_prefab));
+            float mass = Body.mass;
+            var wrong = Working(w =>
+            {
+                w.outputPrefabPath = fire.outputPrefabPath;
+                w.mass = mass + 1000f;
+            });
+            Assert.Throws<InvalidOperationException>(() => YakimaTankPlayTuning.Reapply(_vehicle, wrong));
+            Assert.Throws<InvalidOperationException>(() => YakimaTankPlayTuning.Respawn(_vehicleRoot, otherPrefab, wrong));
+            Assert.Throws<InvalidOperationException>(() => YakimaTankPlayTuning.Respawn(_vehicleRoot, _prefab, wrong));
+            Assert.Throws<InvalidOperationException>(() => YakimaTankPlayTuning.Respawn(null, _prefab, wrong));
+            Assert.That(YakimaTankPlayTuning.ReapplyFor(_settings, _vehicle, wrong), Is.Not.Null);
+            Assert.That(YakimaTankPlayTuning.RespawnFor(_settings, _vehicle, wrong, out GameObject replacement), Is.Not.Null);
+            Assert.That(replacement, Is.Null);
+            yield return null;
+            Assert.That(Body.mass, Is.EqualTo(mass));
+            Assert.That(Vehicles(), Has.Length.EqualTo(1));
+        }
+
+        [UnityTest]
         public IEnumerator 設定と車両が対応しないと再適用も出し直しも何もせずに理由を返す()
         {
             yield return Place();
