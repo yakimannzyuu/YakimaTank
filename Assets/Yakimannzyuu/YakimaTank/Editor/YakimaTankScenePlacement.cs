@@ -170,9 +170,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Position = container.position;
                 result.Rotation = container.eulerAngles;
                 result.Changes.Add("変更なし（同じ配置 ID の車両がある。生成 Prefab の変更はインスタンスに自動で入る）");
-                RebuildRegistry(scene, result);
-                result.Succeeded = true;
-                return result;
+                return FinishSingle(scene, result);
             }
 
             if (!settings.hasPlacement)
@@ -215,18 +213,42 @@ namespace Yakimannzyuu.YakimaTank.Editor
             result.Instance = instance;
             result.Position = settings.placementPosition;
             result.Rotation = settings.placementRotation;
+            return FinishSingle(scene, result);
+        }
+
+        /// <summary>単体配置の終わり。一覧を作り直し、共通の完了の確かめを通ったときだけ成功にする。</summary>
+        private static PlacementResult FinishSingle(Scene scene, PlacementResult result)
+        {
             RebuildRegistry(scene, result);
-            result.Succeeded = true;
+            result.Succeeded = ConfirmPlaced(scene, result);
             return result;
         }
 
         /// <summary>
         /// 配置のたびにシーンの車両の一覧を作り直し（同じなら書かない。手で置いた車両も入る）、各車両に開始姿勢を記録し、型の古い車両の Network ID を外す。
-        /// 前からある車両にも、置き直さずに開始姿勢が付く。
+        /// 前からある車両にも、置き直さずに開始姿勢が付く。一覧を作り直すと受付が古い一覧を指したままになるので、受付の参照も入れ直す。
         /// </summary>
         private static void RebuildRegistry(Scene scene, PlacementResult result)
         {
             result.Changes.AddRange(YakimaTankSceneRegistry.Update(scene));
+            RewireResetController(scene, result);
+        }
+
+        /// <summary>
+        /// 単体・複数配置の共通の完了の確かめ。一覧・開始姿勢・同期形式・全車両リセットの受付に問題が残れば、エラーを入れて false を返す。
+        /// 一覧の作り直しでは直らない問題（一覧や受付が 2 個・受付の表示の欠けなど）を成功として返さないため。
+        /// 変更はシーンに残るので、呼び出し側は保存しない。
+        /// </summary>
+        private static bool ConfirmPlaced(Scene scene, PlacementResult result)
+        {
+            List<string> problems = YakimaTankSceneRegistry.Check(scene);
+            if (problems.Count == 0)
+            {
+                return true;
+            }
+
+            result.Error = "配置の後の確かめで問題が出ました: " + string.Join(" / ", problems);
+            return false;
         }
 
         private static GameObject InstantiateVehicle(Scene scene, GameObject managed, GameObject prefab, string id,
@@ -541,7 +563,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             RebuildRegistry(scene, result);
-            RewireResetController(scene, result);
             if (YakimaTankSceneRegistry.FindVehicles(scene).Count != layout.Slots.Count)
             {
                 result.Error = "登録台数が開始枠と一致しません。";
@@ -559,10 +580,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
-            List<string> problems = YakimaTankSceneRegistry.Check(scene);
-            if (problems.Count != 0)
+            if (!ConfirmPlaced(scene, result))
             {
-                result.Error = "配置の後の確かめで問題が出ました: " + string.Join(" / ", problems);
                 return result;
             }
 

@@ -1238,6 +1238,50 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(outside.Succeeded, Is.False, "パネルの外の受付を通した");
             Assert.That(outside.Error, Does.Contain("パネルの外"), outside.Error);
         }
+
+        [Test]
+        public void 単体配置は受付の表示の欠けが残れば置き直しでも新しい配置でも成功にしない()
+        {
+            Assert.That(YakimaTankScenePlacement.Place(_settings, _scene).Succeeded, Is.True);
+            Assert.That(YakimaTankResetPanelPlacement.Ensure(_scene).Succeeded, Is.True);
+            YakimaTankResetController controller = Controllers().Single();
+            controller.readyFace = null;
+
+            PlacementResult again = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(again.Succeeded, Is.False, "同じ配置 ID の置き直しで、受付の表示の欠けを通した");
+            Assert.That(again.Error, Does.Contain("配置の後の確かめ").And.Contain("表示"), again.Error);
+
+            PlacementResult added = YakimaTankScenePlacement.Place(SecondSettings(), _scene);
+            Assert.That(added.Succeeded, Is.False, "新しい配置で、受付の表示の欠けを通した");
+            Assert.That(added.Error, Does.Contain("配置の後の確かめ").And.Contain("表示"), added.Error);
+        }
+
+        [Test]
+        public void 単体配置は一覧が2個残れば成功にしない()
+        {
+            Assert.That(YakimaTankScenePlacement.Place(_settings, _scene).Succeeded, Is.True);
+
+            // 足した一覧は消さずに残す（U# の遅れた処理が、すぐ消した部品に触れて例外のログを出す。TearDown が処理を待ってから片付ける）。
+            UdonSharpUndo.AddComponent<YakimaTankVehicleRegistry>(new GameObject("ExtraRegistry"));
+            PlacementResult again = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(again.Succeeded, Is.False, "一覧が 2 個のまま通した");
+            Assert.That(again.Error, Does.Contain("配置の後の確かめ").And.Contain("2 個"), again.Error);
+        }
+
+        [Test]
+        public void 単体配置は受付の一覧の参照を入れ直してから確かめる()
+        {
+            Assert.That(YakimaTankScenePlacement.Place(_settings, _scene).Succeeded, Is.True);
+            Assert.That(YakimaTankResetPanelPlacement.Ensure(_scene).Succeeded, Is.True);
+            YakimaTankResetController controller = Controllers().Single();
+            controller.registry = null;
+
+            PlacementResult again = YakimaTankScenePlacement.Place(_settings, _scene);
+            Assert.That(again.Succeeded, Is.True, again.Error);
+            Assert.That(controller.registry, Is.SameAs(YakimaTankSceneRegistry.FindRegistries(_scene).Single()));
+            Assert.That(again.Changes.Any(c => c.Contains("受付")), Is.True, string.Join(" / ", again.Changes));
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty);
+        }
         // ---- 6 台配置（PlaceFieldVehicles。単一設定の入口は廃止し、厳しい事前チェックと試験観点を取り込んだ） ----
 
         private YakimaTankSetupSettingsV0_8 SecondSettings()
