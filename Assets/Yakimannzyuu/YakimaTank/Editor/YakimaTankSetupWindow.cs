@@ -475,15 +475,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("再適用"))
             {
-                YakimaTankPlayTuning.Reapply(_target, working);
+                string reapplyError = YakimaTankPlayTuning.ReapplyFor(settings, _target, working);
+                _messages.Clear();
+                _messages.Add(reapplyError == null ? "再適用しました: " + _target.gameObject.name : "Error 再適用しませんでした: " + reapplyError);
             }
 
             if (GUILayout.Button("出し直し"))
             {
-                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath);
-                GameObject root = _target.gameObject;
-                GameObject respawned = YakimaTankPlayTuning.Respawn(root, prefab, working);
-                _target = YakimaTankRuntimeValues.FindVehicle(respawned);
+                string respawnError = YakimaTankPlayTuning.RespawnFor(settings, _target, working, out GameObject respawned);
+                _messages.Clear();
+                if (respawnError == null)
+                {
+                    _target = YakimaTankRuntimeValues.FindVehicle(respawned);
+                    _messages.Add("出し直しました: " + respawned.name);
+                }
+                else
+                {
+                    _messages.Add("Error 出し直しませんでした: " + respawnError);
+                }
             }
 
             if (GUILayout.Button("作業値を設定に保存"))

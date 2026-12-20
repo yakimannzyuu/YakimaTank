@@ -722,6 +722,61 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(SyncUdon.GetProgramVariable(nameof(Sync.maxExtrapolation)), Is.EqualTo(0.4f));
         }
 
+        [UnityTest]
+        public IEnumerator 設定と車両が対応しないと再適用も出し直しも何もせずに理由を返す()
+        {
+            yield return Place();
+            Assert.That(YakimaTankPlayTuning.TargetProblem(_vehicle, _settings), Is.Null, "対応する設定と車両で止まる（判定にならない）");
+            YakimaTankSetupSettingsV0_8 fire = FireSettings();
+            _other = YakimaTankPlayTuning.Spawn(AssetDatabase.LoadAssetAtPath<GameObject>(fire.outputPrefabPath),
+                new Vector3(30f, SpawnHeight, 0f), Quaternion.identity);
+            UdonBehaviour otherVehicle = YakimaTankRuntimeValues.FindVehicle(_other);
+            Assert.That(YakimaTankPlayTuning.TargetProblem(otherVehicle, fire), Is.Null, "2 台目が自分の設定で止まる（判定にならない）");
+            GameObject root = _vehicleRoot;
+            float mass = Body.mass;
+
+            Assert.That(YakimaTankPlayTuning.ReapplyFor(fire, _vehicle, Working(w => w.mass = mass + 1000f)), Is.Not.Null, "別の設定で再適用した");
+            Assert.That(YakimaTankPlayTuning.ReapplyFor(_settings, otherVehicle, Working(w => w.mass = mass + 1000f)), Is.Not.Null, "別の設定の車両に再適用した");
+            Assert.That(YakimaTankPlayTuning.ReapplyFor(Working(_ => { }), _vehicle, Working(w => w.mass = mass + 1000f)), Is.Not.Null,
+                "保存していない（生成の記録と結べない）設定で再適用した");
+            Assert.That(YakimaTankPlayTuning.RespawnFor(fire, _vehicle, Working(_ => { }), out GameObject respawned), Is.Not.Null, "別の設定で出し直した");
+            Assert.That(respawned, Is.Null);
+            Assert.That(YakimaTankPlayTuning.RespawnFor(_settings, otherVehicle, Working(_ => { }), out respawned), Is.Not.Null, "別の設定の車両を出し直した");
+            Assert.That(respawned, Is.Null);
+            yield return PhysicsSeconds(0.5f);
+
+            Assert.That(root != null && _other != null, Is.True, "止まったのに車両が消えた");
+            Assert.That(Vehicles(), Has.Length.EqualTo(2), "止まったのに車両が増えたか減った");
+            Assert.That(Body.mass, Is.EqualTo(mass), "止まったのに値が書かれた");
+            Assert.That(_other.GetComponent<Rigidbody>().mass, Is.Not.EqualTo(mass + 1000f), "止まったのに別の設定の車両に値が書かれた");
+        }
+
+        [UnityTest]
+        public IEnumerator 出し直すとシーンの車両の一覧の同じ番号が新しい車両を指し新しい車両は一覧と番号を知る()
+        {
+            yield return Place();
+            _other = YakimaTankPlayTuning.Spawn(_prefab, _vehicleRoot.transform.position + new Vector3(30f, 0f, 0f), _vehicleRoot.transform.rotation);
+            UdonBehaviour otherSync = YakimaTankRuntimeValues.FindBehaviour(_other, typeof(Sync));
+            UdonBehaviour registry = SpawnRegistry(_other, _vehicleRoot).GetComponent<UdonBehaviour>();
+            yield return null;
+            Assert.That(SyncUdon.GetProgramVariable(nameof(Sync.registry)), Is.SameAs(registry), "出し直す前に一覧を知らない（判定にならない）");
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.vehicleIndex)), Is.EqualTo(1), "出し直す前の番号が違う（判定にならない）");
+            UdonBehaviour oldSync = SyncUdon;
+
+            Assert.That(YakimaTankPlayTuning.RespawnFor(_settings, _vehicle, Working(_ => { }), out GameObject respawned), Is.Null);
+            _vehicleRoot = respawned;
+            _vehicle = YakimaTankRuntimeValues.FindVehicle(_vehicleRoot);
+            yield return PhysicsSeconds(1f);
+
+            Assert.That(oldSync == null, Is.True, "前の車両が残っている（判定にならない）");
+            var list = (Array)registry.GetProgramVariable(nameof(YakimaTankVehicleRegistry.vehicles));
+            Assert.That(list, Has.Length.EqualTo(2), "一覧の数が変わった");
+            Assert.That(list.GetValue(1), Is.SameAs(SyncUdon), "一覧の同じ番号が新しい車両を指していない");
+            Assert.That(list.GetValue(0), Is.SameAs(otherSync), "ほかの車両の項目が変わった");
+            Assert.That(SyncUdon.GetProgramVariable(nameof(Sync.registry)), Is.SameAs(registry), "新しい車両が一覧を知らない");
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.vehicleIndex)), Is.EqualTo(1), "新しい車両の番号が一覧の番号と違う");
+        }
+
         private GameObject SpawnRegistry(params GameObject[] vehicles)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(RegistryPrefabPath);

@@ -15,6 +15,98 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// </summary>
     public static class YakimaTankPlayTuning
     {
+        /// <summary>
+        /// <see cref="Spawn"/> と <see cref="Respawn"/> で複製した車両の、複製元の Prefab（ルートのインスタンス ID から）。
+        /// 実行中に Prefab から複製した物は Prefab のインスタンスにならず、元を引けないため、ここで控える。
+        /// </summary>
+        private static readonly Dictionary<int, GameObject> SpawnedFrom = new Dictionary<int, GameObject>();
+
+        /// <summary>
+        /// 設定の作業値を、選んだ車両に書いてよいか。よければ null、だめなら理由。
+        /// 設定の生成 Prefab にこの設定で生成した記録があり、車両がその Prefab から置いた物（シーンのインスタンスか、ここで複製した物）であること。
+        /// 別の設定の車両に書くと、その車両に合わない値（輪の数に頼る値など）が入り、出し直しでは別の Prefab の車両に置き換わる。
+        /// </summary>
+        public static string TargetProblem(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 settings)
+        {
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
+            {
+                return unsupported;
+            }
+
+            if (vehicle == null)
+            {
+                return "対象の車両がありません。";
+            }
+
+            var prefab = string.IsNullOrEmpty(settings.outputPrefabPath) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath);
+            if (prefab == null)
+            {
+                return $"設定の生成 Prefab（{settings.outputPrefabPath}）がありません。先に生成してください。";
+            }
+
+            if (!YakimaTankGenerationPlan.IsAdoptedBy(prefab, settings))
+            {
+                return $"生成 Prefab（{settings.outputPrefabPath}）に、この設定で生成した記録がありません。この設定で生成し直してください。";
+            }
+
+            GameObject source = SourcePrefab(vehicle.gameObject);
+            if (source != prefab)
+            {
+                string from = source != null ? AssetDatabase.GetAssetPath(source) : "不明";
+                return $"対象の車両（{vehicle.gameObject.name}）は、この設定の生成 Prefab（{settings.outputPrefabPath}）の車両ではありません（元：{from}）。車両か設定を選び直してください。";
+            }
+
+            return null;
+        }
+
+        /// <summary>車両のルートの元の Prefab。ここで複製した物は控えから、シーンのインスタンスはルートが Prefab のインスタンスのルートのときだけ引く。</summary>
+        private static GameObject SourcePrefab(GameObject root)
+        {
+            if (SpawnedFrom.TryGetValue(root.GetInstanceID(), out GameObject spawned))
+            {
+                return spawned;
+            }
+
+            if (PrefabUtility.GetNearestPrefabInstanceRoot(root) != root)
+            {
+                return null;
+            }
+
+            string path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root);
+            return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
+        }
+
+        /// <summary>設定と車両の対応を確かめてから再適用する。合わなければ何も書かずに理由を返す（成功なら null）。</summary>
+        public static string ReapplyFor(YakimaTankSetupSettingsV0_8 settings, UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
+        {
+            string problem = TargetProblem(vehicle, settings);
+            if (problem != null)
+            {
+                return problem;
+            }
+
+            Reapply(vehicle, values);
+            return null;
+        }
+
+        /// <summary>
+        /// 設定と車両の対応を確かめてから、設定の生成 Prefab で出し直す。合わなければ何もせずに理由を返す（成功なら null）。
+        /// </summary>
+        public static string RespawnFor(YakimaTankSetupSettingsV0_8 settings, UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values,
+            out GameObject respawned)
+        {
+            respawned = null;
+            string problem = TargetProblem(vehicle, settings);
+            if (problem != null)
+            {
+                return problem;
+            }
+
+            respawned = Respawn(vehicle.gameObject, AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath), values);
+            return null;
+        }
+
         public static void Reapply(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
         {
             RequirePlaying();
@@ -66,8 +158,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Quaternion rotation = Quaternion.identity;
             Transform parent = null;
             var panels = new List<UdonBehaviour>();
+            var slots = new List<KeyValuePair<UdonBehaviour, int>>();
             if (current != null)
             {
+                slots = RegistrySlots(YakimaTankRuntimeValues.FindBehaviour(current, typeof(YakimaTankVehicleSync)), current);
                 parent = current.transform.parent;
                 position = current.transform.position;
                 rotation = current.transform.rotation;
@@ -90,10 +184,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             holder.SetActive(false);
             GameObject clone = Object.Instantiate(prefab, position, rotation, holder.transform);
             clone.name = prefab.name;
+            SpawnedFrom[clone.GetInstanceID()] = prefab;
             RegisterAll(clone);
             UdonBehaviour vehicle = YakimaTankRuntimeValues.FindVehicle(clone);
             WriteAll(values, clone);
             vehicle.SetProgramVariable(nameof(YakimaTankVehicle.applyOnStart), false);
+            ReplaceInRegistries(slots, YakimaTankRuntimeValues.FindBehaviour(clone, typeof(YakimaTankVehicleSync)));
             clone.transform.SetParent(parent, true);
             Object.Destroy(holder);
             vehicle.SendCustomEvent(nameof(YakimaTankVehicle._ApplySettingsAndReset));
@@ -125,12 +221,68 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return panels;
         }
 
+        /// <summary>
+        /// 前の車両の同期の Udon が入っている、シーンの車両の一覧の項目（一覧と番号）。前の車両の中の一覧は車両と一緒に消えるので含めない。
+        /// 一覧は始まるときにだけ各車両へ自分と番号を知らせるので、出し直しで差し替えないと、一覧は消えた車両を指し、新しい車両は一覧を知らない
+        /// （同じ人が持つ車両同士が当たり、全車両リセットは消えた車両を待つ）。
+        /// </summary>
+        private static List<KeyValuePair<UdonBehaviour, int>> RegistrySlots(UdonBehaviour sync, GameObject vehicleRoot)
+        {
+            var slots = new List<KeyValuePair<UdonBehaviour, int>>();
+            if (sync == null)
+            {
+                return slots;
+            }
+
+            foreach (UdonBehaviour behaviour in Object.FindObjectsOfType<UdonBehaviour>(true))
+            {
+                if (behaviour.transform.IsChildOf(vehicleRoot.transform)
+                    || UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour) != typeof(YakimaTankVehicleRegistry)
+                    || !(behaviour.GetProgramVariable(nameof(YakimaTankVehicleRegistry.vehicles)) is Array list))
+                {
+                    continue;
+                }
+
+                for (int index = 0; index < list.Length; index++)
+                {
+                    if (ReferenceEquals(list.GetValue(index), sync))
+                    {
+                        slots.Add(new KeyValuePair<UdonBehaviour, int>(behaviour, index));
+                    }
+                }
+            }
+
+            return slots;
+        }
+
+        /// <summary>
+        /// 一覧の同じ番号に新しい車両の同期を入れ、新しい車両に一覧と番号を知らせる（一覧の Start がする <see cref="YakimaTankVehicleSync._SetRegistry"/> と同じ値）。
+        /// 新しい車両がまだ始まっていない（非アクティブの）うちに書く。始まるときに、この一覧から当たりを外す相手を選ぶため。
+        /// 番号は一覧の中の順番のまま変えない。撃った車両の番号など、ほかの人と同じ番号で車両を指す値があるため。
+        /// </summary>
+        private static void ReplaceInRegistries(List<KeyValuePair<UdonBehaviour, int>> slots, UdonBehaviour sync)
+        {
+            if (sync == null || slots.Count == 0)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<UdonBehaviour, int> slot in slots)
+            {
+                ((Array)slot.Key.GetProgramVariable(nameof(YakimaTankVehicleRegistry.vehicles))).SetValue(sync, slot.Value);
+            }
+
+            sync.SetProgramVariable(nameof(YakimaTankVehicleSync.registry), slots[0].Key);
+            sync.SetProgramVariable(nameof(YakimaTankVehicleSync.vehicleIndex), slots[0].Value);
+        }
+
         /// <summary>VRCInstantiate と同じく、複製して全部の UdonBehaviour を登録する。複製しただけでは Udon が動かない。</summary>
         public static GameObject Spawn(GameObject prefab, Vector3 position, Quaternion rotation)
         {
             RequirePlaying();
             GameObject clone = Object.Instantiate(prefab, position, rotation);
             clone.name = prefab.name;
+            SpawnedFrom[clone.GetInstanceID()] = prefab;
             RegisterAll(clone);
             return clone;
         }
