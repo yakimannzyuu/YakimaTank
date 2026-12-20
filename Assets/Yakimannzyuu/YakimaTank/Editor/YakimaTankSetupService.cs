@@ -270,6 +270,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 Build(settings, plan, root, exists, result);
                 Inspect(settings, root);
+                SavedWheelExpectation[] expectedWheels = ExpectSavedWheels(root);
                 BeforeSaveForTests?.Invoke(root);
                 EnsureFolder(Path.GetDirectoryName(path)?.Replace('\\', '/'));
                 PrefabUtility.SaveAsPrefabAsset(root, path, out bool success);
@@ -279,7 +280,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
 
                 AfterSaveForTests?.Invoke(path);
-                InspectSaved(settings, path);
+                InspectSaved(settings, path, expectedWheels);
                 InspectPreserved(path, outputGuid, preserved);
                 // 再検査が通って初めて、設定と出力の対応を確定する（RF-11）。
                 YakimaTankGenerationPlan.RecordAdoption(path, settings);
@@ -2308,7 +2309,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         // 検査の共通工程（2A-5）の保存後分。UdonSharp の値は裏の UdonBehaviour に写して初めて Prefab に残るので、保存した Prefab を読み直して確かめる。
-        private static void InspectSaved(YakimaTankSetupSettingsV0_8 settings, string path)
+        private static void InspectSaved(YakimaTankSetupSettingsV0_8 settings, string path, SavedWheelExpectation[] expectedWheels)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
             Require(prefab != null, "保存した Prefab を読めません: " + path);
@@ -2387,51 +2388,45 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Require(savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.contactMaxPushAcceleration), out float maxPush) &&
                     Mathf.Approximately(maxPush, settings.contactMaxPushAcceleration),
                 "保存した Prefab の同期の Udon に接触の値が入っていません。");
-            // UdonSharp はプログラムの既定値と同じ値を裏の Udon に書かないことがある。書かれていなければ宣言の初期値とみなす。
+            // 書かれていない値だけを宣言の初期値とみなす（SavedValue）。
             // 旧形式で生成した Prefab との判別は、生成成功時に付ける形式3の記録（アセットラベル）で行う。
             // 既存 Prefab のその場更新で旧形式・前回の同期値が残っていないことを、3領域とも確かめる。
-            T SavedOr<T>(UdonBehaviour behaviour, string name, T initial) =>
-                behaviour.publicVariables.TryGetVariableValue(name, out T value) ? value : initial;
-            Require(SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncFormat), YakimaTankVehicleSync.SyncFormat) == YakimaTankVehicleSync.SyncFormat &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncEpoch), 0) == 0 &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncPosition), Vector3.zero) == Vector3.zero &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncRotation), Quaternion.identity) == Quaternion.identity &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncVelocity), Vector3.zero) == Vector3.zero &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncAngularVelocity), Vector3.zero) == Vector3.zero &&
-                    !SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncStopped), false) &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncDriver), YakimaTankVehicleSync.NoPlayer) == YakimaTankVehicleSync.NoPlayer &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncSender), YakimaTankVehicleSync.NoPlayer) == YakimaTankVehicleSync.NoPlayer &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncThrottle), 0f) == 0f &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncSteer), 0f) == 0f &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncBrake), 0f) == 0f &&
-                    SavedOr(savedSync, nameof(YakimaTankVehicleSync.syncEngineRpm), 0f) == 0f,
+            Require(SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncFormat), YakimaTankVehicleSync.SyncFormat) == YakimaTankVehicleSync.SyncFormat &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncEpoch), 0) == 0 &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncPosition), Vector3.zero) == Vector3.zero &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncRotation), Quaternion.identity) == Quaternion.identity &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncVelocity), Vector3.zero) == Vector3.zero &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncAngularVelocity), Vector3.zero) == Vector3.zero &&
+                    !SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncStopped), false) &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncDriver), YakimaTankVehicleSync.NoPlayer) == YakimaTankVehicleSync.NoPlayer &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncSender), YakimaTankVehicleSync.NoPlayer) == YakimaTankVehicleSync.NoPlayer &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncThrottle), 0f) == 0f &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncSteer), 0f) == 0f &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncBrake), 0f) == 0f &&
+                    SavedValue(savedSync, nameof(YakimaTankVehicleSync.syncEngineRpm), 0f) == 0f,
                 "保存した Prefab の同期の Udon が同期形式3の初期値になっていません。");
-            Require(SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFormat), YakimaTankWeaponSync.SyncFormat) == YakimaTankWeaponSync.SyncFormat &&
-                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncYaw), 0f) == 0f &&
-                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncPitch), 0f) == 0f &&
-                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncLoaded), true) &&
-                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFireNumber), 0) == 0 &&
-                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFirePosition), Vector3.zero) == Vector3.zero &&
-                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncFireDirection), Vector3.zero) == Vector3.zero &&
-                    SavedOr(savedWeapon, nameof(YakimaTankWeaponSync.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown,
+            Require(SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncFormat), YakimaTankWeaponSync.SyncFormat) == YakimaTankWeaponSync.SyncFormat &&
+                    SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncYaw), 0f) == 0f &&
+                    SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncPitch), 0f) == 0f &&
+                    SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncLoaded), true) &&
+                    SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncFireNumber), 0) == 0 &&
+                    SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncFirePosition), Vector3.zero) == Vector3.zero &&
+                    SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncFireDirection), Vector3.zero) == Vector3.zero &&
+                    SavedValue(savedWeapon, nameof(YakimaTankWeaponSync.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown,
                 "保存した Prefab の武器の同期の Udon が同期の初期値になっていません。");
-            int[] savedHitPlayers = SavedOr(savedLife, nameof(YakimaTankLife.syncHitPlayers), new int[0]);
-            int[] savedHitNumbers = SavedOr(savedLife, nameof(YakimaTankLife.syncHitNumbers), new int[0]);
-            Require(SavedOr(savedLife, nameof(YakimaTankLife.syncFormat), YakimaTankLife.SyncFormat) == YakimaTankLife.SyncFormat &&
-                    SavedOr(savedLife, nameof(YakimaTankLife.syncHealth), -1) == -1 &&
-                    SavedOr(savedLife, nameof(YakimaTankLife.syncRespawnGeneration), 0) == 0 &&
+            int[] savedHitPlayers = SavedValue(savedLife, nameof(YakimaTankLife.syncHitPlayers), new int[0]);
+            int[] savedHitNumbers = SavedValue(savedLife, nameof(YakimaTankLife.syncHitNumbers), new int[0]);
+            Require(SavedValue(savedLife, nameof(YakimaTankLife.syncFormat), YakimaTankLife.SyncFormat) == YakimaTankLife.SyncFormat &&
+                    SavedValue(savedLife, nameof(YakimaTankLife.syncHealth), -1) == -1 &&
+                    SavedValue(savedLife, nameof(YakimaTankLife.syncRespawnGeneration), 0) == 0 &&
                     savedHitPlayers != null && savedHitPlayers.Length == 0 &&
                     savedHitNumbers != null && savedHitNumbers.Length == 0 &&
-                    SavedOr(savedLife, nameof(YakimaTankLife.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown,
+                    SavedValue(savedLife, nameof(YakimaTankLife.syncResetApplied), YakimaTankResetController.Unknown) == YakimaTankResetController.Unknown,
                 "保存した Prefab の生存の状態の Udon が同期の初期値になっていません。");
             // 既定値と同じ値は書かれないことがある（engineFullLoadSpeed の既定は 4、halfTrackWidth の既定は 0）。
-            float savedFullLoadSpeed = savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.engineFullLoadSpeed), out float fullLoadSpeed)
-                ? fullLoadSpeed
-                : 4f;
-            float savedHalfTrackWidth = savedSync.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleSync.halfTrackWidth), out float syncHalfTrackWidth)
-                ? syncHalfTrackWidth
-                : 0f;
+            float savedFullLoadSpeed = SavedValue(savedSync, nameof(YakimaTankVehicleSync.engineFullLoadSpeed), 4f);
+            float savedHalfTrackWidth = SavedValue(savedSync, nameof(YakimaTankVehicleSync.halfTrackWidth), 0f);
             Require(Mathf.Approximately(savedFullLoadSpeed, settings.engineFullLoadSpeed) &&
                     savedHalfTrackWidth >= 0f && savedHalfTrackWidth <= float.MaxValue,
                 "保存した Prefab の同期の Udon に、表示用回転数の計算に使う値が入っていません。");
@@ -2452,7 +2447,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     right != null && right.Length == settings.rightWheels.Length && right.All(w => w != null),
                 "保存した Prefab の Udon に右の転輪の参照が入っていません。");
 
-            InspectSavedEffects(settings, prefab, savedHalfTrackWidth);
+            InspectSavedEffects(settings, prefab, savedHalfTrackWidth, expectedWheels);
             InspectSavedCombatEffects(settings, prefab);
         }
 
@@ -2508,7 +2503,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>保存した Prefab の走行の演出の Udon が、保存した Prefab の中のルート・同期・生存の状態・輪を指し、b と半径を持つ。</summary>
-        private static void InspectSavedEffects(YakimaTankSetupSettingsV0_8 settings, GameObject prefab, float savedHalfTrackWidth)
+        private static void InspectSavedEffects(YakimaTankSetupSettingsV0_8 settings, GameObject prefab, float savedHalfTrackWidth, SavedWheelExpectation[] expectedWheels)
         {
             UdonBehaviour effects = SavedUdon(prefab, typeof(YakimaTankVehicleEffects));
             bool Inside(object value) => value is Component component && component != null && component.transform.IsChildOf(prefab.transform);
@@ -2523,41 +2518,47 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             // UdonSharp は、プログラムの既定値（空の配列）と同じ値を裏の Udon に書かない。書かれていなければ空の配列とみなす。
-            T[] Saved<T>(string name) => effects.publicVariables.TryGetVariableValue(name, out T[] saved) && saved != null ? saved : new T[0];
+            T[] Saved<T>(UdonBehaviour udon, string name) => SavedValue(udon, name, new T[0]) ?? new T[0];
+            bool SamePlace(Component saved, string expected) =>
+                expected == null ? saved == null : Inside(saved) && SiblingPath(saved.transform, prefab.transform) == expected;
+            bool Near(float saved, float expected) => Mathf.Abs(saved - expected) <= 1e-4f;
 
-            Transform[] Wheels(string wheelsName, string radiiName, Transform[] mapped, bool required)
+            // 表示輪と上下の結線（#41 段階1）は、保存前の検査が通った値と添字ごとに比べる。数と範囲だけでは、左右や順番の入れ替え・中心の違いを見逃す。
+            UdonBehaviour savedVehicle = SavedUdon(prefab, typeof(YakimaTankVehicle));
+            foreach (SavedWheelExpectation side in expectedWheels)
             {
-                Transform[] wheels = Saved<Transform>(wheelsName);
-                Require(wheels.Length == mapped.Length && Saved<float>(radiiName).Length == wheels.Length &&
-                        wheels.Select((wheel, index) => mapped[index] == null && !required ? wheel == null : Inside(wheel)).All(inside => inside),
-                    $"保存した Prefab の走行の演出の Udon に、保存した Prefab の中の {wheelsName} と {radiiName} が入っていません。");
-                return wheels;
+                Transform[] wheels = Saved<Transform>(effects, side.WheelsName);
+                float[] radii = Saved<float>(effects, side.RadiiName);
+                Require(wheels.Length == side.Wheels.Length && radii.Length == side.Radii.Length &&
+                        side.Wheels.Select((expected, index) => SamePlace(wheels[index], expected) && Near(radii[index], side.Radii[index])).All(same => same),
+                    $"保存した Prefab の走行の演出の Udon の {side.WheelsName} と {side.RadiiName} が、保存前の輪と半径に添字ごとに合いません（左右や順番の入れ替え・値の違い）。");
+                if (side.PhysicsName == null)
+                {
+                    continue;
+                }
+
+                WheelCollider[] physics = Saved<WheelCollider>(effects, side.PhysicsName);
+                WheelCollider[] vehicleWheels = Saved<WheelCollider>(savedVehicle, side.VehicleWheelsName);
+                Vector3[] centers = Saved<Vector3>(effects, side.CentersName);
+                Require(physics.Length == side.Physics.Length && vehicleWheels.Length == side.Physics.Length && centers.Length == side.Centers.Length &&
+                        side.Physics.Select((expected, index) => SamePlace(physics[index], expected) && SamePlace(vehicleWheels[index], expected)).All(same => same) &&
+                        side.Centers.Select((expected, index) => Vector3.Distance(centers[index], expected) <= 1e-4f).All(same => same),
+                    $"保存した Prefab の走行の演出の Udon の {side.PhysicsName} と {side.CentersName} が、保存前の物理輪（車両の {side.VehicleWheelsName}）と基準中心に添字ごとに合いません。");
             }
 
-            Transform[] leftWheels = Wheels(nameof(YakimaTankVehicleEffects.leftRoadWheels), nameof(YakimaTankVehicleEffects.leftRoadWheelRadii), settings.leftWheels, true);
-            Transform[] rightWheels = Wheels(nameof(YakimaTankVehicleEffects.rightRoadWheels), nameof(YakimaTankVehicleEffects.rightRoadWheelRadii), settings.rightWheels, true);
-            Wheels(nameof(YakimaTankVehicleEffects.leftExtraWheels), nameof(YakimaTankVehicleEffects.leftExtraWheelRadii), settings.leftExtraWheels ?? new Transform[0], false);
-            Wheels(nameof(YakimaTankVehicleEffects.rightExtraWheels), nameof(YakimaTankVehicleEffects.rightExtraWheelRadii), settings.rightExtraWheels ?? new Transform[0], false);
-
-            // 表示輪の上下の結線（#41 段階1）も保存した Prefab で確かめる。
-            WheelCollider[] leftPhysics = Saved<WheelCollider>(nameof(YakimaTankVehicleEffects.leftPhysicsWheels));
-            WheelCollider[] rightPhysics = Saved<WheelCollider>(nameof(YakimaTankVehicleEffects.rightPhysicsWheels));
-            Vector3[] leftCenters = Saved<Vector3>(nameof(YakimaTankVehicleEffects.leftRoadWheelCenters));
-            Vector3[] rightCenters = Saved<Vector3>(nameof(YakimaTankVehicleEffects.rightRoadWheelCenters));
-            Require(leftPhysics.Length == leftWheels.Length && rightPhysics.Length == rightWheels.Length &&
-                    leftCenters.Length == leftWheels.Length && rightCenters.Length == rightWheels.Length &&
-                    leftPhysics.Concat(rightPhysics).All(wheel => Inside(wheel)) &&
-                    effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.suspensionDistance), out float savedSuspension) &&
+            Transform[] leftWheels = Saved<Transform>(effects, nameof(YakimaTankVehicleEffects.leftRoadWheels));
+            Transform[] rightWheels = Saved<Transform>(effects, nameof(YakimaTankVehicleEffects.rightRoadWheels));
+            Require(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.suspensionDistance), out float savedSuspension) &&
                     Mathf.Approximately(savedSuspension, settings.suspensionDistance) &&
                     effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.groundMask), out int savedGroundMask) &&
                     savedGroundMask == ShellMask(),
-                "保存した Prefab の走行の演出の Udon に、表示輪の結線（物理輪・基準中心・サスペンション・地面照会のマスク）が入っていません。");
+                "保存した Prefab の走行の演出の Udon に、表示輪の結線（サスペンション・地面照会のマスク）が入っていません。");
 
             // b は保存した Prefab の転輪から求め直して比べる。保存の前の値が裏の Udon に写っていなければ、ここで分かる。
-            float expected = HalfTrackWidth(leftWheels.Select(w => Wheel(w, prefab.transform, settings)), rightWheels.Select(w => Wheel(w, prefab.transform, settings)));
+            float expectedHalf = HalfTrackWidth(leftWheels.Select(w => Wheel(w, prefab.transform, settings)), rightWheels.Select(w => Wheel(w, prefab.transform, settings)));
             Require(effects.publicVariables.TryGetVariableValue(nameof(YakimaTankVehicleEffects.halfTrackWidth), out float halfTrackWidth) &&
-                    Mathf.Abs(halfTrackWidth - expected) <= 1e-4f &&
-                    Mathf.Abs(savedHalfTrackWidth - expected) <= 1e-4f,
+                    Mathf.Abs(halfTrackWidth - expectedHalf) <= 1e-4f &&
+                    Mathf.Abs(savedHalfTrackWidth - expectedHalf) <= 1e-4f,
                 "保存した Prefab の走行の演出と同期の Udon に、左右の履帯の中心の間隔の半分が入っていません。");
 
             // 保存した Prefab のルートの Animator と、保存した Controller を読み直して比べる。値が裏の Udon に写っていなければ、ここで分かる。
@@ -2570,7 +2571,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 "保存した Prefab の走行の演出の Udon が、保存した Prefab のルートの履帯の表示用 Animator と、出力 Prefab の Controller を指していません。");
 
             // UdonSharp は、プログラムの既定値と同じ値を裏の Udon に書かない。書かれていなければ既定値（使わない側の -1、ハッシュの 0）とみなす。
-            int SavedInt(string name, int fallback) => effects.publicVariables.TryGetVariableValue(name, out int saved) ? saved : fallback;
+            int SavedInt(string name, int fallback) => SavedValue(effects, name, fallback);
             Require(TrackSideWired(controller, YakimaTankTrackDisplay.LeftLayer,
                         SavedInt(nameof(YakimaTankVehicleEffects.leftTrackLayer), YakimaTankTrackDisplay.UnusedLayer),
                         SavedInt(nameof(YakimaTankVehicleEffects.leftTrackState), 0), settings.leftTrackClip) &&
@@ -2578,6 +2579,89 @@ namespace Yakimannzyuu.YakimaTank.Editor
                         SavedInt(nameof(YakimaTankVehicleEffects.rightTrackLayer), YakimaTankTrackDisplay.UnusedLayer),
                         SavedInt(nameof(YakimaTankVehicleEffects.rightTrackState), 0), settings.rightTrackClip),
                 "保存した Prefab の走行の演出の Udon の履帯のレイヤーと状態が、保存した Controller の左右の状態と合いません。");
+        }
+
+        /// <summary>
+        /// 保存前の検査が通った表示輪の結線の 1 列（左右の転輪・回すだけの輪）。保存後に、裏の Udon の実参照と添字ごとに比べる。
+        /// 輪と物理輪は、ルートからの兄弟の順番の道筋で持つ（同名の兄弟があっても、保存の前後で同じ物を指すかを比べられる）。輪のない添字は null。
+        /// </summary>
+        private sealed class SavedWheelExpectation
+        {
+            public string WheelsName;
+            public string RadiiName;
+            public string[] Wheels;
+            public float[] Radii;
+
+            // 転輪の列だけ。回すだけの輪の列は null。
+            public string PhysicsName;
+            public string CentersName;
+            public string VehicleWheelsName;
+            public string[] Physics;
+            public Vector3[] Centers;
+        }
+
+        private static SavedWheelExpectation[] ExpectSavedWheels(GameObject root)
+        {
+            YakimaTankVehicleEffects effects = FindProxy<YakimaTankVehicleEffects>(root, true);
+            string[] Paths(IEnumerable<Component> items) => items.Select(item => item == null ? null : SiblingPath(item.transform, root.transform)).ToArray();
+            SavedWheelExpectation Row(string wheelsName, string radiiName, Transform[] wheels, float[] radii) =>
+                new SavedWheelExpectation { WheelsName = wheelsName, RadiiName = radiiName, Wheels = Paths(wheels ?? new Transform[0]), Radii = (radii ?? new float[0]).ToArray() };
+
+            SavedWheelExpectation left = Row(nameof(YakimaTankVehicleEffects.leftRoadWheels), nameof(YakimaTankVehicleEffects.leftRoadWheelRadii), effects.leftRoadWheels, effects.leftRoadWheelRadii);
+            left.PhysicsName = nameof(YakimaTankVehicleEffects.leftPhysicsWheels);
+            left.CentersName = nameof(YakimaTankVehicleEffects.leftRoadWheelCenters);
+            left.VehicleWheelsName = nameof(YakimaTankVehicle.leftWheels);
+            left.Physics = Paths(effects.leftPhysicsWheels);
+            left.Centers = effects.leftRoadWheelCenters.ToArray();
+            SavedWheelExpectation right = Row(nameof(YakimaTankVehicleEffects.rightRoadWheels), nameof(YakimaTankVehicleEffects.rightRoadWheelRadii), effects.rightRoadWheels, effects.rightRoadWheelRadii);
+            right.PhysicsName = nameof(YakimaTankVehicleEffects.rightPhysicsWheels);
+            right.CentersName = nameof(YakimaTankVehicleEffects.rightRoadWheelCenters);
+            right.VehicleWheelsName = nameof(YakimaTankVehicle.rightWheels);
+            right.Physics = Paths(effects.rightPhysicsWheels);
+            right.Centers = effects.rightRoadWheelCenters.ToArray();
+            return new[]
+            {
+                left, right,
+                Row(nameof(YakimaTankVehicleEffects.leftExtraWheels), nameof(YakimaTankVehicleEffects.leftExtraWheelRadii), effects.leftExtraWheels, effects.leftExtraWheelRadii),
+                Row(nameof(YakimaTankVehicleEffects.rightExtraWheels), nameof(YakimaTankVehicleEffects.rightExtraWheelRadii), effects.rightExtraWheels, effects.rightExtraWheelRadii)
+            };
+        }
+
+        /// <summary>ルートから target までの兄弟の順番の道筋。ルートの外なら null。</summary>
+        private static string SiblingPath(Transform target, Transform root)
+        {
+            var indices = new List<int>();
+            for (Transform current = target; current != root; current = current.parent)
+            {
+                if (current == null)
+                {
+                    return null;
+                }
+
+                indices.Add(current.GetSiblingIndex());
+            }
+
+            indices.Reverse();
+            return string.Join("/", indices);
+        }
+
+        /// <summary>
+        /// 保存した裏の Udon の値。UdonSharp はプログラムの既定値と同じ値を書かないことがあるので、記号がなければ initial とみなす。
+        /// 記号があるのに読めない・型が違うときは、既定値で補わずに検査を止める（書かれていない既定値と、壊れた値を区別する）。
+        /// </summary>
+        private static T SavedValue<T>(UdonBehaviour udon, string name, T initial)
+        {
+            Require(udon != null, $"保存した Prefab に、{name} を持つ Udon がありません。");
+            if (!udon.publicVariables.VariableSymbols.Contains(name))
+            {
+                return initial;
+            }
+
+            bool read = udon.publicVariables.TryGetVariableValue(name, out object value);
+            Require(read && (value is T || (value == null && default(T) == null)),
+                $"保存した Prefab の {UdonSharpEditorUtility.GetUdonSharpBehaviourType(udon)?.Name} の Udon の {name} を読めないか、型が {typeof(T).Name} ではありません" +
+                (read && value != null ? $"（{value.GetType().Name}）。" : "。"));
+            return value is T typed ? typed : default;
         }
 
         private static UdonBehaviour SavedUdon(GameObject prefab, Type type)
