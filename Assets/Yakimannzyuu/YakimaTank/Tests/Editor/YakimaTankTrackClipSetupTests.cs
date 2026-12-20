@@ -177,6 +177,50 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 画面経由の明示上書きは前段が割り当てる側の履帯の項目だけを確認後の変更として扱う()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                string root = workspace.Folder + "/TrackClips";
+                GameObject model = CreateModel(workspace);
+                var settings = workspace.CreateSettings(model);
+                SetupResult first = YakimaTankTrackClipSetup.GenerateVehicle(settings, null, null, out _, root);
+                Assert.That(first.Succeeded, Is.True, first.Error);
+                // 対応の記録を外して旧出力にする。
+                AssetDatabase.SetLabels(AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath), new string[0]);
+                var candidates = YakimaTankTrackClipSetup.Candidates(model);
+                var left = YakimaTankTrackClipSetup.Suggest(candidates, Sides.Left, null, null);
+                var right = YakimaTankTrackClipSetup.Suggest(candidates, Sides.Right, null, null);
+
+                // 確認の後に、前段が書く側の項目を手で変えたら、前段の前に止める（前段の意図した変更とは別）。
+                YakimaTankOverwriteConfirmation stale = YakimaTankSetupService.CreateOverwriteConfirmation(settings);
+                Assert.That(stale, Is.Not.Null);
+                float cycle = settings.rightTrackCycleMeters;
+                settings.rightTrackCycleMeters = cycle + 0.5f;
+                SetupResult stopped = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right, stale, out var stoppedMessages, root);
+                Assert.That(stopped.Succeeded, Is.False);
+                Assert.That(stopped.Error, Does.Contain("再確認"));
+                Assert.That(stoppedMessages, Is.Empty, "止めた後に前段が走った");
+                Assert.That(settings.leftTrackClip, Is.Null);
+                Assert.That(AssetDatabase.FindAssets("t:AnimationClip", new[] { workspace.Folder }), Is.Empty, "止めた後に履帯クリップを作った");
+                settings.rightTrackCycleMeters = cycle;
+
+                // 確認の後は前段だけが履帯の項目を書き、生成はそれを前段の意図した変更として通す。
+                YakimaTankOverwriteConfirmation confirmation = YakimaTankSetupService.CreateOverwriteConfirmation(settings);
+                SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right, confirmation, out var messages, root);
+
+                Assert.That(result.Succeeded, Is.True, result.Error);
+                Assert.That(messages.Single(), Does.StartWith("履帯クリップを設定に適用しました。"));
+                Assert.That(settings.leftTrackClip, Is.Not.Null);
+                Assert.That(settings.rightTrackClip, Is.Not.Null);
+                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath);
+                var controller = (AnimatorController)prefab.GetComponent<Animator>().runtimeAnimatorController;
+                Assert.That(YakimaTankTrackDisplay.State(controller, YakimaTankTrackDisplay.LeftLayer).motion, Is.SameAs(settings.leftTrackClip));
+                Assert.That(YakimaTankTrackDisplay.State(controller, YakimaTankTrackDisplay.RightLayer).motion, Is.SameAs(settings.rightTrackClip));
+            }
+        }
+
+        [Test]
         public void 画面経由で後段の生成に失敗しても前段の設定保存と履帯クリップ適用は残る()
         {
             using (var workspace = new TestWorkspace())

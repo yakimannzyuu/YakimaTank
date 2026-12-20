@@ -43,17 +43,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
     /// <summary>
     /// 旧出力（この設定との対応が未記録の生成物）への、今回限りの明示上書きの確認（2C-2、RF-10）。
-    /// 対象パス・対象の GUID・中身・設定の値・変更予定を指紋として束ね、確認後に
-    /// 対象や設定が変わっていたら生成側で書き込まずに止める。使い回しはできない
-    /// （成功後は対応が記録され、次回は通常の再生成になる）。
+    /// 対象（パス・GUID・中身）・変更予定・確認画面に示した配置と未確認の範囲を <see cref="Context"/> に、
+    /// 設定の値を項目ごとに <see cref="Fields"/> に控え、確認後に変わっていたら生成側で書き込まずに止める。
+    /// 使い回しはできない（成功後は対応が記録され、次回は通常の再生成になる）。
     /// </summary>
     public sealed class YakimaTankOverwriteConfirmation
     {
-        internal YakimaTankOverwriteConfirmation(string outputPath, string summary, string fingerprint)
+        internal YakimaTankOverwriteConfirmation(string outputPath, string summary, string context,
+            IReadOnlyDictionary<string, string> fields)
         {
             OutputPath = outputPath;
             Summary = summary;
-            Fingerprint = fingerprint;
+            Context = context;
+            Fields = fields;
         }
 
         /// <summary>上書きする旧出力のパス。</summary>
@@ -62,7 +64,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>確認で示す内容（対象・関連素材・参照する配置・未確認の範囲）。</summary>
         public string Summary { get; }
 
-        internal string Fingerprint { get; }
+        /// <summary>確認時点の対象と計画の指紋。</summary>
+        internal string Context { get; }
+
+        /// <summary>確認時点の設定の項目ごとの値（参照は GlobalObjectId、数値はビット列で表す）。</summary>
+        internal IReadOnlyDictionary<string, string> Fields { get; }
     }
 
     /// <summary>
@@ -162,7 +168,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             return new YakimaTankOverwriteConfirmation(
-                plan.OutputPath, OverwriteSummary(plan), OverwriteFingerprint(settings, plan));
+                plan.OutputPath, OverwriteSummary(plan), OverwriteContext(settings, plan), SettingsFingerprint(settings));
         }
 
         private static string OverwriteSummary(YakimaTankGenerationPlan plan)
@@ -195,6 +201,26 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public static SetupResult Generate(
             YakimaTankSetupSettingsV0_8 settings, YakimaTankOverwriteConfirmation confirmation)
         {
+            return Generate(settings, confirmation, YakimaTankTrackSides.None);
+        }
+
+        /// <summary>
+        /// <paramref name="frontStageSides"/> は、画面経由の前段が確認の後に履帯クリップを割り当てた側。
+        /// 確認との照合で、その側の履帯の項目（クリップ・対象・周期）だけを前段の意図した変更として扱う。
+        /// </summary>
+        internal static SetupResult Generate(
+            YakimaTankSetupSettingsV0_8 settings, YakimaTankOverwriteConfirmation confirmation,
+            YakimaTankTrackSides frontStageSides)
+        {
+            // 型と設定版は、計画より先に確かめる（RF-01）。
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
+            {
+                var refused = new SetupResult { OutputPath = settings != null ? settings.outputPrefabPath : null, Error = unsupported };
+                refused.Diagnostics.AddRange(YakimaTankSetupValidator.Validate(settings));
+                return refused;
+            }
+
             // 実行は計画駆動にする（2A-1）。可否判定は計画の CanWrite が正で、
             // 検証と競合の判定をここで二重に持たない。画面経由の前段書き込みは
             // 計画の FrontStageWrites として分けて示し、従来どおり巻き戻さない。
@@ -210,7 +236,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
-            string overwriteError = OverwriteStopError(settings, plan, confirmation);
+            string overwriteError = OverwriteStopError(settings, plan, confirmation, frontStageSides);
             if (overwriteError != null)
             {
                 result.Error = overwriteError;
@@ -259,6 +285,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 YakimaTankGenerationPlan.RecordAdoption(path, settings);
                 result.Succeeded = true;
                 result.RequiresExplicitOverwrite = false;
+                transaction.Complete();
             }
             catch (Exception exception)
             {
@@ -302,48 +329,90 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// </summary>
         internal static string OverwriteStopError(
             YakimaTankSetupSettingsV0_8 settings, YakimaTankGenerationPlan plan,
-            YakimaTankOverwriteConfirmation confirmation)
+            YakimaTankOverwriteConfirmation confirmation,
+            YakimaTankTrackSides frontStageSides = YakimaTankTrackSides.None)
         {
-            if (!plan.RequiresExplicitOverwrite)
+            if (confirmation == null)
             {
-                return null;
+                return plan.RequiresExplicitOverwrite
+                    ? $"出力先 {plan.OutputPath} は旧出力（この設定との対応が未記録の生成物）です。" +
+                      "通常の生成では上書きしません。対象を確認した明示上書きか、別の出力先を使ってください。"
+                    : null;
             }
 
-            if (confirmation != null && confirmation.OutputPath == plan.OutputPath &&
-                confirmation.Fingerprint == OverwriteFingerprint(settings, plan))
+            // 確認を渡したのに、出力が旧出力でなくなった（通常更新できる出力へ切り替わった）場合も、
+            // 照合なしで通さない。確認は、確認した対象にだけ使える。
+            string changed = $"確認後に旧出力 {plan.OutputPath} または設定・変更予定が変わっています。" +
+                             "書き込まずに止めました。対象を再確認してください。";
+            if (!plan.RequiresExplicitOverwrite || confirmation.OutputPath != plan.OutputPath ||
+                confirmation.Context != OverwriteContext(settings, plan))
             {
-                return null;
+                return changed;
             }
 
-            return confirmation == null
-                ? $"出力先 {plan.OutputPath} は旧出力（この設定との対応が未記録の生成物）です。" +
-                  "通常の生成では上書きしません。対象を確認した明示上書きか、別の出力先を使ってください。"
-                : $"確認後に旧出力 {plan.OutputPath} または設定・変更予定が変わっています。" +
-                  "書き込まずに止めました。対象を再確認してください。";
+            // 設定は項目ごとに比べる。前段が確認の後に意図して書く側の履帯の項目だけを除く。
+            IReadOnlyDictionary<string, string> current = SettingsFingerprint(settings);
+            HashSet<string> frontStageFields = FrontStageFields(frontStageSides);
+            bool sameFields = current.Count == confirmation.Fields.Count && current.All(pair =>
+                frontStageFields.Contains(pair.Key) ||
+                (confirmation.Fields.TryGetValue(pair.Key, out string before) && before == pair.Value));
+            return sameFields ? null : changed;
+        }
+
+        /// <summary>前段（履帯クリップの適用）が、その側について設定に書く項目。</summary>
+        private static HashSet<string> FrontStageFields(YakimaTankTrackSides sides)
+        {
+            var fields = new HashSet<string>(StringComparer.Ordinal);
+            if ((sides & YakimaTankTrackSides.Left) != 0)
+            {
+                fields.Add(nameof(YakimaTankSetupSettingsV0_8.leftTrackClip));
+                fields.Add(nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget));
+                fields.Add(nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters));
+            }
+
+            if ((sides & YakimaTankTrackSides.Right) != 0)
+            {
+                fields.Add(nameof(YakimaTankSetupSettingsV0_8.rightTrackClip));
+                fields.Add(nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget));
+                fields.Add(nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters));
+            }
+
+            return fields;
         }
 
         /// <summary>
-        /// 明示上書きの指紋。対象（パス・GUID・中身）と設定の値と変更予定が、
-        /// 確認時点から変わっていないことを確かめる。履帯クリップの割当・対象・周期は
-        /// 画面経由の前段で確定するものなので除く（前段自体は確認の後にだけ走る）。
+        /// 明示上書きの対象と計画の指紋。対象（パス・GUID・中身）・表示用 Controller・変更予定と、
+        /// 確認画面に示した配置・未確認の範囲、設定アセットの同一性を束ねる。
         /// </summary>
-        private static string OverwriteFingerprint(
+        private static string OverwriteContext(
             YakimaTankSetupSettingsV0_8 settings, YakimaTankGenerationPlan plan)
         {
             var builder = new StringBuilder();
             builder.Append(plan.OutputPath).Append('\n');
             builder.Append(AssetDatabase.AssetPathToGUID(plan.OutputPath)).Append('\n');
             builder.Append(FileHash(plan.OutputPath)).Append('\n');
+            builder.Append(FileHash(plan.OutputPath + ".meta")).Append('\n');
             builder.Append(YakimaTankTrackDisplay.ControllerPath(plan.OutputPath)).Append('\n');
             builder.Append(FileHash(YakimaTankTrackDisplay.ControllerPath(plan.OutputPath))).Append('\n');
             foreach (YakimaTankGenerationChange change in plan.Changes)
             {
-                builder.Append(change).Append('\n');
+                builder.Append("Change ").Append(change).Append('\n');
             }
 
-            // 設定アセット自体の同一性（対応の記録先）と、項目の値の両方を束ねる。
-            builder.Append(AssetDatabase.GetAssetPath(settings)).Append('\n');
-            AppendSettingsFingerprint(builder, settings, 0);
+            foreach (string reference in plan.PlacementReferences)
+            {
+                builder.Append("Placement ").Append(reference).Append('\n');
+            }
+
+            foreach (string scope in plan.UnconfirmedScopes)
+            {
+                builder.Append("Unconfirmed ").Append(scope).Append('\n');
+            }
+
+            // 設定アセット自体の同一性（対応の記録先）。
+            string settingsPath = AssetDatabase.GetAssetPath(settings);
+            builder.Append(settingsPath).Append('\n');
+            builder.Append(AssetDatabase.AssetPathToGUID(settingsPath)).Append('\n');
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(builder.ToString()));
@@ -359,70 +428,121 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return "missing";
             }
 
+            // Unity がメタ情報などを書く最中でも妨げないよう、書き込みと削除を共有して読む。
             using (SHA256 sha = SHA256.Create())
-            using (FileStream stream = File.OpenRead(fullPath))
+            using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+                       FileShare.ReadWrite | FileShare.Delete))
             {
                 return string.Concat(sha.ComputeHash(stream)
                     .Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
             }
         }
 
-        private static void AppendSettingsFingerprint(StringBuilder builder, object value, int depth)
+        /// <summary>
+        /// 設定の項目ごとの値（明示上書きの照合用）。保存される項目をすべて含め、除外しない。
+        /// 前段が意図して書く項目は、照合する側（<see cref="OverwriteStopError"/>）で個別に扱う。
+        /// </summary>
+        internal static IReadOnlyDictionary<string, string> SettingsFingerprint(YakimaTankSetupSettingsV0_8 settings)
         {
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (FieldInfo field in SerializedFields(typeof(YakimaTankSetupSettingsV0_8)))
+            {
+                var builder = new StringBuilder();
+                AppendCanonical(builder, field.GetValue(settings), 0);
+                fields.Add(field.Name, builder.ToString());
+            }
+
+            return fields;
+        }
+
+        private static IEnumerable<FieldInfo> SerializedFields(Type type)
+        {
+            return type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                .Where(field => !field.IsNotSerialized &&
+                                (field.IsPublic || field.IsDefined(typeof(SerializeField), true)))
+                .OrderBy(field => field.Name, StringComparer.Ordinal);
+        }
+
+        /// <summary>
+        /// 値を、取り違えのない決定的な文字列にする。Unity の参照は GlobalObjectId（アセットは GUID と local file ID）で、
+        /// 同じ名前の別の Transform も区別する。浮動小数はビット列で、表示の丸めで変更を見逃さない。
+        /// </summary>
+        private static void AppendCanonical(StringBuilder builder, object value, int depth)
+        {
+            if (depth > 16)
+            {
+                throw new InvalidOperationException("設定の入れ子が深すぎて、明示上書きの照合に使えません。");
+            }
+
             // object 型で受けた未割り当て・破棄済みの Unity 参照は、object としての
             // null 比較を通ってしまう。Unity オブジェクトとして判定し、null と同じに扱う。
-            if (value == null || depth > 4 || (value is Object unityValue && unityValue == null))
+            if (value == null || (value is Object unityValue && unityValue == null))
             {
                 builder.Append("null;");
                 return;
             }
 
-            // 設定そのものは ScriptableObject だが、パスと名前だけでは値の変更を検出できない。
-            // 設定だけは項目をたどり、それ以外の Unity オブジェクト（モデル・参照先）は
-            // パスと名前で表す。
-            if (value is Object unityObject && !(value is YakimaTankSetupSettingsV0_8))
+            switch (value)
             {
-                builder.Append(AssetDatabase.GetAssetPath(unityObject)).Append(':')
-                    .Append(unityObject.name).Append(';');
+                case Object unityObject:
+                    GlobalObjectId id = GlobalObjectId.GetGlobalObjectIdSlow(unityObject);
+                    // 保存していない一時のオブジェクトは GlobalObjectId が空になるので、インスタンスで区別する。
+                    builder.Append(id.assetGUID.Empty()
+                            ? "instance:" + unityObject.GetInstanceID().ToString(CultureInfo.InvariantCulture)
+                            : id.ToString())
+                        .Append(';');
+                    return;
+                case float single:
+                    builder.Append("f:")
+                        .Append(BitConverter.ToInt32(BitConverter.GetBytes(single), 0).ToString("x8", CultureInfo.InvariantCulture))
+                        .Append(';');
+                    return;
+                case double number:
+                    builder.Append("d:")
+                        .Append(BitConverter.DoubleToInt64Bits(number).ToString("x16", CultureInfo.InvariantCulture))
+                        .Append(';');
+                    return;
+                case string text:
+                    builder.Append("s").Append(text.Length.ToString(CultureInfo.InvariantCulture)).Append(':')
+                        .Append(text).Append(';');
+                    return;
+            }
+
+            Type type = value.GetType();
+            if (type.IsEnum)
+            {
+                builder.Append("e:").Append(Convert.ToInt64(value, CultureInfo.InvariantCulture)
+                    .ToString(CultureInfo.InvariantCulture)).Append(';');
                 return;
             }
 
-            if (value is Array array)
+            if (type.IsPrimitive)
+            {
+                builder.Append(Convert.ToString(value, CultureInfo.InvariantCulture)).Append(';');
+                return;
+            }
+
+            if (value is System.Collections.IEnumerable items)
             {
                 builder.Append('[');
-                foreach (object item in array)
+                foreach (object item in items)
                 {
-                    AppendSettingsFingerprint(builder, item, depth + 1);
+                    AppendCanonical(builder, item, depth + 1);
                 }
 
                 builder.Append(']');
                 return;
             }
 
-            Type type = value.GetType();
-            if (type.IsPrimitive || value is string || type.IsEnum ||
-                value is Vector3 || value is Vector2 || value is Quaternion || value is Color)
+            // 構造体（Vector3 など）と、設定の中の入れ子の型は、保存される項目をたどる。
+            builder.Append('{');
+            foreach (FieldInfo field in SerializedFields(type))
             {
-                builder.Append(Convert.ToString(value, CultureInfo.InvariantCulture)).Append(';');
-                return;
-            }
-
-            foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance)
-                         .OrderBy(field => field.Name, StringComparer.Ordinal))
-            {
-                if (field.Name == nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) ||
-                    field.Name == nameof(YakimaTankSetupSettingsV0_8.rightTrackClip) ||
-                    field.Name == nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget) ||
-                    field.Name == nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget) ||
-                    field.Name == nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters) ||
-                    field.Name == nameof(YakimaTankSetupSettingsV0_8.rightTrackCycleMeters))
-                {
-                    continue;
-                }
-
                 builder.Append(field.Name).Append('=');
-                AppendSettingsFingerprint(builder, field.GetValue(value), depth + 1);
+                AppendCanonical(builder, field.GetValue(value), depth + 1);
             }
+
+            builder.Append('}');
         }
 
         /// <summary>

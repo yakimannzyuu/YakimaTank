@@ -78,6 +78,34 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         public static readonly string BarrelField = ElementField(nameof(YakimaTankSetupSettingsV0_8.turrets), 0, nameof(YakimaTankTurretEntry.barrel));
 
+        /// <summary>
+        /// この版で変更してよい設定かの共通判定（型と設定版、RF-01）。変更できなければ理由を返す。
+        /// 設定の保存・生成・配置・Play 保存・履帯クリップの適用は、ほかの判定や書き込みより先にこれを呼び、
+        /// 旧設定（<see cref="YakimaTankSetupSettings"/>）と版8以外の設定には何も書かない。
+        /// </summary>
+        internal static string UnsupportedSettingsProblem(UnityEngine.Object settings)
+        {
+            // 破棄済み・未割り当ての Unity 参照も「ない」として扱う。
+            if (settings == null)
+            {
+                return "設定アセットがありません。";
+            }
+
+            if (settings is YakimaTankSetupSettings legacy)
+            {
+                return $"旧設定（設定版 {legacy.schemaVersion}）は、この版の YakimaTank（設定版 {YakimaTankSetupSettingsV0_8.CurrentSchemaVersion}）では変更できません。自動変換は行いません。新しい設定を作り直してください。";
+            }
+
+            if (!(settings is YakimaTankSetupSettingsV0_8 current))
+            {
+                return $"YakimaTank の設定アセットではありません（{settings.GetType().Name}）。";
+            }
+
+            return current.schemaVersion == YakimaTankSetupSettingsV0_8.CurrentSchemaVersion
+                ? null
+                : $"設定の版 {current.schemaVersion} は、この版の YakimaTank（設定版 {YakimaTankSetupSettingsV0_8.CurrentSchemaVersion}）では読めません。自動変換は行いません。新しい設定を作り直してください。";
+        }
+
         public static List<SetupDiagnostic> Validate(YakimaTankSetupSettingsV0_8 settings)
         {
             var diagnostics = new List<SetupDiagnostic>();
@@ -92,9 +120,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return diagnostics;
             }
 
-            if (settings.schemaVersion != YakimaTankSetupSettingsV0_8.CurrentSchemaVersion)
+            string unsupported = UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
             {
-                Error(nameof(settings.schemaVersion), $"設定の版 {settings.schemaVersion} は、この版の YakimaTank（設定版 {YakimaTankSetupSettingsV0_8.CurrentSchemaVersion}）では読めません。自動変換は行いません。新しい設定を作り直してください。");
+                Error(nameof(settings.schemaVersion), unsupported);
                 return diagnostics;
             }
 

@@ -101,6 +101,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
             string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
+            return PlanVehicle(settings, left, right, root, out _);
+        }
+
+        /// <summary>
+        /// <paramref name="frontStageSides"/> は、前段が履帯クリップを作って設定に割り当てる予定の側。
+        /// 明示上書きの確認では、この側の履帯の項目（クリップ・対象・周期）だけを前段の意図した変更として扱う（RF-10）。
+        /// </summary>
+        private static YakimaTankGenerationPlan PlanVehicle(YakimaTankSetupSettingsV0_8 settings,
+            YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
+            string root, out Sides frontStageSides)
+        {
+            frontStageSides = Sides.None;
             var frontStageWrites = new List<YakimaTankGenerationChange>();
             var extraDiagnostics = new List<SetupDiagnostic>();
 
@@ -180,6 +192,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                             YakimaTankGenerationChangeKind.Create,
                             YakimaTankGenerationTargetKind.TrackClip, output.Path));
                         assignsSettings = true;
+                        frontStageSides |= side;
                     }
 
                     if (assignsSettings)
@@ -222,7 +235,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankTrackClipChoice right, YakimaTankOverwriteConfirmation confirmation,
             out List<string> trackMessages, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
-            YakimaTankGenerationPlan plan = PlanVehicle(settings, left, right, root);
+            // 型と設定版は、前段（設定保存・履帯クリップ適用）を含むすべての書き込みより先に確かめる（RF-01）。
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
+            {
+                trackMessages = new List<string>();
+                var refused = new SetupResult { OutputPath = settings != null ? settings.outputPrefabPath : null, Error = unsupported };
+                refused.Diagnostics.AddRange(YakimaTankSetupValidator.Validate(settings));
+                return refused;
+            }
+
+            YakimaTankGenerationPlan plan = PlanVehicle(settings, left, right, root, out Sides frontStageSides);
             // 確認がない場合だけでなく、確認後に設定などが変わった場合も、
             // 前段（設定保存・履帯クリップ適用）の前に止める。
             string overwriteError =
@@ -244,7 +267,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             var diagnostics = YakimaTankSetupValidator.Validate(settings);
             trackMessages = YakimaTankSetupValidator.HasErrors(diagnostics)
                 ? new List<string>() : Apply(settings, left, right, root: root);
-            return YakimaTankSetupService.Generate(settings, confirmation);
+            // 確認との照合では、計画の時点で前段が書く予定だった側の履帯の項目だけを、前段の意図した変更として扱う。
+            // それ以外の項目と、対象・変更予定・配置の一覧は、確認時点と同じでなければ書き込まない（RF-10）。
+            return YakimaTankSetupService.Generate(settings, confirmation, frontStageSides);
         }
 
         internal static List<string> Apply(
@@ -252,6 +277,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Func<string, bool> confirmOverwrite = null, string root = YakimaTankTrackClipRecipe.OutputRoot)
         {
             var messages = new List<string>();
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
+            {
+                messages.Add("Error 履帯クリップ：" + unsupported);
+                return messages;
+            }
+
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
                 messages.Add("Edit Mode で履帯クリップを作成してください。");

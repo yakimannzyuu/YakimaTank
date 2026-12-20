@@ -135,13 +135,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
-            var settings = AssetDatabase.LoadAssetAtPath<YakimaTankSetupSettingsV0_8>(settingsPath);
-            bool creating = settings == null;
-            if (creating && AssetDatabase.LoadMainAssetAtPath(settingsPath) != null)
+            // 既存のアセットは、型と設定版を最初に確かめる（RF-01）。旧設定・未知の版には何も書かない。
+            Object existing = AssetDatabase.LoadMainAssetAtPath(settingsPath);
+            bool creating = existing == null;
+            if (!creating)
             {
-                result.Errors.Add("そのパスには別のアセットがあります: " + settingsPath);
-                return result;
+                string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(existing);
+                if (unsupported != null)
+                {
+                    result.Errors.Add(existing is YakimaTankSetupSettingsV0_8 || existing is YakimaTankSetupSettings
+                        ? unsupported + " " + settingsPath
+                        : "そのパスには別のアセットがあります: " + settingsPath);
+                    return result;
+                }
             }
+
+            var settings = existing as YakimaTankSetupSettingsV0_8;
 
             YakimaTankSetupSettingsV0_8 target = creating ? ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>() : settings;
             GameObject model = target.modelPrefab;

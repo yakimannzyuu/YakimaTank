@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using UnityEditor;
@@ -18,7 +19,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// </summary>
     internal sealed class YakimaTankGenerationTransaction
     {
-        private const string BackupFolder = "Library/YakimaTank/Backups";
+        internal const string BackupRoot = "Library/YakimaTank/Backups";
 
         private sealed class Target
         {
@@ -35,6 +36,37 @@ namespace Yakimannzyuu.YakimaTank.Editor
         internal YakimaTankGenerationTransaction(Action<string> beforeRestoreForTests = null)
         {
             _beforeRestoreForTests = beforeRestoreForTests;
+            // 退避先は生成要求ごとに一意にする。復元に失敗した後の再試行が、前回の正常な退避を
+            // 壊れた中身で上書きしないため（前回の退避先は報告に出したまま残る）。
+            BackupDirectory = BackupRoot + "/" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) +
+                              "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        }
+
+        /// <summary>この生成要求の退避先のフォルダ（プロジェクトからの相対パス）。退避するものがあるときだけ作る。</summary>
+        internal string BackupDirectory { get; }
+
+        /// <summary>
+        /// 生成の成功後に呼ぶ。この要求の退避を消す。ほかの要求の退避（復元に失敗した分）には触れない。
+        /// </summary>
+        internal void Complete()
+        {
+            DeleteBackups();
+        }
+
+        private void DeleteBackups()
+        {
+            try
+            {
+                if (Directory.Exists(BackupDirectory))
+                {
+                    Directory.Delete(BackupDirectory, true);
+                }
+            }
+            catch (Exception exception)
+            {
+                // 退避の掃除に失敗しても、生成と復元の結果は変えない（残った退避は次の要求と衝突しない）。
+                Debug.LogWarning($"YakimaTank: 退避先 {BackupDirectory} を消せませんでした: {exception.Message}");
+            }
         }
 
         /// <summary>復元で前の中身に戻した対象があるか。</summary>
@@ -59,19 +91,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
             var target = new Target { Path = path, Existed = existed, CountsAsPrevious = countsAsPrevious };
             if (existed)
             {
-                Directory.CreateDirectory(BackupFolder);
+                Directory.CreateDirectory(BackupDirectory);
                 string guid = AssetDatabase.AssetPathToGUID(path);
                 string name = string.IsNullOrEmpty(guid)
                     ? Path.GetFileNameWithoutExtension(path)
                     : guid;
-                target.Backup = Path.Combine(BackupFolder, name + Path.GetExtension(path));
-                File.Copy(Path.GetFullPath(path), target.Backup, true);
+                // 同じ要求の中で名前が重ならないよう、登録順の番号を付ける。上書きはしない。
+                target.Backup = BackupDirectory + "/" +
+                                _targets.Count.ToString("D2", CultureInfo.InvariantCulture) + "_" + name +
+                                Path.GetExtension(path);
+                File.Copy(Path.GetFullPath(path), target.Backup, false);
 
                 string metaPath = Path.GetFullPath(path) + ".meta";
                 if (File.Exists(metaPath))
                 {
                     target.MetaBackup = target.Backup + ".meta";
-                    File.Copy(metaPath, target.MetaBackup, true);
+                    File.Copy(metaPath, target.MetaBackup, false);
                 }
             }
 
@@ -105,6 +140,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     RestoreErrors.Add("復元後の再検査: " + exception.Message);
                 }
+            }
+
+            // 全部戻せたときだけ退避を消す。戻せなかった分は、報告した退避先に残して保護する。
+            if (RestoreErrors.Count == 0)
+            {
+                DeleteBackups();
             }
         }
 
