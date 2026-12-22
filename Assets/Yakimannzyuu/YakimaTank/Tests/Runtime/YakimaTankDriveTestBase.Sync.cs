@@ -35,8 +35,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         private static string BotModePrefabPath => new TestWorkspace(RegistryWorkspaceName).Folder + "/BotModeSettings.prefab";
 
+        private static string BotPanelPrefabPath => new TestWorkspace(RegistryWorkspaceName).Folder + "/BotPanel.prefab";
+
         /// <summary>
-        /// シーンの車両の一覧・全車両リセットの受付・Bot の設定の Prefab を、Play に入る前に作る（Play 中に U# の部品を足すと Udon に値が入らない）。
+        /// シーンの車両の一覧・全車両リセットの受付・Bot の設定・Bot の行のパネルの Prefab を、Play に入る前に作る（Play 中に U# の部品を足すと Udon に値が入らない）。
         /// 一覧の中身は、Play 中に置いた車両で埋める。受付の一覧の参照も Play 中に入れる。
         /// </summary>
         public virtual void Setup()
@@ -60,8 +62,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             UdonSharpEditorUtility.CopyProxyToUdon(bot);
             UdonSharpEditorUtility.GetBackingUdonBehaviour(bot).SyncMethod = Networking.SyncType.Manual;
             PrefabUtility.SaveAsPrefabAsset(botRoot, BotModePrefabPath);
+
+            GameObject panelRoot = YakimaTankSetupService.CreateInScene(preview, YakimaTankResetPanelPlacement.VehicleRowsName);
+            Assert.That(YakimaTankResetPanelPlacement.TryLoadMaterials(new[] { "Board", "Frame", "Bar", "Fire" }, out Material[] materials, out string materialError), Is.True, materialError);
+            YakimaTankBotPanelPlacement.Build(panelRoot.transform, 2, materials, null);
+            PrefabUtility.SaveAsPrefabAsset(panelRoot, BotPanelPrefabPath);
             YakimaTankSetupService.DeferCleanup(() =>
             {
+                Object.DestroyImmediate(panelRoot);
                 Object.DestroyImmediate(root);
                 Object.DestroyImmediate(resetRoot);
                 Object.DestroyImmediate(botRoot);

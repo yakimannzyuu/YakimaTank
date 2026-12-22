@@ -36,6 +36,27 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         /// <summary>手で変えた所など、自動で直さずに止めた理由。</summary>
         public readonly List<string> Conflicts = new List<string>();
+
+        /// <summary>
+        /// フィールドの配置が成功したときの、配置枠と車両の対応（枠の順）。Bot の行の結線に渡す（<see cref="YakimaTankBotPanelPlacement"/>）。
+        /// 単体の配置では空。枠のない車両のチームは推測しない。
+        /// </summary>
+        public readonly List<YakimaTankFieldVehicleInfo> FieldVehicles = new List<YakimaTankFieldVehicleInfo>();
+    }
+
+    /// <summary>配置枠 1 つと、そこに置いた車両の対応。</summary>
+    public sealed class YakimaTankFieldVehicleInfo
+    {
+        public string PlacementId;
+        public string SlotName;
+
+        /// <summary><see cref="YakimaTankBotModeSettings"/> の Team…。</summary>
+        public int TeamId = YakimaTankBotModeSettings.TeamUnknown;
+
+        /// <summary>パネルに出す車両の名前（生成 Prefab の名前）。</summary>
+        public string DisplayName;
+
+        public YakimaTankVehicleSync VehicleSync;
     }
 
     /// <summary>
@@ -247,7 +268,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return true;
             }
 
-            result.Error = "配置の後の確かめで問題が出ました: " + string.Join(" / ", problems);
+            result.Error = "配置の後の確かめで問題が出ました。変更がシーンに残っていることがあるので、保存しないでください: " + string.Join(" / ", problems);
             return false;
         }
 
@@ -275,6 +296,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             public GameObject Prefab;
             public string Id;
             public string SlotName;
+            public int TeamId;
             public Transform Holder;
             public GameObject Instance;
             public Vector3 Position;
@@ -288,8 +310,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 事前の確かめで見つけて何も変えずに止める。適用後の確かめで問題が出た場合は変更が残るので、
         /// 呼び出し側は保存しない。巡回ルートの結線は Bot 実装の担当で、ここでは扱わない。
         /// 開発ワールドの更新（配線はローカル側）は、フィールド（<see cref="YakimaTankFieldPlacement.Ensure(Scene)"/>）→
-        /// これ → 全車両リセットのパネル → 一覧の確かめ（<see cref="YakimaTankSceneRegistry.Check"/>）の順に呼び、
-        /// シーンの保存成功後に CommitFieldSettings を呼ぶ。
+        /// これ → 全車両リセットのパネル → Bot の行（<see cref="YakimaTankBotPanelPlacement.Ensure"/>。一覧の確かめ <see cref="YakimaTankSceneRegistry.Check"/> と
+        /// 最後の確かめ <see cref="YakimaTankSceneRegistry.CheckBotField"/> を含む）の順に呼び、シーンの保存成功後に CommitFieldSettings を呼ぶ。
         /// </summary>
         public static PlacementResult PlaceFieldVehicles(YakimaTankSetupSettingsV0_8 a, YakimaTankSetupSettingsV0_8 b, Scene scene)
         {
@@ -396,6 +418,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
+            result.Conflicts.AddRange(YakimaTankBotPanelPlacement.StructureProblems(scene, layout.Slots.Count));
+
             // 設定ごとに生成 Prefab を一度だけ確かめる（同じ Prefab の枠で同じ競合を繰り返さない）。
             var prefabs = new Dictionary<YakimaTankSetupSettingsV0_8, GameObject>();
             var boundsBySettings = new Dictionary<YakimaTankSetupSettingsV0_8, Bounds>();
@@ -457,6 +481,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     Prefab = prefab,
                     Id = id,
                     SlotName = slot.Name,
+                    TeamId = TeamIdOf(slot.Team),
                     Position = field.TransformPoint(new Vector3(slot.Position.x, FloorGap - WheelBottom(prefab, bounds), slot.Position.y)),
                     Rotation = field.rotation * Quaternion.Euler(0, slot.Yaw, 0)
                 };
@@ -580,6 +605,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                result.FieldVehicles.Add(new YakimaTankFieldVehicleInfo
+                {
+                    PlacementId = vehicles[i].Id, SlotName = vehicles[i].SlotName, TeamId = vehicles[i].TeamId, DisplayName = vehicles[i].Prefab.name, VehicleSync = expected[i]
+                });
+            }
+
+            // 車両を置き換えると一覧が変わる。前からある Bot の行は、古い対応のまま下の確かめに掛けない。
+            YakimaTankBotPanelPlacement.Rewire(scene, result.FieldVehicles, result.Changes);
             if (!ConfirmPlaced(scene, result))
             {
                 return result;
@@ -750,6 +785,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             return string.Join("/", names);
+        }
+
+        private static int TeamIdOf(YakimaTankFieldTeam team)
+        {
+            switch (team)
+            {
+                case YakimaTankFieldTeam.A:
+                    return YakimaTankBotModeSettings.TeamA;
+                case YakimaTankFieldTeam.B:
+                    return YakimaTankBotModeSettings.TeamB;
+                default:
+                    return YakimaTankBotModeSettings.TeamUnknown;
+            }
         }
 
         private static void SaveFieldSettings(IEnumerable<FieldVehicle> vehicles)

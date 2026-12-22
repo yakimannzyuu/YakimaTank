@@ -31,7 +31,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
     /// <summary>
     /// 開発ワールドの管理パネル（#7 SPEC §2）。管理用のルートの下に 1 枚だけ置き、共通操作欄に全車両リセットのボタンを 1 個置く。
-    /// #6 の車両ごとの行は、共通操作欄の下に場所だけ空けておく。利用者のウィンドウの「配置」では置かない（製品の車両はボタンなしで動く）。
+    /// #6 の車両ごとの行は、共通操作欄の下に場所だけ空けておく。行と行の後ろの板は <see cref="YakimaTankBotPanelPlacement"/> が置き、ここでは触れない。
+    /// 利用者のウィンドウの「配置」では置かない（製品の車両はボタンなしで動く）。
     /// 置いた後に、一覧・参照・開始姿勢と受付を確かめる（R1 から繰り越した、ボタンの配置での検査）。シーンの保存は呼び出し側が行う。
     /// 2 回目以降は置き直さない。受付の一覧の参照だけ、一覧を作り直したときのために入れ直す。手で変えた部品は直さずに、確かめで止める。
     /// </summary>
@@ -46,6 +47,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>Interact の案内の文字（VRChat の UI が出すので日本語でよい）。</summary>
         public const string InteractText = "全車両をリセット";
 
+        /// <summary>ボタンの面の文字。</summary>
+        public const string ButtonLabel = "全車両リセット";
+
+        /// <summary>表示を日本語にする前に置いたパネルの文字。手で変えた文字と見分けて、これだけを置き換える。</summary>
+        internal const string OldButtonLabel = "RESET ALL VEHICLES";
+
+        /// <summary>パネルの中の、車両ごとの行の場所の位置（m）。</summary>
+        internal static readonly Vector3 VehicleRowsPosition = new Vector3(0f, 1.0f, 0f);
+
         /// <summary>Spawn から右へ離す距離（m）。車両は Spawn の前方に置くので、その横にして、帰還地点・走路・射線から外す。</summary>
         public const float SpawnSideOffset = 2.5f;
 
@@ -53,9 +63,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public static readonly Vector3 ButtonSize = new Vector3(1.1f, 0.25f, 0.06f);
 
         /// <summary>UI の Canvas の 1 単位の大きさ（m）。細かくして、小さな文字もにじませない。</summary>
-        private const float CanvasScale = 0.001f;
+        internal const float CanvasScale = 0.001f;
 
-        public static ResetPanelResult Ensure(Scene scene)
+        private const string LabelName = "Label";
+
+        private static readonly string[] MaterialNames ={ "Board", "Bar", "Frame" };
+
+        /// <summary>font を渡すと、パネルの全部の文字をそのフォントにする。省けば今のフォントのまま（新しい文字は Unity の組み込みのフォント）。</summary>
+        public static ResetPanelResult Ensure(Scene scene, Font font = null)
         {
             var result = new ResetPanelResult();
             if (!scene.IsValid() || !scene.isLoaded)
@@ -92,13 +107,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (panel == null)
             {
-                if (!YakimaTankScenePlacement.TryGetSpawn(scene, out Vector3 spawn, out Vector3 forward, out string error) || !TryLoadMaterials(out Material[] materials, out error))
+                if (!YakimaTankScenePlacement.TryGetSpawn(scene, out Vector3 spawn, out Vector3 forward, out string error) || !TryLoadMaterials(MaterialNames, out Material[] materials, out error))
                 {
                     result.Error = error;
                     return result;
                 }
 
-                panel = Build(scene, managed, spawn, forward, materials).transform;
+                panel = Build(scene, managed, spawn, forward, materials, font).transform;
                 result.Created = true;
                 result.Changes.Add($"全車両リセットのパネルを置いた: {YakimaTankScenePlacement.RootName}/{PanelName}");
             }
@@ -122,6 +137,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Changes.Add("全車両リセットの受付に、シーンの車両の一覧を入れた");
             }
 
+            if (Relabel(controller))
+            {
+                result.Changes.Add("共通操作欄の表示を日本語にした");
+            }
+
+            if (ApplyFont(panel, font))
+            {
+                result.Changes.Add("パネルの文字のフォントを変えた: " + font.name);
+            }
+
             result.Panel = panel.gameObject;
             result.Controller = controller;
             result.Problems.AddRange(YakimaTankSceneRegistry.Check(scene));
@@ -136,10 +161,58 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
+        /// 英字で置いた前のパネルの文字を日本語にする。状態の文字は実行中に作り直すので、保存するのは始まる前の文字。
+        /// </summary>
+        private static bool Relabel(YakimaTankResetController controller)
+        {
+            Text label = controller.transform.Find(LabelName)?.GetComponentInChildren<Text>(true);
+            bool changed = label != null && label.text == OldButtonLabel && SetText(label, ButtonLabel);
+            return controller.statusText != null && SetText(controller.statusText, InitialStatus()) || changed;
+        }
+
+        private static bool SetText(Text target, string value)
+        {
+            if (target.text == value)
+            {
+                return false;
+            }
+
+            Undo.RecordObject(target, "YakimaTank のパネルの文字");
+            target.text = value;
+            EditorUtility.SetDirty(target);
+            EditorSceneManager.MarkSceneDirty(target.gameObject.scene);
+            return true;
+        }
+
+        /// <summary>パネルの全部の文字のフォントを変える。font が null か、もう同じなら何もしない。</summary>
+        internal static bool ApplyFont(Transform panel, Font font)
+        {
+            bool changed = false;
+            foreach (Text text in font == null ? new Text[0] : panel.GetComponentsInChildren<Text>(true))
+            {
+                if (text.font != font)
+                {
+                    Undo.RecordObject(text, "YakimaTank のパネルのフォント");
+                    text.font = font;
+                    EditorUtility.SetDirty(text);
+                    EditorSceneManager.MarkSceneDirty(panel.gameObject.scene);
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        private static string InitialStatus()
+        {
+            return YakimaTankResetController.StatusText(YakimaTankResetController.StatusSyncing, 0, 0, false);
+        }
+
+        /// <summary>
         /// パネルを作る。前（-Z の面）を Spawn へ向け、床（Spawn の高さ）から立てる。上に共通操作欄（ボタンと状態の文字）、
         /// 間を空けて下に #6 の車両ごとの行の場所。受付はボタンの面に置き、Interact の当たり判定はボタンの面だけにする。
         /// </summary>
-        private static GameObject Build(Scene scene, Transform managed, Vector3 spawn, Vector3 forward, Material[] materials)
+        private static GameObject Build(Scene scene, Transform managed, Vector3 spawn, Vector3 forward, Material[] materials, Font font)
         {
             GameObject panel = YakimaTankSetupService.CreateInScene(scene, PanelName);
             Undo.RegisterCreatedObjectUndo(panel, "YakimaTank の全車両リセットのパネル");
@@ -149,16 +222,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             Box(panel.transform, "Board", new Vector3(0f, 1.3f, 0.03f), new Vector3(1.6f, 1.2f, 0.02f), materials[0]);
             Transform common = Child(panel.transform, CommonName, new Vector3(0f, 1.6f, 0f));
-            Child(panel.transform, VehicleRowsName, new Vector3(0f, 1.0f, 0f));
+            Child(panel.transform, VehicleRowsName, VehicleRowsPosition);
 
             Transform button = Child(common, ButtonName, new Vector3(0f, 0.15f, -0.03f));
             button.gameObject.AddComponent<BoxCollider>().size = ButtonSize;
             GameObject readyFace = Box(button, "ReadyFace", Vector3.zero, ButtonSize, materials[1]).gameObject;
             GameObject busyFace = Box(button, "BusyFace", Vector3.zero, ButtonSize, materials[2]).gameObject;
             readyFace.SetActive(false);
-            Label(button, "Label", new Vector3(0f, 0f, -ButtonSize.z * 0.5f - 0.005f), new Vector2(1.0f, 0.2f), 90, TextAnchor.MiddleCenter, "RESET ALL VEHICLES");
-            Text status = Label(common, StatusName, new Vector3(0f, -0.17f, -0.01f), new Vector2(1.5f, 0.35f), 44, TextAnchor.UpperCenter,
-                YakimaTankResetController.StatusText(YakimaTankResetController.StatusSyncing, 0, 0, false));
+            Label(button, LabelName, new Vector3(0f, 0f, -ButtonSize.z * 0.5f - 0.005f), new Vector2(1.0f, 0.2f), 90, TextAnchor.MiddleCenter, ButtonLabel, font);
+            Text status = Label(common, StatusName, new Vector3(0f, -0.17f, -0.01f), new Vector2(1.5f, 0.35f), 44, TextAnchor.UpperCenter, InitialStatus(), font);
 
             var controller = UdonSharpUndo.AddComponent<YakimaTankResetController>(button.gameObject);
             controller.statusText = status;
@@ -176,14 +248,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return panel;
         }
 
-        /// <summary>デバッグ UI と同じ色の材質（板・押せる面・押せない面）を使う。パッケージの Prefab の隣にある。</summary>
-        private static bool TryLoadMaterials(out Material[] materials, out string error)
+        /// <summary>デバッグ UI と同じ色の材質を、names の順に読む。パッケージの Prefab の隣にある。</summary>
+        internal static bool TryLoadMaterials(string[] names, out Material[] materials, out string error)
         {
             materials = null;
             error = null;
             string prefab = YakimaTankDebugPanelPlacement.PrefabPath;
             string folder = prefab == null ? null : Path.GetDirectoryName(prefab)?.Replace('\\', '/');
-            string[] names = { "Board", "Bar", "Frame" };
             materials = names.Select(n => folder == null ? null : AssetDatabase.LoadAssetAtPath<Material>($"{folder}/YakimaTankDebugPanel_{n}.mat")).ToArray();
             if (materials.Any(m => m == null))
             {
@@ -203,7 +274,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>当たり判定のない箱。CreatePrimitive は BoxCollider を付けるので外す（押すのはボタンの当たり判定だけ）。</summary>
-        private static Transform Box(Transform parent, string name, Vector3 position, Vector3 scale, Material material)
+        internal static Transform Box(Transform parent, string name, Vector3 position, Vector3 scale, Material material)
         {
             GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
             SceneManager.MoveGameObjectToScene(cube, parent.gameObject.scene);
@@ -218,11 +289,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         /// <summary>
         /// ワールド空間の Canvas の Text（Udon が書き換えられる文字。TextMesh の文字は Udon に公開されていない）。
-        /// 操作はしないので、UI の入力の部品と当たり判定は付けない（Interact を邪魔しない）。英字は Unity の組み込みのフォント。
+        /// 操作はしないので、UI の入力の部品と当たり判定は付けない（Interact を邪魔しない）。
+        /// font を省くと Unity の組み込みのフォントにする。組み込みのフォントは日本語の形を持たず、端末のフォントに頼る。
         /// </summary>
-        private static Text Label(Transform parent, string name, Vector3 position, Vector2 size, int fontSize, TextAnchor anchor, string text)
+        internal static Text Label(Transform parent, string name, Vector3 position, Vector2 size, int fontSize, TextAnchor anchor, string text, Font font)
         {
             var canvasObject = new GameObject(name, typeof(RectTransform));
+            SceneManager.MoveGameObjectToScene(canvasObject, parent.gameObject.scene);
             var canvasRect = (RectTransform)canvasObject.transform;
             canvasRect.SetParent(parent, false);
             canvasObject.AddComponent<Canvas>().renderMode = RenderMode.WorldSpace;
@@ -238,7 +311,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             textRect.offsetMin = Vector2.zero;
             textRect.offsetMax = Vector2.zero;
             Text label = textObject.AddComponent<Text>();
-            label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            label.font = font != null ? font : Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             label.fontSize = fontSize;
             label.alignment = anchor;
             label.color = Color.white;

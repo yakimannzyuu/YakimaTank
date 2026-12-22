@@ -39,6 +39,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return Find<YakimaTankResetController>(scene);
         }
 
+        /// <summary>Bot のモードの設定の受付。開発ワールドのパネルに 1 個。Bot を入れていないシーンにはない。</summary>
+        public static List<YakimaTankBotModeSettings> FindBotModeSettings(Scene scene)
+        {
+            return Find<YakimaTankBotModeSettings>(scene);
+        }
+
+        internal static List<YakimaTankBotPanelRow> FindBotRows(Scene scene)
+        {
+            return Find<YakimaTankBotPanelRow>(scene);
+        }
+
+        internal static List<YakimaTankBotModeButton> FindBotButtons(Scene scene)
+        {
+            return Find<YakimaTankBotModeButton>(scene);
+        }
+
         private static List<T> Find<T>(Scene scene) where T : UdonSharpBehaviour
         {
             var found = new List<T>();
@@ -61,6 +77,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 一覧が古いと、同じ人が持つ車両同士が当たる（すり抜けの組み合わせを一覧から作るため）。
         /// 開始姿勢がないと、途中参加した人が後でオーナーになったとき、その人が見た位置を開始姿勢にしてしまう（全車両リセット SPEC の 7 節）。
         /// 受付の参照が欠けると、ボタンを押しても全車を数えられず、完了の表示が出ない。
+        /// Bot の構成は、なければ何も言わず、あれば欠け・重複・食い違いを確かめる。必ず要る開発ワールドでは <see cref="CheckBotField"/> も使う。
         /// </summary>
         public static List<string> Check(Scene scene)
         {
@@ -81,7 +98,50 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             CheckSpawnPoses(vehicles, problems);
             CheckSyncFormats(vehicles, problems);
-            CheckResetControllers(registries, vehicles, FindResetControllers(scene), problems);
+            List<YakimaTankResetController> controllers = FindResetControllers(scene);
+            CheckResetControllers(registries, vehicles, controllers, problems);
+            problems.AddRange(YakimaTankBotPanelPlacement.StructureProblems(scene));
+            YakimaTankBotPanelPlacement.CheckReferences(scene, registries, controllers, problems);
+            return problems;
+        }
+
+        /// <summary>
+        /// Bot の設定を操作できるフィールドの、最後の確かめ。<see cref="Check"/> が許す「Bot の構成がない」も、ここでは問題にする。
+        /// 設定の受付とリセットの受付が 1 個ずつ、配置枠の数だけの行、その 3 倍のボタンがあり、行ごとの車両・枠・チームが配置の対応情報と同じ。
+        /// </summary>
+        public static List<string> CheckBotField(Scene scene, IReadOnlyList<YakimaTankFieldVehicleInfo> vehicles)
+        {
+            var problems = new List<string>();
+            List<YakimaTankBotModeSettings> settings = FindBotModeSettings(scene);
+            int controllers = FindResetControllers(scene).Count;
+            int rows = FindBotRows(scene).Count;
+            int buttons = FindBotButtons(scene).Count;
+            int expectedButtons = vehicles.Count * YakimaTankBotPanelPlacement.ButtonsPerRow;
+            if (vehicles.Count == 0 || settings.Count != 1 || controllers != 1 || rows != vehicles.Count || buttons != expectedButtons)
+            {
+                problems.Add($"Bot の設定の受付 {settings.Count} 個・全車両リセットの受付 {controllers} 個・行 {rows} 行・ボタン {buttons} 個です" +
+                             $"（1 個・1 個・{vehicles.Count} 行・{expectedButtons} 個のはずです）。");
+                return problems;
+            }
+
+            YakimaTankBotModeSettings receiver = settings[0];
+            YakimaTankVehicleSync[] listed = receiver.registry == null ? null : receiver.registry.vehicles;
+            if (listed == null || listed.Length != vehicles.Count || receiver.slotNames.Length != vehicles.Count || receiver.teamIds.Length != vehicles.Count ||
+                receiver.displayNames.Length != vehicles.Count)
+            {
+                problems.Add("Bot の設定の受付の一覧か配置枠の情報の数が、配置枠の数と合いません。");
+                return problems;
+            }
+
+            for (int index = 0; index < listed.Length; index++)
+            {
+                YakimaTankFieldVehicleInfo info = vehicles.FirstOrDefault(v => v.VehicleSync == listed[index]);
+                if (info == null || receiver.slotNames[index] != info.SlotName || receiver.teamIds[index] != info.TeamId || receiver.displayNames[index] != info.DisplayName)
+                {
+                    problems.Add($"Bot の {index + 1} 行目の配置枠・チーム・車両の名前が、配置した車両と違います。");
+                }
+            }
+
             return problems;
         }
 
@@ -513,10 +573,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (changed || !(registry.vehicles ?? new YakimaTankVehicleSync[0]).SequenceEqual(vehicles))
             {
                 Undo.RecordObject(registry, "YakimaTank の車両の一覧");
+                YakimaTankVehicleSync[] before = registry.vehicles ?? new YakimaTankVehicleSync[0];
                 registry.vehicles = vehicles;
                 UdonSharpEditorUtility.CopyProxyToUdon(registry);
                 EditorUtility.SetDirty(registry);
                 EditorUtility.SetDirty(UdonSharpEditorUtility.GetBackingUdonBehaviour(registry));
+                YakimaTankBotPanelPlacement.FollowRegistry(scene, registry, before);
                 changed = true;
             }
 
@@ -595,8 +657,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return true;
             }
 
-            Debug.LogError("[YakimaTank] シーンの車両の一覧か車両の開始姿勢か同期形式か全車両リセットの受付が実際の車両と合わないので、ビルドを止めました。" +
-                           "セットアップウィンドウの「シーンの車両一覧を更新」を押してから（同期形式の記録がない車両は再生成、受付は参照と部品を直してから）、もう一度ビルドしてください。\n" +
+            Debug.LogError("[YakimaTank] シーンの車両の一覧か車両の開始姿勢か同期形式か全車両リセットの受付か Bot の設定の行が実際の車両と合わないので、ビルドを止めました。" +
+                           "セットアップウィンドウの「シーンの車両一覧を更新」を押してから（同期形式の記録がない車両は再生成、受付と行は参照と部品を直してから）、もう一度ビルドしてください。\n" +
                            string.Join("\n", problems));
             return false;
         }
