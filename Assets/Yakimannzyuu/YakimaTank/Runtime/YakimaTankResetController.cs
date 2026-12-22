@@ -1078,7 +1078,7 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>
         /// 表示の文字。1 行目が状態と台数、2 行目が理由、入力を止めている間はその理由、最後の行が押せる人（D1-A）。
-        /// 英字だけにする（パッケージは日本語のフォントを同梱しない。デバッグ UI と同じ）。
+        /// 同じパネルの Bot の行と表示の言語をそろえて日本語にする。文字の形は、パネルの生成で渡すフォントに任せる。
         /// </summary>
         public static string StatusText(int status, int applied, int total, bool inputHeld)
         {
@@ -1087,36 +1087,36 @@ namespace Yakimannzyuu.YakimaTank
             switch (status)
             {
                 case StatusReady:
-                    head = "READY";
-                    reason = "Press to reset every vehicle.";
+                    head = "リセットできます";
+                    reason = "押すと、全車両を開始位置へ戻します。";
                     break;
                 case StatusRequested:
-                    head = "REQUESTED";
-                    reason = "Waiting for the reset owner. Press again to resend.";
+                    head = "要求中";
+                    reason = "受付の返事を待っています。もう一度押すと送り直します。";
                     break;
                 case StatusResetting:
-                    head = "RESETTING " + applied.ToString() + "/" + total.ToString();
-                    reason = "Counting the vehicles that have reset.";
+                    head = "リセット中 " + applied.ToString() + "/" + total.ToString();
+                    reason = "リセットが済んだ車両を数えています。";
                     break;
                 case StatusDone:
-                    head = "RESET DONE " + total.ToString() + "/" + total.ToString();
-                    reason = "Every vehicle is back at its start.";
+                    head = "リセット完了 " + total.ToString() + "/" + total.ToString();
+                    reason = "全車両が開始位置に戻りました。";
                     break;
                 case StatusNoVehicles:
-                    head = "NO VEHICLES";
-                    reason = "The vehicle list is empty. Update the world.";
+                    head = "車両なし";
+                    reason = "車両の一覧が空です。ワールドを更新してください。";
                     break;
                 case StatusMissing:
-                    head = "VEHICLE MISSING";
-                    reason = "A listed vehicle is missing. Update the world.";
+                    head = "車両の欠け";
+                    reason = "一覧の車両が見つかりません。ワールドを更新してください。";
                     break;
                 case StatusSyncing:
-                    head = "SYNCING";
-                    reason = "Waiting for the reset number from the owner.";
+                    head = "同期待ち";
+                    reason = "受付からリセットの番号が届くのを待っています。";
                     break;
                 case StatusWaitingStates:
-                    head = "SYNCING " + applied.ToString() + "/" + total.ToString();
-                    reason = "Waiting for the vehicle states.";
+                    head = "同期待ち " + applied.ToString() + "/" + total.ToString();
+                    reason = "車両の状態が届くのを待っています。";
                     break;
                 default:
                     head = "";
@@ -1127,10 +1127,10 @@ namespace Yakimannzyuu.YakimaTank
             string text = "<size=80>" + head + "</size>\n" + reason;
             if (inputHeld)
             {
-                text += "\nSeated input is paused until every vehicle has reset.";
+                text += "\n全車両のリセットが済むまで、乗車中の操作を止めています。";
             }
 
-            return text + "\nAnyone can press.";
+            return text + "\n誰でも押せます。";
         }
     }
 }

@@ -1093,7 +1093,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(((Component)statusText).transform.IsChildOf(panels[0]), Is.True, when + "：状態の文字がパネルの中にない");
             Assert.That(controller.readyFace, Is.Not.Null, when + "：押せるときの面");
             Assert.That(controller.busyFace, Is.Not.Null, when + "：押せないときの面");
-            Assert.That(panels[0].GetComponentsInChildren<Collider>(true), Is.EqualTo(new[] { controller.GetComponent<BoxCollider>() }), when + "：押す当たり判定がボタンの面だけでない");
+            Assert.That(panels[0].Find(YakimaTankResetPanelPlacement.CommonName).GetComponentsInChildren<Collider>(true), Is.EqualTo(new[] { controller.GetComponent<BoxCollider>() }),
+                when + "：共通操作欄の押す当たり判定がボタンの面だけでない");
+            AssertBotRowColliders(panels[0], when);
             Assert.That(controller.GetComponent<BoxCollider>().size, Is.EqualTo(YakimaTankResetPanelPlacement.ButtonSize), when + "：押す範囲がボタンの面と違う");
 
             UdonBehaviour udon = UdonSharpEditorUtility.GetBackingUdonBehaviour(controller);
@@ -1102,6 +1104,15 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(udon.publicVariables.TryGetVariableValue(nameof(YakimaTankResetController.registry), out object udonRegistry), Is.True, when + "：Udon の一覧の参照");
             Assert.That(udonRegistry, Is.SameAs(UdonSharpEditorUtility.GetBackingUdonBehaviour(registry)), when + "：Udon の一覧の参照");
             Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, when + "：確かめ");
+        }
+
+        /// <summary>共通操作欄の外の当たり判定は、Bot のモードのボタンに 1 つずつだけ。Bot の行のないパネルでは 0。</summary>
+        private void AssertBotRowColliders(Transform panel, string when)
+        {
+            Transform common = panel.Find(YakimaTankResetPanelPlacement.CommonName);
+            Collider[] others = panel.GetComponentsInChildren<Collider>(true).Where(c => !c.transform.IsChildOf(common)).ToArray();
+            Assert.That(others, Is.EquivalentTo(YakimaTankSceneRegistry.FindBotButtons(_scene).Select(b => (Collider)b.GetComponent<BoxCollider>())),
+                when + "：共通操作欄の外の当たり判定が Bot のボタンだけでない");
         }
 
         [UnityTest]
