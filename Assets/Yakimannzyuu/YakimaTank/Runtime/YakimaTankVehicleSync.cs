@@ -424,7 +424,7 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            ownerId =Utilities.IsValid(player) ? player.playerId : NoPlayer;
+            ownerId = Utilities.IsValid(player) ? player.playerId : NoPlayer;
             if (_IsLocalOwner())
             {
                 if (!isOwnerMode)

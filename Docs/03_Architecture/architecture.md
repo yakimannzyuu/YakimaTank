@@ -118,7 +118,7 @@ Bot の設定と操作が、同じ条件で現況を信用するための読み�
 - 領域の入口は `_HasConfirmedState`・`_IsResetAppliedExactly(R)`・`_GetBaseline`。Life の HP・世代・破壊は、`_HasConfirmedState` が true のときだけ現況として読む（HP 0 は有効な破壊の状態）。
 - 受付の入口は `_HasConfirmedRequest`・`_CountExactlyApplied`・`_IsAllSettledForControl`・`_GetControlHoldReason`。一覧が 1 台以上で参照が欠けず、R が確定し、全車の 3 領域が確定した基準で R をちょうど適用済みで、この端末が見届けた（`settledRequest` が R と同じ）ときだけ操作を認める。R より先の番号の領域があれば、`settledRequest` が進んでいても保留する。HP 0・有人・車体と武器の所有の分割は理由にしない。車両ごとの資格として、操作する側が別に確かめる。
 - どの入口も読むだけで、採番・送信・初期化・所有権の取得を起こさない。`settledRequest` を進める処理からは呼ばない。
-- 先に参加した人が全員退出した後に入った人は、所有権の通知も状態も届いていなければ、初代と見分けられない。
+- 先に参加した人が、自分の Start までに全員退出した場合は、所有権の通知も状態も届いていなければ、初代と見分けられない。ClientSim は Start の前の所有権の通知を届けない。実機で届くかは確かめていない。
 
 ### 車体同期の内部の分け方、形式3と負荷の測り方（3A-5・3C）
 

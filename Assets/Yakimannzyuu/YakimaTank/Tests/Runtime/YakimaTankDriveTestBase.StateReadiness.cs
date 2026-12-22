@@ -36,15 +36,31 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             return CallReturning<bool>(region, nameof(Sync._HasConfirmedState));
         }
 
-        /// <summary>引数のある関数の呼び方は <see cref="RequestOn"/>、返す値の読み方は <see cref="CallReturning{T}"/> と同じ。</summary>
+        /// <summary>
+        /// 引数のある関数の入口は <see cref="RequestOn"/> と同じ。返す値の変数は、入口の名前にもう一度番号が付く。
+        /// 引数の型は確かめない。受付の Udon が一度呼ぶと、変数の型が object に変わるため。
+        /// </summary>
         private static bool AppliedExactly(UdonBehaviour region, int value)
         {
             const string param = "__0_exactRequest__param";
             const string entry = "__0_" + nameof(Sync._IsResetAppliedExactly);
-            Assert.That(region.GetProgramVariableType(param), Is.EqualTo(typeof(int)), "領域に " + param + " の変数がない");
+            Assert.That(region.GetProgramVariableType(param), Is.Not.Null, "領域に " + param + " の変数がない");
             region.SetProgramVariable(param, value);
-            region.SendCustomEvent(entry);
-            return Read<bool>(region, entry + "__ret");
+            return CallReturning<bool>(region, entry);
+        }
+
+        /// <summary>
+        /// Start の前の複製の所有権を移し、通知も届ける。ClientSim は Start の前の OnOwnershipTransferred を捨てるので、
+        /// 届く場合の動きは直接入れて確かめる。
+        /// </summary>
+        private void GiveBeforeStart(VRCPlayerApi player, GameObject root)
+        {
+            Session.SetOwner(player, root);
+            Session.SetOwner(player, Regions(root)[2].gameObject);
+            foreach (UdonBehaviour region in Regions(root))
+            {
+                Assert.That(region.RunEventAdvanced("_onOwnershipTransferred", true, true, ("Player", player)), Is.True, "Start の前の通知が届かない（判定にならない）");
+            }
         }
 
         /// <summary>3 領域の基準の由来と、確定しているかが由来と合うことを、車体・Life・武器の順に比べる。</summary>
@@ -256,16 +272,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             GameObject silent = CloneBeforeStart(a);
             _extraVehicles.Add(silent);
-            Session.SetOwner(Networking.LocalPlayer, silent);
-            Session.SetOwner(Networking.LocalPlayer, Regions(silent)[2].gameObject);
+            GiveBeforeStart(Networking.LocalPlayer, silent);
             yield return StartClone();
             AssertBaselines(silent, Reset.BaselineUnverified, "状態は届かず、Start の前に所有権だけが来た");
 
             // 車体と武器は、Start でオーナーなら Start の前に届いた状態を捨てる（仕様書 0.6.2）。Life は届いた状態を使う。
             GameObject received = CloneBeforeStart(a);
             InjectApplied(received, a.playerId, Time.realtimeSinceStartup, 0);
-            Session.SetOwner(Networking.LocalPlayer, received);
-            Session.SetOwner(Networking.LocalPlayer, Regions(received)[2].gameObject);
+            GiveBeforeStart(Networking.LocalPlayer, received);
             yield return StartClone();
             AssertBaselines(received, Reset.BaselineUnverified, Reset.BaselineInherited, Reset.BaselineUnverified, "Start の前に状態と所有権が来た");
         }
