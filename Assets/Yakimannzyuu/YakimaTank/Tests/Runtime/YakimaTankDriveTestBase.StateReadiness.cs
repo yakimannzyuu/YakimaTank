@@ -376,6 +376,15 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             GiveBeforeStart(Networking.LocalPlayer, received);
             yield return StartClone();
             AssertBaselines(received, Reset.BaselineUnverified, Reset.BaselineInherited, Reset.BaselineUnverified, "Start の前に状態と所有権が来た");
+            _extraVehicles.Add(received);
+
+            // 使えない状態でも、ほかの人が先にいた形跡になる。所有権の通知は届けない。
+            GameObject invalid = CloneBeforeStart(a);
+            InjectApplied(invalid, a.playerId, Time.realtimeSinceStartup, Reset.Unknown);
+            Session.SetOwner(Networking.LocalPlayer, invalid);
+            Session.SetOwner(Networking.LocalPlayer, Regions(invalid)[2].gameObject);
+            yield return StartClone();
+            AssertBaselines(invalid, Reset.BaselineUnverified, "Start の前に使えない状態だけが届き、通知なしで所有権が来た");
         }
 
         [UnityTest]
