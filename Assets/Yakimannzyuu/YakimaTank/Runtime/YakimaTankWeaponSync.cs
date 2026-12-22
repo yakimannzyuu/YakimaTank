@@ -148,6 +148,10 @@ namespace Yakimannzyuu.YakimaTank
         public int resetStarts;
 
         private bool _started;
+
+        // 状態の基準の由来（#6 P1-1。YakimaTankResetController の Baseline…）と、Start の前にほかの人の状態か所有権の通知が届いた印。同期しない。
+        private int _baseline = YakimaTankResetController.BaselineUnknown;
+        private bool _foreignBeforeStart;
         private bool _retrySend;
         private bool _hasState;
         private float _lastUsedTime = float.NegativeInfinity;
@@ -186,7 +190,7 @@ namespace Yakimannzyuu.YakimaTank
                 }
 
                 _earlyReceived = false;
-                _TakeResetBaseline();
+                _TakeResetBaseline(false);
             }
             else if (_earlyReceived)
             {
@@ -213,6 +217,7 @@ namespace Yakimannzyuu.YakimaTank
         {
             if (!_started)
             {
+                _foreignBeforeStart = true;
                 return;
             }
 
@@ -243,7 +248,7 @@ namespace Yakimannzyuu.YakimaTank
             isOwnerMode = true;
             reloadTimer = 0f;
             _pendingSend = true;
-            _TakeResetBaseline();
+            _TakeResetBaseline(true);
             _CheckReset();
         }
 
@@ -270,10 +275,29 @@ namespace Yakimannzyuu.YakimaTank
         /// オーナーになったときの適用済みの番号。受けた状態があればその番号を角度・装填と一組で引き継ぐ。受けずにオーナーになった（初代のオーナーと、
         /// Start で Start の前に届いた状態を捨てたオーナーを含む）なら、初期基準の 0 から始め、知っている R は未適用として適用する。
         /// </summary>
-        private void _TakeResetBaseline()
+        private void _TakeResetBaseline(bool takeOver)
         {
+            _baseline = YakimaTankResetController.OwnerBaseline(_baseline, takeOver, _foreignBeforeStart || YakimaTankResetController.HasEarlierPlayer());
             resetApplied = YakimaTankResetController.ResetBaseline(resetApplied);
             resetApplying = resetApplied;
+        }
+
+        /// <summary>この領域の状態の基準の由来（<see cref="YakimaTankResetController"/> の Baseline…）。Start の前は未知。</summary>
+        public int _GetBaseline()
+        {
+            return _started ? _baseline : YakimaTankResetController.BaselineUnknown;
+        }
+
+        /// <summary>有効な状態の基準を確立しているか（#6 P1-1）。所有者の印や適用済みの番号だけでは決めない。</summary>
+        public bool _HasConfirmedState()
+        {
+            return YakimaTankResetController.IsBaselineConfirmed(_GetBaseline());
+        }
+
+        /// <summary>基準が確定していて、指定の R をちょうど適用済みか（#7 の「以上」の照合とは別）。</summary>
+        public bool _IsResetAppliedExactly(int exactRequest)
+        {
+            return YakimaTankResetController.IsRegionSettled(exactRequest, _GetBaseline(), resetApplied, resetApplying);
         }
 
         /// <summary>
@@ -604,6 +628,7 @@ namespace Yakimannzyuu.YakimaTank
         {
             if (!_started)
             {
+                _foreignBeforeStart = true;
                 _KeepEarlyState();
                 return;
             }
@@ -670,6 +695,7 @@ namespace Yakimannzyuu.YakimaTank
 
             bool first = !_hasState;
             _hasState = true;
+            _baseline = YakimaTankResetController.BaselineReceived;
             _lastUsedTime = sendTime;
             resetApplied = applied;
             resetApplying = applied;
