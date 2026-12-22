@@ -349,6 +349,52 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator オーナーが受理した変更と食い違う前のオーナーの設定が遅れて届くと未公開の変更を捨てて保留し所有が戻っても解かない()
+        {
+            yield return PlaceWithBot();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            RequestBot(a.playerId, 0, 0, Bot.ModeAttack);
+            int sends = BotSends;
+            ReceiveBot(BotRows((1, Bot.ModeMove), (0, 0)));
+            AssertBotHeld(Bot.StateHandover, Bot.HoldHandover, "オーナーが食い違いを受けた");
+            Assert.That(BotArray(nameof(Bot.workingEntries)), Is.EqualTo(new int[2]), "未公開の変更が残っている");
+            SendBot();
+            Assert.That(BotArray(nameof(Bot.syncEntries)), Is.All.EqualTo(Bot.Unpublished), "保留中に公開した");
+            yield return GiveBot(a);
+            yield return GiveBot(Networking.LocalPlayer);
+            AssertBotHeld(Bot.StateHandover, Bot.HoldHandover, "食い違いのまま所有が戻った");
+            Assert.That(BotSends, Is.EqualTo(sends));
+
+            ReceiveBot(BotRows((1, Bot.ModeMove), (0, 0)));
+            AssertBot("前のオーナーの公開済みの設定で確かめ直した", (1, Bot.ModeMove), (0, 0));
+
+            // 受信の処理を通らずに同期変数だけが新しい。疑いは、根拠の配列が消えた後の所有の移動でも残す。
+            yield return GiveBot(a);
+            _bot.SetProgramVariable(nameof(Bot.syncEntries), BotRows((2, Bot.ModeAttack), (0, 0)));
+            yield return GiveBot(Networking.LocalPlayer);
+            AssertBotHeld(Bot.StateHandover, Bot.HoldHandover, "確定値より新しい現在値での引継ぎ");
+            _bot.OnPreSerialization();
+            yield return GiveBot(a);
+            AssertBotHeld(Bot.StateHandover, Bot.HoldHandover, "根拠の配列が消えた後");
+        }
+
+        [UnityTest]
+        public IEnumerator オーナーでない端末の押下は行と見ていた改訂とRと希望をこの順でオーナー宛てに送る()
+        {
+            yield return PlaceWithBot();
+            yield return GiveBot(Session.SpawnRemotePlayer("A"));
+            ReceiveBot(BotRows((0, 0), (3, Bot.ModeMove)));
+            Assert.That(PressBot(1, Bot.ModeAttack), Is.True);
+            yield return null;
+            yield return null;
+
+            // ClientSim はオーナー宛てのイベントを自分で実行するので、送った引数がそのまま残る。
+            string[] names = { nameof(Bot.incomingIndex), nameof(Bot.incomingRevision), nameof(Bot.incomingRequest), nameof(Bot.incomingMode), nameof(Bot.incomingPlayer) };
+            Assert.That(names.Select(name => Read<int>(_bot, name)), Is.EqualTo(new[] { 1, 3, 0, Bot.ModeAttack, Networking.LocalPlayer.playerId }), string.Join("・", names));
+            Assert.That(BotResult, Is.EqualTo(Bot.RequestNotOwner), "オーナーでない端末が受理した");
+        }
+
+        [UnityTest]
         public IEnumerator 途中参加はStartの前に受けた設定を使い受けるまでは未知のままで所有権だけが来ても初期化しない()
         {
             yield return PlaceWithReset();
@@ -404,12 +450,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             SendBot(false);
             AssertBot("失敗しても直前の確定値", (0, 0), (0, 0));
             Assert.That(RequestBot(a.playerId, 1, 0, Bot.ModeAttack), Is.EqualTo(Bot.RequestUse));
+            SendBot(false);
             Assert.That(BotSends, Is.EqualTo(sends), "間を置かずに送り直した");
             yield return WaitRealtime(Bot.RetryDelay + 0.3f);
             Assert.That(BotSends, Is.EqualTo(sends + 1), "送り直しの予約が 1 回でない");
             SendBot();
             AssertBot("再送の成功", (1, Bot.ModeMove), (1, Bot.ModeAttack));
-            Assert.That(Read<int>(_bot, nameof(Bot.failedCount)), Is.EqualTo(1));
+            Assert.That(Read<int>(_bot, nameof(Bot.failedCount)), Is.EqualTo(2));
 
             // 予約の後に受付が代わった。公開していない変更は残らない。
             RequestBot(a.playerId, 0, 1, Bot.ModeNone);

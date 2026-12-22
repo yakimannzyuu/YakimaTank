@@ -145,7 +145,10 @@ namespace Yakimannzyuu.YakimaTank
         public int[] pendingRequests = new int[0];
         public float[] pendingTimes = new float[0];
 
-        /// <summary>この部品の所有が変わるたびに進める、この端末だけの番号。前の所有の間に始めた送信の結果を使わないために比べる。</summary>
+        /// <summary>
+        /// この部品の所有が変わるたびに進める、この端末だけの番号。前の所有の間に始めた送信の結果を使わないために比べる。
+        /// 送信の結果には版の印がないので、所有が戻って次の送信を始めた後に届いた前の結果までは見分けられない。
+        /// </summary>
         public int ownerGeneration;
 
         /// <summary>公開していない変更がある。</summary>
@@ -516,8 +519,9 @@ namespace Yakimannzyuu.YakimaTank
                 int relation = CompareEntries(syncEntries, acceptedEntries, true);
 
                 // 使えない配列と古い配列は、受けたときに捨てたもの。確定値より新しいか食い違うときだけ、確定値を疑う。
-                bool doubtful = _unresolved || relation == EntriesNewer || relation == EntriesConflict;
-                settingsState = doubtful ? StateHandover : StateConfirmed;
+                // 疑いは印に残す。根拠の配列は、保留中の送信の準備で消えることがある。
+                _unresolved = _unresolved || relation == EntriesNewer || relation == EntriesConflict;
+                settingsState = _unresolved ? StateHandover : StateConfirmed;
                 return;
             }
 
