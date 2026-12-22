@@ -73,6 +73,36 @@ namespace Yakimannzyuu.YakimaTank
         public const int StatusSyncing = 6;
         public const int StatusWaitingStates = 7;
 
+        // 状態の基準の由来（#6 P1-1）。各領域と受付が、この端末だけの値として持つ（同期しない）。
+        /// <summary>有効な状態を受けておらず、オーナーでもない。</summary>
+        public const int BaselineUnknown = 0;
+
+        /// <summary>初代のオーナーとして、初期値から始めた。</summary>
+        public const int BaselineInitialOwner = 1;
+
+        /// <summary>ほかの人の状態を受け、確かめを通って使った。</summary>
+        public const int BaselineReceived = 2;
+
+        /// <summary>確定した基準を持ったまま、所有権を受け取った。</summary>
+        public const int BaselineInherited = 3;
+
+        /// <summary>状態を受けないままオーナーになった。前のオーナーの状態と食い違い得るので、値がそろっていても確定にしない。</summary>
+        public const int BaselineUnverified = 4;
+
+        // 操作を保留する理由（_GetControlHoldReason）。領域ごとの理由が重なったら、番号の大きい方を出す。
+        public const int HoldNone = 0;
+        public const int HoldMissingRegistry = 1;
+        public const int HoldMissingTarget = 2;
+        public const int HoldUnknownRequest = 3;
+        public const int HoldUnknownState = 4;
+        public const int HoldResetInProgress = 5;
+
+        /// <summary>この端末が知る R より新しい番号を適用済みの領域がある（R がまだ届いていない）。</summary>
+        public const int HoldNewerRegion = 6;
+
+        /// <summary>状態を受けないままオーナーになった領域か受付がある。待つだけでは解けない。</summary>
+        public const int HoldUnverifiedOwner = 7;
+
         [Header("シーンの参照（開発ワールドの更新が入れる）")]
         public YakimaTankVehicleRegistry registry;
 
@@ -134,6 +164,11 @@ namespace Yakimannzyuu.YakimaTank
         public bool displayInputHeld;
 
         private bool _started;
+
+        // R の基準の由来（Baseline…）と、Start の前にほかの人の R か所有権の通知が届いた印。
+        private int _baseline = BaselineUnknown;
+        private bool _foreignBeforeStart;
+
         private float _nextDisplay;
         private int _sentOwner = NoPlayer;
         private bool _recheckScheduled;
@@ -144,7 +179,7 @@ namespace Yakimannzyuu.YakimaTank
             _started = true;
             if (_IsLocalOwner())
             {
-                _BecomeOwner();
+                _BecomeOwner(false);
             }
 
             _Dispatch();
@@ -255,6 +290,7 @@ namespace Yakimannzyuu.YakimaTank
         {
             if (!_started)
             {
+                _foreignBeforeStart = true;
                 return;
             }
 
@@ -262,7 +298,7 @@ namespace Yakimannzyuu.YakimaTank
             {
                 if (!isOwnerMode)
                 {
-                    _BecomeOwner();
+                    _BecomeOwner(true);
                 }
             }
             else
@@ -279,9 +315,10 @@ namespace Yakimannzyuu.YakimaTank
         /// 受付のオーナーになった。R を受けていなければ 0（初代のオーナーの初期基準）から始め、領域が公開した番号のほうが新しければ引き継ぐ。
         /// 引き継いだ R をすぐに送る（前のオーナーの送信が届かなかった人のため）。
         /// </summary>
-        private void _BecomeOwner()
+        private void _BecomeOwner(bool takeOver)
         {
             isOwnerMode = true;
+            _baseline = OwnerBaseline(_baseline, takeOver, _foreignBeforeStart || HasEarlierPlayer());
             if (request < 0)
             {
                 request = 0;
@@ -611,6 +648,79 @@ namespace Yakimannzyuu.YakimaTank
             return request >= 0 && _TargetsReady() && _CountApplied() == registry.vehicles.Length;
         }
 
+        // ---- 操作資格と表示のための厳密な判定（#6 P1-1）。#7 の受付・復旧は、上の「以上」の照合のまま使う。
+        // 読むだけで、採番・再送・初期化・所有権の取得を起こさない。settledRequest を進める処理（Update）からは呼ばない（この判定が settledRequest を読むため）。
+
+        /// <summary>最新の R を、確定した基準から知っている。R を受けないまま受付を引き継いだオーナーでは、値があっても確定にしない。</summary>
+        public bool _HasConfirmedRequest()
+        {
+            return _started && request >= 0 && IsBaselineConfirmed(_baseline);
+        }
+
+        /// <summary>3 領域とも基準が確定し、今の R をちょうど適用済みの車両の数。R が未確定か、対象が欠けていれば 0。</summary>
+        public int _CountExactlyApplied()
+        {
+            if (!_HasConfirmedRequest() || !_TargetsReady())
+            {
+                return 0;
+            }
+
+            int count = 0;
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                if (vehicleSync._IsResetAppliedExactly(request) && vehicleSync.vehicle.life._IsResetAppliedExactly(request)
+                    && vehicleSync.weapon._IsResetAppliedExactly(request))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        /// <summary>
+        /// この端末から見て、最新の R が全車で確定し、操作を認めてよい。
+        /// HP 0・有人・車体と武器の所有の分割は、ここでは理由にしない（車両ごとの資格として、操作する側が別に確かめる）。
+        /// </summary>
+        public bool _IsAllSettledForControl()
+        {
+            return _GetControlHoldReason() == HoldNone;
+        }
+
+        /// <summary>操作を保留する理由（Hold…）。保留しないなら HoldNone。</summary>
+        public int _GetControlHoldReason()
+        {
+            if (!Utilities.IsValid(registry) || registry.vehicles == null || registry.vehicles.Length == 0)
+            {
+                return HoldMissingRegistry;
+            }
+
+            if (!_TargetsReady())
+            {
+                return HoldMissingTarget;
+            }
+
+            if (!_HasConfirmedRequest())
+            {
+                return _started && _baseline == BaselineUnverified ? HoldUnverifiedOwner : HoldUnknownRequest;
+            }
+
+            int reason = HoldNone;
+            for (int index = 0; index < registry.vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync vehicleSync = registry.vehicles[index];
+                YakimaTankLife life = vehicleSync.vehicle.life;
+                YakimaTankWeaponSync weapon = vehicleSync.weapon;
+                reason = Mathf.Max(reason, RegionHoldReason(request, vehicleSync._GetBaseline(), vehicleSync.resetApplied, vehicleSync.resetApplying));
+                reason = Mathf.Max(reason, RegionHoldReason(request, life._GetBaseline(), life.resetApplied, life.resetApplying));
+                reason = Mathf.Max(reason, RegionHoldReason(request, weapon._GetBaseline(), weapon.resetApplied, weapon.resetApplying));
+            }
+
+            // 領域がそろっても、この端末が見届けて座席へ知らせるまでは完了にしない。
+            return reason == HoldNone && settledRequest != request ? HoldResetInProgress : reason;
+        }
+
         /// <summary>この端末が知る、領域が適用済みとして公開した番号の最大。知らなければ Unknown。</summary>
         private int _MaxApplied()
         {
@@ -703,6 +813,11 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         public void _AcceptState()
         {
+            if (!_started)
+            {
+                _foreignBeforeStart = true;
+            }
+
             if (_IsLocalOwner())
             {
                 return;
@@ -716,6 +831,7 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             request = syncRequest;
+            _baseline = BaselineReceived;
             if (!_started)
             {
                 return;
@@ -802,6 +918,79 @@ namespace Yakimannzyuu.YakimaTank
         public static int ResetBaseline(int applied)
         {
             return applied < 0 ? 0 : applied;
+        }
+
+        /// <summary>
+        /// 自分より先に参加した人がいるか。いれば自分は初代のオーナーではあり得ない。ローカルのプレイヤーが分からなければ、否定できないので true。
+        /// 初代でないことの裏付けにだけ使い、所有権の有無はここから推定しない（所有権は Networking.IsOwner で見る）。先に参加した人が全員退出した後では見分けられない。
+        /// 自分の番号が 1 かどうかでは見ない。番号の始まりが 1 でなければ、誰も初代になれないため。
+        /// </summary>
+        public static bool HasEarlierPlayer()
+        {
+            VRCPlayerApi local = Networking.LocalPlayer;
+            if (!Utilities.IsValid(local))
+            {
+                return true;
+            }
+
+            VRCPlayerApi[] players = new VRCPlayerApi[VRCPlayerApi.GetPlayerCount()];
+            VRCPlayerApi.GetPlayers(players);
+            for (int index = 0; index < players.Length; index++)
+            {
+                if (Utilities.IsValid(players[index]) && players[index].playerId < local.playerId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>基準の由来が、有効な状態を確立したものか。</summary>
+        public static bool IsBaselineConfirmed(int baseline)
+        {
+            return baseline == BaselineInitialOwner || baseline == BaselineReceived || baseline == BaselineInherited;
+        }
+
+        /// <summary>
+        /// オーナーになったときの基準の由来。確定した基準があれば引き継ぐ。なければ、Start で始まり、ほかの人が先にいた形跡（foreign）がないときだけ初代とし、
+        /// 見分けられなければ未確認にする。所有権を失っても、確定した基準は捨てない。新しいオーナーは Life が変わるまで送らないので、捨てると確定し直せないため。
+        /// </summary>
+        public static int OwnerBaseline(int current, bool takeOver, bool foreign)
+        {
+            if (IsBaselineConfirmed(current))
+            {
+                return BaselineInherited;
+            }
+
+            return takeOver || foreign ? BaselineUnverified : BaselineInitialOwner;
+        }
+
+        /// <summary>1 領域が操作を保留させる理由。適用済みの番号は R と完全に一致させる（先の番号も、別の R の適用中も通さない）。</summary>
+        public static int RegionHoldReason(int request, int baseline, int applied, int applying)
+        {
+            if (baseline == BaselineUnverified)
+            {
+                return HoldUnverifiedOwner;
+            }
+
+            if (!IsBaselineConfirmed(baseline))
+            {
+                return HoldUnknownState;
+            }
+
+            if (applied > request)
+            {
+                return HoldNewerRegion;
+            }
+
+            return applied != request || applying != applied ? HoldResetInProgress : HoldNone;
+        }
+
+        /// <summary>1 領域が、確定した基準で R をちょうど適用済みか。R が未知（負）なら false。</summary>
+        public static bool IsRegionSettled(int request, int baseline, int applied, int applying)
+        {
+            return request >= 0 && RegionHoldReason(request, baseline, applied, applying) == HoldNone;
         }
 
         /// <summary>
