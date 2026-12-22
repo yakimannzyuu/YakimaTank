@@ -179,10 +179,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             ReceiveBot(BotRows((1, Bot.ModeMove), (0, 0)));
             yield return WaitSettle();
             AssertRow(0, "HP 100/100・稼働", NotConnected, "反映済み", Bot.ModeMove, "未確認の後に届いた");
+            ReceiveBot(BotRows((2, Bot.ModeNone), (0, 0)));
+            yield return WaitSettle();
+            AssertRow(0, "HP 100/100・稼働", "停止", "別の変更を反映", Bot.ModeNone, "反映された後にほかの人が変えた");
 
             // 同じ行で、ほかの人の希望が先に通った。
-            PressPanel(PanelButton(0, Bot.ModeNone));
-            ReceiveBot(BotRows((2, Bot.ModeAttack), (0, 0)));
+            PressPanel(PanelButton(0, Bot.ModeMove));
+            ReceiveBot(BotRows((3, Bot.ModeAttack), (0, 0)));
             yield return WaitSettle();
             AssertRow(0, "HP 100/100・稼働", NotConnected, "別の変更を反映", Bot.ModeAttack, "競合");
         }
@@ -252,7 +255,20 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return null;
             Refresh(a.playerId, a.playerId);
             AssertRow(1, "HP 100/100・稼働", "手動", FreeToChange, Bot.ModeAttack, "両方");
-            Refresh(YakimaTankSeat.NoPlayer, a.playerId);
+        }
+
+        [UnityTest]
+        public IEnumerator 実行中もパネルの構成の確かめは生成したままの行を問題にしない()
+        {
+            yield return PlaceWithPanel();
+            var managed = new GameObject(YakimaTankScenePlacement.RootName);
+            Transform panel = new GameObject(YakimaTankResetPanelPlacement.PanelName).transform;
+            panel.SetParent(managed.transform, false);
+            _botPanel.name = YakimaTankResetPanelPlacement.VehicleRowsName;
+            _botPanel.transform.SetParent(panel, false);
+            _botPanel.transform.localPosition = YakimaTankResetPanelPlacement.VehicleRowsPosition;
+            Assert.That(_bot.GetComponents<Component>().Any(c => c.GetType().Name == "ClientSimUdonHelper"), Is.True, "ClientSim が部品を足していない（判定にならない）");
+            Assert.That(YakimaTankBotPanelPlacement.StructureProblems(managed.scene), Is.Empty);
         }
 
         [UnityTest]

@@ -152,7 +152,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             result.Problems.AddRange(YakimaTankSceneRegistry.Check(scene));
             if (result.Problems.Count > 0)
             {
-                result.Error = "シーンの車両の一覧・参照・開始姿勢か全車両リセットの受付に、合わない所があります: " + string.Join(" / ", result.Problems);
+                result.Error = "シーンの車両の一覧・参照・開始姿勢か全車両リセットの受付に、合わない所があります。" + YakimaTankScenePlacement.LeftoverNote + ": " + string.Join(" / ", result.Problems);
                 return result;
             }
 

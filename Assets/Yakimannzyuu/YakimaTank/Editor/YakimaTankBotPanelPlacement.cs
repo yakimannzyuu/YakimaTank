@@ -69,8 +69,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private const string LabelName = "Label";
         private const string UndoName = "YakimaTank の Bot の設定の行";
 
-        private const string LeftoverNote = "変更はシーンに残っています。保存せずに、シーンを開き直してください。";
-
         private static readonly string[] MaterialNames = { "Board", "Frame", "Bar", "Fire" };
 
         private enum PartKind
@@ -140,10 +138,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 result.Problems.Add(rootProblem);
             }
-            else if (!rowsRoot.gameObject.activeInHierarchy)
-            {
-                result.Problems.Add("Bot の行の場所が非表示になっています: " + PathOf(rowsRoot));
-            }
 
             if (result.Problems.Count > 0)
             {
@@ -182,8 +176,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             result.Problems.AddRange(YakimaTankSceneRegistry.CheckBotField(scene, vehicles));
             if (result.Problems.Count > 0)
             {
-                result.Error = "Bot の行を置いた後の確かめで問題が出ました。" + (result.Changes.Count > 0 ? LeftoverNote : "") + ": " +
-                               string.Join(" / ", result.Problems.Distinct());
+                result.Error = "Bot の行を置いた後の確かめで問題が出ました。" + YakimaTankScenePlacement.LeftoverNote + ": " + string.Join(" / ", result.Problems.Distinct());
                 return result;
             }
 
@@ -225,8 +218,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 var row = new Part { Name = RowName(index), Position = new Vector3(0f, FirstRowY - pitch * index, 0f), Behaviour = typeof(YakimaTankBotPanelRow) };
                 row.Children.Add(RowLabel(IdentityName, -0.94f, 0.56f, pitch));
                 row.Children.Add(RowLabel(HealthName, -0.42f, 0.44f, pitch));
-                row.Children.Add(RowLabel(ControlName, 0.01f, 0.36f, pitch));
-                row.Children.Add(RowLabel(RequestName, 0.37f, 0.32f, pitch));
+                row.Children.Add(RowLabel(ControlName, -0.045f, 0.25f, pitch));
+                row.Children.Add(RowLabel(RequestName, 0.32f, 0.44f, pitch));
                 for (int mode = 0; mode < ButtonsPerRow; mode++)
                 {
                     row.Children.Add(ModeButton(mode, pitch));
@@ -536,7 +529,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         /// <summary>
         /// 行の部品の、欠け・重複・管理外の追加・手の変更・部品どうしの参照の食い違い。Bot の構成がなければ空。
-        /// 車両の一覧との対応は見ないので、配置が一覧を作り直す前にも呼べる。expectedRows を渡すと、行の数も比べる。
+        /// 車両の一覧との対応は見ないので、配置が一覧を作り直す前にも呼べる。
+        /// expectedRows を渡すと、これから行を置く（か更新する）ものとして、行の数と、まだ空の行の場所も確かめる。
+        /// 渡さなければ空の場所は見ない。Bot を入れていないシーンのビルドを、使わない場所のずれで止めないため。
         /// </summary>
         internal static List<string> StructureProblems(Scene scene, int? expectedRows = null)
         {
@@ -545,7 +540,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             List<YakimaTankBotPanelRow> rows = YakimaTankSceneRegistry.FindBotRows(scene);
             List<YakimaTankBotModeButton> buttons = YakimaTankSceneRegistry.FindBotButtons(scene);
             Transform rowsRoot = FindRowsRoot(scene, out string rootProblem);
-            if (settings.Count + rows.Count + buttons.Count == 0 && (rowsRoot == null || rowsRoot.childCount == 0))
+            bool empty = settings.Count + rows.Count + buttons.Count == 0 && (rowsRoot == null || rowsRoot.childCount == 0);
+            if (empty && (!expectedRows.HasValue || FindPanels(scene).Count == 0))
             {
                 return problems;
             }
@@ -556,7 +552,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return problems;
             }
 
-            if (settings.Count != 1)
+            if (!empty && settings.Count != 1)
             {
                 problems.Add($"Bot の設定の受付が {settings.Count} 個あります（1 つのはずです）。");
             }
@@ -619,7 +615,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 if ((settings.rows?.Length ?? 0) != count || (settings.slotNames?.Length ?? 0) != count || (settings.teamIds?.Length ?? 0) != count ||
                     (settings.displayNames?.Length ?? 0) != count)
                 {
-                    problems.Add($"Bot の行か配置枠の情報の数が、車両の一覧の {count} 台と合いません: {where}");
+                    problems.Add($"Bot の行か配置枠の情報の数が、車両の一覧の {count} 台と合いません。車両を元の台数に戻すか、{YakimaTankResetPanelPlacement.VehicleRowsName} の下を空にしてください: {where}");
                     continue;
                 }
 
@@ -769,8 +765,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
+        /// <summary>Play 中は見ない。ClientSim が、Udon のある GameObject に自分の部品を足すため。</summary>
         private static void CheckTypes(Transform target, List<Type> expected, List<string> problems)
         {
+            if (EditorApplication.isPlaying)
+            {
+                return;
+            }
+
             List<string> actual = target.GetComponents<Component>().Where(c => !(c is Transform)).Select(c => c == null ? "(壊れた部品)" : c.GetType().Name).OrderBy(n => n).ToList();
             if (!actual.SequenceEqual(expected.Select(t => t.Name).OrderBy(n => n)))
             {
@@ -797,11 +799,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         // ---- パネルの場所 ----
 
+        private static List<Transform> FindPanels(Scene scene)
+        {
+            return scene.GetRootGameObjects().Where(g => g.name == YakimaTankScenePlacement.RootName)
+                .SelectMany(g => g.transform.Cast<Transform>()).Where(t => t.name == YakimaTankResetPanelPlacement.PanelName).ToList();
+        }
+
         private static Transform FindPanel(Scene scene, out string problem)
         {
             problem = null;
-            List<Transform> panels = scene.GetRootGameObjects().Where(g => g.name == YakimaTankScenePlacement.RootName)
-                .SelectMany(g => g.transform.Cast<Transform>()).Where(t => t.name == YakimaTankResetPanelPlacement.PanelName).ToList();
+            List<Transform> panels = FindPanels(scene);
             if (panels.Count != 1)
             {
                 problem = $"全車両リセットのパネルが {panels.Count} 枚あります（1 枚のはずです）。";

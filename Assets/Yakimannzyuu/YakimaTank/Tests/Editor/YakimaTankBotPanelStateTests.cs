@@ -26,6 +26,18 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 行とボタンは自分では更新を始めない()
+        {
+            foreach (System.Type type in new[] { typeof(Row), typeof(Button) })
+            {
+                foreach (string name in new[] { "Update", "LateUpdate", "FixedUpdate", "PostLateUpdate" })
+                {
+                    Assert.That(type.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly), Is.Null, type.Name + "." + name);
+                }
+            }
+        }
+
+        [Test]
         public void HPは確定するまで仮の値を出さずHP0は破壊と復活待ちとして出す()
         {
             Assert.That(Row.HealthText(false, true, 80, 100), Is.EqualTo("HP —・設定不備"));

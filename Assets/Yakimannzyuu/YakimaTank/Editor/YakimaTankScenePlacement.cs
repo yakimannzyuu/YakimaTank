@@ -68,6 +68,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public const string RootName = "YakimaTank_Automation";
         public const string PlacementPrefix = "YakimaTankPlacement_";
 
+        /// <summary>置き始めた後の失敗に付ける案内。元に戻さないので、保存すると作りかけが残る。</summary>
+        internal const string LeftoverNote = "変更がシーンに残っていることがあります。保存せずに、シーンを開き直してください。";
+
         /// <summary>Spawn から車両の前端までの余白（m）。来た人の目の前で、重ならない距離。</summary>
         public const float SpawnMargin = 3f;
 
@@ -268,7 +271,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return true;
             }
 
-            result.Error = "配置の後の確かめで問題が出ました。変更がシーンに残っていることがあるので、保存しないでください: " + string.Join(" / ", problems);
+            result.Error = "配置の後の確かめで問題が出ました。" + LeftoverNote + ": " + string.Join(" / ", problems);
             return false;
         }
 
@@ -558,7 +561,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 var panel = YakimaTankDebugPanelPlacement.EnsurePanel(new PlacementResult { Succeeded = true, Instance = instance });
                 if (!panel.Succeeded)
                 {
-                    result.Error = panel.Error;
+                    result.Error = panel.Error + " " + LeftoverNote;
                     return result;
                 }
                 if (panel.Created) result.Changes.Add("デバッグ UI を置いた: " + pose.Holder.name);
@@ -590,7 +593,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             RebuildRegistry(scene, result);
             if (YakimaTankSceneRegistry.FindVehicles(scene).Count != layout.Slots.Count)
             {
-                result.Error = "登録台数が開始枠と一致しません。";
+                result.Error = "登録台数が開始枠と一致しません。" + LeftoverNote;
                 return result;
             }
 
@@ -601,7 +604,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (!listed.SequenceEqual(expected))
             {
                 result.Error = "シーンの車両の一覧の順が、枠の順（" +
-                               string.Join(", ", vehicles.Select(v => v.SlotName)) + "）と違います。";
+                               string.Join(", ", vehicles.Select(v => v.SlotName)) + "）と違います。" + LeftoverNote;
                 return result;
             }
 

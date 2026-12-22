@@ -354,6 +354,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(PanelSnapshot(), Is.EqualTo(before), reason + " で部品が残った");
             }
 
+            string slot = info.SlotName;
+            Stops(() => info.SlotName = other.SlotName, () => info.SlotName = slot, "配置枠が重複");
             string id = info.PlacementId;
             YakimaTankVehicleSync sync = info.VehicleSync;
             int team = info.TeamId;
@@ -397,6 +399,17 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Stops(() => collider = row.transform.Find("Identity/Text").gameObject.AddComponent<BoxCollider>(), () => Object.DestroyImmediate(collider), "コンポーネント");
             Stops(() => button.mode = 2, () => button.mode = 1, "モードが違います");
             Stops(() => row.vehicleIndex = 0, () => row.vehicleIndex = 1, "番号が違います");
+            var health = row.healthText;
+            Stops(() => row.healthText = row.controlText, () => row.healthText = health, "文字の参照が違います");
+            UdonBehaviour udon = UdonSharpEditorUtility.GetBackingUdonBehaviour(button);
+            Stops(() => udon.SyncMethod = Networking.SyncType.Manual, () => udon.SyncMethod = Networking.SyncType.None, "同期方式");
+            Transform parent = button.transform.parent;
+            int order = button.transform.GetSiblingIndex();
+            Stops(() => button.transform.SetParent(Panel(), false), () =>
+            {
+                button.transform.SetParent(parent, false);
+                button.transform.SetSiblingIndex(order);
+            }, "パネルの外");
 
             // 足した受付は消さずに残す（U# の遅れた処理が、すぐ消した部品に触れて例外のログを出す）。
             var hidden = new GameObject("ExtraBot");
@@ -436,8 +449,65 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             Assert.That(YakimaTankBotPanelPlacement.Ensure(_scene, placed).Succeeded, Is.True);
             Assert.That(YakimaTankSceneRegistry.CheckBotField(_scene, placed.FieldVehicles), Is.Empty);
-            Settings().teamIds[0] = Bot.TeamB;
-            Assert.That(YakimaTankSceneRegistry.CheckBotField(_scene, placed.FieldVehicles), Is.Not.Empty, "違うチームを通した");
+            void Stops(Action change, Action restore, string message)
+            {
+                change();
+                Assert.That(YakimaTankSceneRegistry.CheckBotField(_scene, placed.FieldVehicles), Is.Not.Empty, message + "を通した");
+                restore();
+                Assert.That(YakimaTankSceneRegistry.CheckBotField(_scene, placed.FieldVehicles), Is.Empty, message + "を戻した後（判定にならない）");
+            }
+
+            Bot settings = Settings();
+            string slot = settings.slotNames[0];
+            string display = settings.displayNames[0];
+            Stops(() => settings.teamIds[0] = Bot.TeamB, () => settings.teamIds[0] = Bot.TeamA, "違うチーム");
+            Stops(() => settings.slotNames[0] = "Other", () => settings.slotNames[0] = slot, "違う枠");
+            Stops(() => settings.displayNames[0] = "Other", () => settings.displayNames[0] = display, "違う車両の名前");
+
+            Transform button = settings.rows[0].buttons[2].transform;
+            Transform row = button.parent;
+            Scene elsewhere = EditorSceneManager.NewPreviewScene();
+            Stops(() =>
+            {
+                button.SetParent(null, false);
+                SceneManager.MoveGameObjectToScene(button.gameObject, elsewhere);
+            }, () =>
+            {
+                SceneManager.MoveGameObjectToScene(button.gameObject, _scene);
+                button.SetParent(row, false);
+            }, "ボタンの欠け");
+            EditorSceneManager.ClosePreviewScene(elsewhere);
+        }
+
+        [Test]
+        public void 空の行の場所が動いているか隠れているか2つあれば車両にも触らずに止めBotを使わない確かめは通す()
+        {
+            YakimaTankFieldLayout layout = Layout(2);
+            PlacementResult first = PlaceVehicles(layout);
+            first.CommitFieldSettings();
+            Assert.That(YakimaTankResetPanelPlacement.Ensure(_scene).Succeeded, Is.True);
+            Transform rows = Rows();
+
+            void Stops(Action change, Action restore, string reason)
+            {
+                change();
+                string before = PanelSnapshot();
+                Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, reason + "：使わない行の場所で普通の確かめを止めた");
+                PlacementResult placed = YakimaTankScenePlacement.PlaceFieldVehicles(_a, _b, _scene, layout);
+                Assert.That(placed.Conflicts.Any(c => c.Contains(reason)), Is.True, reason + "：" + string.Join(" / ", placed.Conflicts));
+                Assert.That(placed.Changes, Is.Empty);
+                BotPanelResult bot = YakimaTankBotPanelPlacement.Ensure(_scene, first);
+                Assert.That(bot.Succeeded, Is.False, reason);
+                Assert.That(PanelSnapshot(), Is.EqualTo(before), reason + "：行を作った");
+                restore();
+            }
+
+            Vector3 position = rows.localPosition;
+            Stops(() => rows.localPosition += Vector3.up * 0.1f, () => rows.localPosition = position, "手で変えられています");
+            Stops(() => rows.gameObject.SetActive(false), () => rows.gameObject.SetActive(true), "非表示");
+            GameObject second = null;
+            Stops(() => (second = new GameObject(YakimaTankResetPanelPlacement.VehicleRowsName)).transform.SetParent(Panel(), false), () => Object.DestroyImmediate(second), "2 個");
+            Assert.That(YakimaTankBotPanelPlacement.Ensure(_scene, first).Succeeded, Is.True, "直した後に通らない");
         }
 
         [Test]

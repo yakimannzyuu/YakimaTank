@@ -90,7 +90,13 @@ namespace Yakimannzyuu.YakimaTank
 
             displayMode = settings._GetConfirmedMode(vehicleIndex);
             int pending = settings._GetPendingState(vehicleIndex);
-            displayPendingMode = pending == YakimaTankBotModeSettings.PendingRequested ? settings.pendingModes[vehicleIndex] : YakimaTankBotModeSettings.Unknown;
+            if (pending == YakimaTankBotModeSettings.PendingApplied && settings.pendingModes[vehicleIndex] != displayMode)
+            {
+                // 反映された後に、ほかの人が変えた。「反映済み」のままだと、今の選択が自分の押した物に見える。
+                pending = YakimaTankBotModeSettings.PendingOther;
+            }
+
+            displayPendingMode = pending ==YakimaTankBotModeSettings.PendingRequested ? settings.pendingModes[vehicleIndex] : YakimaTankBotModeSettings.Unknown;
             int hold = ready ? settings._GetPanelHoldReason(vehicleIndex) : YakimaTankBotModeSettings.HoldMisconfigured;
 
             string identity = _Identity();
