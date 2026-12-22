@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using VRC.SDKBase;
@@ -59,8 +60,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Session.SetOwner(player, Regions(root)[2].gameObject);
             foreach (UdonBehaviour region in Regions(root))
             {
-                Assert.That(region.RunEventAdvanced("_onOwnershipTransferred", true, true, ("Player", player)), Is.True, "Start の前の通知が届かない（判定にならない）");
+                NotifyOwnerBeforeStart(region, player);
             }
+        }
+
+        private static void NotifyOwnerBeforeStart(UdonBehaviour udon, VRCPlayerApi player)
+        {
+            Assert.That(udon.RunEventAdvanced("_onOwnershipTransferred", true, true, ("Player", player)), Is.True, "Start の前の通知が届かない（判定にならない）");
         }
 
         /// <summary>3 領域の基準の由来と、確定しているかが由来と合うことを、車体・Life・武器の順に比べる。</summary>
@@ -195,12 +201,21 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         [UnityTest]
         public IEnumerator Startの前に1領域だけ届いた状態はStartの後にその領域だけを確定し過去の発射やリセットを再演しない()
         {
-            yield return Place(withPlayer: true);
+            yield return Place(withPlayer: true, settings: FireSettings());
             VRCPlayerApi a = Session.SpawnRemotePlayer("A");
             for (int index = 0; index < RegionNames.Length; index++)
             {
                 GameObject clone = CloneBeforeStart(a);
                 _extraVehicles.Add(clone);
+                UdonBehaviour effects = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(YakimaTankVehicleEffects));
+                DestroyedProbe probe = DestroyedOf(clone);
+
+                // 領域が適用済みの R=2 を、受付からも先に知る。
+                foreach (UdonBehaviour region in Regions(clone))
+                {
+                    RequestOn(region, 2);
+                }
+
                 if (index == 2)
                 {
                     // 過去の発射の番号と向きを持つ武器の状態。
@@ -224,8 +239,87 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 if (index == 1)
                 {
                     Assert.That(Read<int>(regions[1], nameof(Life.health)), Is.EqualTo(0), "受けた HP 0 を失った");
+                    AssertDestroyedShown(probe, effects, true, 1, 0, 1, "受けた HP 0 では煙だけを出し、過去の撃破は出さない");
                 }
+
+                // 引き継いでも、適用済みと受けた領域だけは R=2 を始め直さない。
+                yield return GiveVehicle(Networking.LocalPlayer, clone);
+                int[] baselines = { Reset.BaselineUnverified, Reset.BaselineUnverified, Reset.BaselineUnverified };
+                baselines[index] = Reset.BaselineInherited;
+                AssertBaselines(clone, baselines[0], baselines[1], baselines[2], RegionNames[index] + "だけを受けて引き継いだ");
+                int[] starts = { 1, 1, 1 };
+                starts[index] = 0;
+                AssertEach(clone, nameof(Sync.resetStarts), starts[0], starts[1], starts[2], RegionNames[index] + "だけを受けて引き継いだ");
             }
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に今のオーナーでない人の車体の状態が届いても確定せずその人がオーナーになると確定する()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(a);
+            InjectRegion(clone, 0, b.playerId, 0);
+            yield return StartClone();
+            AssertBaselines(clone, Reset.BaselineUnknown, "今のオーナーでない B の状態だけが届いた");
+
+            yield return GiveVehicle(b, clone);
+            AssertBaselines(clone, Reset.BaselineReceived, Reset.BaselineUnknown, Reset.BaselineUnknown, "保留した状態の B がオーナーになった");
+        }
+
+        [UnityTest]
+        public IEnumerator 受付がStartの前に受けたRはStartの後に確定し所有権だけが来たRは未確認にする()
+        {
+            yield return PlaceWithReset();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            GameObject registry = SpawnRegistry(_vehicleRoot, _other);
+
+            yield return StartResetAfter(registry, a, () => InjectReset(0));
+            Assert.That(Flag(_reset, nameof(Reset.isOwnerMode)), Is.False, "受付が A のものでない（判定にならない）");
+            Assert.That(RequestConfirmed, Is.True, "Start の前に受けた R を失った");
+            AssertSettled(2, "Start の前に R を受けた");
+
+            yield return StartResetAfter(registry, a, () => GiveResetBeforeStart(Networking.LocalPlayer));
+            Assert.That(RequestNumber, Is.EqualTo(0), "#7 の初期基準（判定にならない）");
+            Assert.That(RequestConfirmed, Is.False, "所有権だけが来た受付の R を確定にした");
+            AssertHeld(Reset.HoldUnverifiedOwner, 0, "Start の前に所有権だけが来た");
+
+            yield return StartResetAfter(registry, a, () =>
+            {
+                InjectReset(0);
+                GiveResetBeforeStart(Networking.LocalPlayer);
+            });
+            Assert.That(Flag(_reset, nameof(Reset.isOwnerMode)), Is.True, "受付のオーナーで始まっていない（判定にならない）");
+            AssertSettled(2, "Start の前に R を受けてから所有権が来た");
+        }
+
+        /// <summary>受付を差し替え、owner のものにして beforeStart を済ませてから始める。</summary>
+        private IEnumerator StartResetAfter(GameObject registry, VRCPlayerApi owner, System.Action beforeStart)
+        {
+            Object.Destroy(_reset.gameObject);
+            yield return null;
+            var holder = new GameObject("BeforeStart");
+            holder.SetActive(false);
+            _reset = Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(ResetPrefabPath), holder.transform).GetComponent<UdonBehaviour>();
+            foreach (UdonBehaviour behaviour in _reset.GetComponentsInChildren<UdonBehaviour>(true))
+            {
+                UdonManager.Instance.RegisterUdonBehaviour(behaviour);
+            }
+
+            _reset.SetProgramVariable(nameof(Reset.registry), registry.GetComponent<UdonBehaviour>());
+            Session.SetOwner(owner, _reset.gameObject);
+            beforeStart();
+            Assert.That(RequestConfirmed, Is.False, "Start の前に確定した");
+            _reset.transform.SetParent(null, true);
+            Object.Destroy(holder);
+            yield return PhysicsSeconds(0.2f);
+        }
+
+        private void GiveResetBeforeStart(VRCPlayerApi player)
+        {
+            Session.SetOwner(player, _reset.gameObject);
+            NotifyOwnerBeforeStart(_reset, player);
         }
 
         [UnityTest]
@@ -367,7 +461,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 AssertHeld(Reset.HoldResetInProgress, 1, RegionNames[late] + "だけ未完");
                 Assert.That(AppliedExactly(Regions(_other)[late], request), Is.False, RegionNames[late] + "を適用済みにした");
 
+                // 領域はそろったが、この端末の受付がまだ見届けていない。
                 InjectRegion(_other, late, a.playerId, request);
+                Assert.That(Read<int>(_reset, nameof(Reset.settledRequest)), Is.EqualTo(late), "もう見届けた（判定にならない）");
+                AssertHeld(Reset.HoldResetInProgress, 2, RegionNames[late] + "も終えたが見届ける前");
                 yield return WaitSettle();
                 AssertSettled(2, RegionNames[late] + "も終えた");
             }
