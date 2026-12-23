@@ -959,6 +959,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(CallReturning<float>(regions[0], nameof(Sync._GetAge)), Is.GreaterThanOrEqualTo(1f), "届いた標本を使っていない（判定にならない）");
             Assert.That(Read<int>(regions[1], nameof(YakimaTankLife.presentationRequests)), Is.EqualTo(1), "生存が確定していない（判定にならない）");
             Assert.That(Vector3.Distance(clone.transform.position, position), Is.LessThan(1e-4f), "古い標本の入力で前へ進めた");
+
+            // 止めていたのが古さだけであることを、同じ複製の新しい標本で確かめる。
+            InjectStarting(regions[0], other.playerId, StoppedEpoch, SentBeforeDisplay(0.05f), position);
+            Assert.That(CallReturning<Vector3>(regions[0], nameof(Sync._GetDisplayVelocity)).magnitude, Is.GreaterThan(0f), "新しい標本でも予測が始まらない");
         }
 
         [UnityTest]
