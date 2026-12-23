@@ -445,7 +445,8 @@ namespace Yakimannzyuu.YakimaTank
 
         private void _RequestSend()
         {
-            if (!isOwnerMode)
+            // 所有権を失った通知が届く前は、オーナーの印だけが残っている。
+            if (!isOwnerMode || !_IsLocalOwner())
             {
                 return;
             }
@@ -513,7 +514,8 @@ namespace Yakimannzyuu.YakimaTank
 
         public override void OnPreSerialization()
         {
-            if (!isOwnerMode)
+            // 送る要求をした後に所有権が移っていることがあるので、送る直前にも実際のオーナーかを見る。
+            if (!isOwnerMode || !_IsLocalOwner())
             {
                 return;
             }
@@ -698,7 +700,7 @@ namespace Yakimannzyuu.YakimaTank
                    && generation >= 0
                    && playersLength >= 0 && playersLength == numbersLength
                    && (expectedLength == UnknownCount || playersLength == expectedLength)
-                   && sendTime > lastUsedTime;
+                   && YakimaTankResetController.IsSendTimeValid(sendTime, lastUsedTime);
         }
     }
 }

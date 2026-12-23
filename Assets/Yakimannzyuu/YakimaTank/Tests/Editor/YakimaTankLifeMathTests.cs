@@ -126,6 +126,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Valid(players: -1, numbers: -1, expected: Life.UnknownCount), Is.False, "配列がない");
             Assert.That(Valid(sendTime: 9f), Is.False, "古い時刻");
             Assert.That(Valid(sendTime: float.NaN), Is.False, "時刻の NaN");
+            Assert.That(Valid(sendTime: float.PositiveInfinity), Is.False, "時刻の正の無限大");
+            Assert.That(Valid(sendTime: float.NegativeInfinity), Is.False, "時刻の負の無限大");
         }
 
         [Test]

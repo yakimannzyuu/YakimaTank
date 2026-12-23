@@ -197,7 +197,6 @@ namespace Yakimannzyuu.YakimaTank
         // 送信（Send）
         private float _stillTime;
         private bool _stopSent;
-        private bool _sendingStop;
         private bool _pendingSend;
         private bool _awaitingSerialization;
         private float _lastRequestTime = float.NegativeInfinity;
@@ -208,6 +207,15 @@ namespace Yakimannzyuu.YakimaTank
         // 履歴（History。検査済みの標本だけ）
         private float _lastUsedTime = float.NegativeInfinity;
         private int _historyEpoch;
+
+        // 最後に使った標本を送った人。_historyEpoch と組で、同じ人の戻った世代を見分ける。
+        private int _acceptedSender = NoPlayer;
+
+        // 自分が最後に送った世代。世代の低い人から所有権を取り戻しても、受け手から見た自分の世代を戻さないために覚える。
+        private int _lastOwnEpoch;
+
+        // 最新の標本を使ったときに、まだ外挿の区間の中だったか（PredictionFresh）。
+        private bool _latestFresh;
         private bool _snapNext = true;
         private int _historyCount;
         private float[] _historyTimes = new float[HistorySize];
@@ -483,7 +491,7 @@ namespace Yakimannzyuu.YakimaTank
 
             if (takeOver)
             {
-                epoch++;
+                epoch = NextOwnerEpoch(epoch, _lastOwnEpoch);
                 if (driverId != NoPlayer && !Utilities.IsValid(VRCPlayerApi.GetPlayerById(driverId)))
                 {
                     driverId = NoPlayer;
@@ -711,8 +719,7 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            bool hasInput = Mathf.Abs(vehicle.throttleInput) > InputDeadZone || Mathf.Abs(vehicle.steerInput) > InputDeadZone;
-            bool moving = IsMoving(body.velocity.magnitude, body.angularVelocity.magnitude * Mathf.Rad2Deg, hasInput);
+            bool moving = _IsMovingNow();
             _stillTime = moving ? 0f : _stillTime + Time.deltaTime;
             bool drifted = _stopSent && _hasSent && !_awaitingSerialization && HasDrifted(_sentPosition, _sentRotation, body.position, body.rotation);
             float now = Time.realtimeSinceStartup;
@@ -724,13 +731,14 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             int action = DecideSend(moving, _stillTime, _stopSent, sinceRequest, sendInterval, drifted, clogged, _pendingSend);
-            if (action == SendNone)
+
+            // 所有権を失った通知が届く前は、オーナーの印だけが残っている。
+            if (action == SendNone || !_IsLocalOwner())
             {
                 return;
             }
 
-            _sendingStop = action == SendStop;
-            _stopSent = _sendingStop;
+            _stopSent = action == SendStop;
             _pendingSend = false;
             _awaitingSerialization = true;
             _lastRequestTime = now;
@@ -738,9 +746,17 @@ namespace Yakimannzyuu.YakimaTank
             RequestSerialization();
         }
 
+        private bool _IsMovingNow()
+        {
+            bool hasInput = Utilities.IsValid(vehicle)
+                            && (Mathf.Abs(vehicle.throttleInput) > InputDeadZone || Mathf.Abs(vehicle.steerInput) > InputDeadZone);
+            return IsMoving(body.velocity.magnitude, body.angularVelocity.magnitude * Mathf.Rad2Deg, hasInput);
+        }
+
         public override void OnPreSerialization()
         {
-            if (!isOwnerMode || !Utilities.IsValid(body))
+            // 送る要求をした後に所有権が移っていることがあるので、送る直前にも実際のオーナーかを見る。
+            if (!isOwnerMode || !_IsLocalOwner() || !Utilities.IsValid(body))
             {
                 return;
             }
@@ -751,20 +767,28 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 送信（3A-5・3C-2）：送る直前に、今の物理の状態を形式3の標本として同期変数へ写す。
         /// 適用済みの番号と、有人車両の採用入力・表示用回転数も同じ標本に載せる。無人・破壊中・直接注入（Bot）は拡張値を 0 にする。
+        /// 停止の印は要求したときに決めるが、送るまでに動き出していれば外す。受け手は停止の印の標本を止まったまま置き続けるため。
+        /// 初期化と所有権の取得は _stopSent を戻すので、前の世代で決めた停止の印は新しい世代に付かない。
         /// </summary>
         private void _CaptureSendSample()
         {
+            if (_stopSent && _IsMovingNow())
+            {
+                _stopSent = false;
+            }
+
             syncFormat = SyncFormat;
             syncEpoch = epoch;
+            _lastOwnEpoch = epoch;
             syncPosition = body.position;
             syncRotation = body.rotation;
             syncVelocity = body.velocity;
             syncAngularVelocity = body.angularVelocity;
-            syncStopped = _sendingStop;
+            syncStopped = _stopSent;
             syncDriver = driverId;
             syncSender = _LocalPlayerId();
             syncResetApplied = resetApplied;
-            _RefreshOwnerExtension(_sendingStop);
+            _RefreshOwnerExtension(_stopSent);
             syncThrottle = _ownerThrottle;
             syncSteer = _ownerSteer;
             syncBrake = _ownerBrake;
@@ -774,7 +798,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 所有側の今の拡張値を求める。有人で稼働中なら true。
         /// 送るのは座っている本人の手動の採用入力だけで、直接注入（Bot の接続点）・無人・破壊中は 0（D9-A）。
-        /// 停止の印、全体リセットの入力保持、初期化直後で手動の採用入力がまだ確定していない間は中立＋アイドルにする。
+        /// 停止の印、全体リセットの入力保持、知っている R をまだ適用していない間、初期化直後で手動の採用入力がまだ確定していない間は中立＋アイドルにする。
         /// </summary>
         private bool _RefreshOwnerExtension(bool stopped)
         {
@@ -794,6 +818,7 @@ namespace Yakimannzyuu.YakimaTank
 
             bool manual = vehicle.isReady && vehicle.hasAuthority && vehicle.localDriverSeated
                           && vehicle.adoptedInputSource == YakimaTankVehicle.InputSourceManual
+                          && resetApplied >= resetRequest
                           && !(Utilities.IsValid(seat) && seat.inputHeld);
             if (stopped || !manual)
             {
@@ -904,7 +929,7 @@ namespace Yakimannzyuu.YakimaTank
             _RefreshOwner();
             _DropExpiredHolds();
             int kind = ClassifyState(syncFormat, syncPosition, syncRotation, syncVelocity, syncAngularVelocity,
-                incomingSendTime, _lastUsedTime, syncSender, ownerId, syncResetApplied, resetApplied);
+                incomingSendTime, _lastUsedTime, syncSender, ownerId, syncResetApplied, resetApplied, syncEpoch, _acceptedSender, _historyEpoch);
             if (kind == StateReject)
             {
                 rejectedCount++;
@@ -924,7 +949,7 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            _UseState(syncEpoch, incomingSendTime, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied,
+            _UseState(syncSender, syncEpoch,incomingSendTime, syncPosition, rotation, syncVelocity, syncAngularVelocity, syncStopped, syncDriver, syncResetApplied,
                 throttle, steer, brake, engineRpm, extensionValid);
         }
 
@@ -951,8 +976,10 @@ namespace Yakimannzyuu.YakimaTank
             _DropExpiredHolds();
             float lastUsed = _hasEarlyState ? _earlyTime : _lastUsedTime;
             int accepted = _hasEarlyState ? _earlyResetApplied : resetApplied;
+            int acceptedSender = _hasEarlyState ? _earlySender : _acceptedSender;
+            int acceptedEpoch = _hasEarlyState ? _earlyEpoch : _historyEpoch;
             int kind = ClassifyState(syncFormat, syncPosition, syncRotation, syncVelocity, syncAngularVelocity,
-                incomingSendTime, lastUsed, syncSender, ownerId, syncResetApplied, accepted);
+                incomingSendTime, lastUsed, syncSender, ownerId, syncResetApplied, accepted, syncEpoch, acceptedSender, acceptedEpoch);
             if (kind == StateReject)
             {
                 rejectedCount++;
@@ -1007,7 +1034,7 @@ namespace Yakimannzyuu.YakimaTank
                 _hasEarlyState = false;
                 if (_earlySender == ownerId)
                 {
-                    _UseState(_earlyEpoch, _earlyTime, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver, _earlyResetApplied,
+                    _UseState(_earlySender, _earlyEpoch,_earlyTime, _earlyPosition, _earlyRotation, _earlyVelocity, _earlyAngular, _earlyStopped, _earlyDriver, _earlyResetApplied,
                         _earlyThrottle, _earlySteer, _earlyBrake, _earlyEngineRpm, _earlyExtensionValid);
                 }
                 else
@@ -1031,7 +1058,7 @@ namespace Yakimannzyuu.YakimaTank
         /// 検査済みの標本を受け付ける（通常受信・Start 前の候補・保留のどれもここを通る）。適用済みの番号と運転手を標本から写し、
         /// 標本そのものは履歴へ渡す。世代が変われば履歴は捨てられ、次の表示は補間せずに置く。
         /// </summary>
-        private void _UseState(int stateEpoch, float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver,
+        private void _UseState(int sender, int stateEpoch,float sendTime, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped, int driver,
             int applied, float throttle, float steer, float brake, float engineRpm, bool extensionValid)
         {
             // 表示補正（#41 SPEC §1.5）：同じ世代・同じ適用済み番号の続きだけ、直前の表示と新しい基準の差を短く残す。
@@ -1054,6 +1081,7 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             _baseline = YakimaTankResetController.BaselineReceived;
+            _acceptedSender = sender;
             resetApplied = applied;
             resetApplying = applied;
             _AddSampleToHistory(stateEpoch, sendTime, position, rotation, velocity, angularVelocity, stopped, throttle, steer, brake, engineRpm, extensionValid);
@@ -1092,13 +1120,18 @@ namespace Yakimannzyuu.YakimaTank
                 _historyThrottles, _historySteers, _historyBrakes, _historyEngineRpms, _historyExtensionValid,
                 kept, sendTime, position, rotation, velocity, angularVelocity, stopped, throttle, steer, brake, engineRpm, extensionValid);
             _lastUsedTime = sendTime;
+
+            // 使ったときに 1 回だけ決める。読むたびに決めると、上限の位置で止まっている表示が標本の位置へ跳んで戻る。
+            _latestFresh = PredictionFresh(DisplayTime(Networking.SimulationTime(gameObject), Time.realtimeSinceStartup, sendInterval), sendTime, maxExtrapolation);
         }
 
         private void _StoreHeldSample(int sender, float sendTime, float received, int stateEpoch, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity, bool stopped,
             int driver, int applied, float throttle, float steer, float brake, float engineRpm, bool extensionValid)
         {
             int index = StoreHold(_holdSenders, _holdReceived, _holdTimes, _holdCount, sender, sendTime, received);
-            if (index < 0)
+            bool regressed = index >= 0 && index < _holdCount && _holdSenders[index] == sender
+                             && (!EpochUsable(sender, stateEpoch, sender, _holdEpochs[index]) || applied < _holdResetApplied[index]);
+            if (index < 0 || regressed)
             {
                 rejectedCount++;
                 return;
@@ -1131,7 +1164,7 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>
         /// 所有権が移った相手の保留があれば、使えるときは履歴を捨ててすぐに置き、使っても使わなくても消す。ほかの人の保留は残す。
-        /// 保留した後に、より新しい適用済みの番号を受けていれば使わない（所有者の変更だけを根拠に古い結果へ戻さない）。
+        /// 保留した後に、より新しい適用済みの番号か、同じ人のより新しい世代を受けていれば使わない（所有者の変更だけを根拠に古い結果へ戻さない）。
         /// </summary>
         private void _UseHeldSampleFor(int owner)
         {
@@ -1141,10 +1174,11 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            if (HoldUsable(_holdTimes[index], _holdReceived[index], Time.realtimeSinceStartup, _lastUsedTime, _holdResetApplied[index], resetApplied))
+            if (HoldUsable(_holdTimes[index], _holdReceived[index], Time.realtimeSinceStartup, _lastUsedTime, _holdResetApplied[index], resetApplied)
+                && EpochUsable(owner, _holdEpochs[index], _acceptedSender, _historyEpoch))
             {
                 _ResetHistory();
-                _UseState(_holdEpochs[index], _holdTimes[index], _holdPositions[index], _holdRotations[index],
+                _UseState(owner, _holdEpochs[index],_holdTimes[index], _holdPositions[index], _holdRotations[index],
                     _holdVelocities[index], _holdAngulars[index], _holdStops[index], _holdDrivers[index], _holdResetApplied[index],
                     _holdThrottles[index], _holdSteers[index], _holdBrakes[index], _holdEngineRpms[index], _holdExtensionValid[index]);
             }
@@ -1246,7 +1280,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 補間（3A-5）と入力予測（3C-3）：履歴を表示する時刻で読む。接触用の今の時刻の読みとは分ける。
         /// 表示時刻が最新の標本より後で、有人・有効な拡張値・リセットと生存が確定しているときだけ、外挿区間を入力で進める。
-        /// 補間区間、無人、拡張値が壊れた標本では従来の補間・等速外挿のまま。
+        /// 補間区間、無人、拡張値が壊れた標本、使ったときに外挿の区間を過ぎていた標本では従来の補間・等速外挿のまま。
         /// </summary>
         private Vector3 _InterpolatedPosition(float displayTime, int driver)
         {
@@ -1282,6 +1316,10 @@ namespace Yakimannzyuu.YakimaTank
                    && (vehicle.life.presentationRequests == 0 || vehicle.life._IsDestroyed());
         }
 
+        /// <summary>
+        /// 最新の標本から入力予測を進めてよいか。適用済みの番号は「以上」でなく R と一致で見る。R より先に届いた番号も、
+        /// Life だけが先に進んだ間も、リセットが終わったとこの端末では言えないため。受け付けと表示補正の照合（#7）は「以上」のまま。
+        /// </summary>
         private bool _CanPredictLatest(int driver)
         {
             if (_historyCount == 0 || !Utilities.IsValid(vehicle))
@@ -1290,9 +1328,10 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             int latest = _historyCount - 1;
-            return !_historyStops[latest] && _historyExtensionValid[latest]
+            return _latestFresh && !_historyStops[latest] && _historyExtensionValid[latest]
                    && driver != NoPlayer && Utilities.IsValid(VRCPlayerApi.GetPlayerById(driver))
-                   && resetApplied >= resetRequest && !_LifeBlocksPrediction();
+                   && resetApplied == resetRequest && !_LifeBlocksPrediction()
+                   && (!Utilities.IsValid(vehicle.life) || vehicle.life.resetApplied == resetRequest);
         }
 
         /// <summary>
@@ -1482,9 +1521,11 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>
         /// 受けた状態を使う（StateUse）・送った人が今のオーナーでないので保留する（StateHold）・使わない（StateReject）。
         /// 適用済みの番号は形式と一組で見る（<see cref="YakimaTankResetController.IsAppliedValid"/>）。保留する状態にも同じ確かめを掛ける。
+        /// 世代は送った人と一組で見る（<see cref="EpochUsable"/>）。
         /// </summary>
         public static int ClassifyState(byte format, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 angularVelocity,
-            float sendTime, float lastUsedTime, int sender, int owner, int resetApplied, int acceptedResetApplied)
+            float sendTime, float lastUsedTime, int sender, int owner, int resetApplied, int acceptedResetApplied,
+            int epoch, int acceptedSender, int acceptedEpoch)
         {
             // 比べ方を「範囲の内なら通す」にして、NaN（どの比べ方も false）と無限大を同じ所で弾く。
             bool valid = format == SyncFormat
@@ -1493,14 +1534,36 @@ namespace Yakimannzyuu.YakimaTank
                          && Mathf.Abs(Mathf.Sqrt(rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w) - 1f) <= RotationTolerance
                          && velocity.magnitude <= MaxSpeed
                          && angularVelocity.magnitude <= MaxAngularSpeed
-                         && sendTime > lastUsedTime
-                         && sender != NoPlayer;
+                         && YakimaTankResetController.IsSendTimeValid(sendTime, lastUsedTime)
+                         && sender != NoPlayer
+                         && EpochUsable(sender, epoch, acceptedSender, acceptedEpoch);
             if (!valid)
             {
                 return StateReject;
             }
 
             return sender == owner ? StateUse : StateHold;
+        }
+
+        /// <summary>
+        /// 車体の世代を使うか。0 以上で、同じ人が送った世代なら、最後に使った世代より小さくない。
+        /// 別の人の小さい世代は弾かない。状態を受けずにオーナーになった人は低い世代から始めることがあり、今のオーナーの状態を正とするため（2026-12-23 の決定）。
+        /// </summary>
+        public static bool EpochUsable(int sender, int epoch, int acceptedSender, int acceptedEpoch)
+        {
+            return epoch >= 0 && (sender != acceptedSender || epoch >= acceptedEpoch);
+        }
+
+        /// <summary>所有権を取ったときの世代。引き継いだ世代と、自分が前に送った世代の、大きい方の次。</summary>
+        public static int NextOwnerEpoch(int epoch, int lastOwnEpoch)
+        {
+            return Mathf.Max(epoch, lastOwnEpoch) + 1;
+        }
+
+        /// <summary>標本から入力予測を始めてよい新しさか。表示する時刻で、外挿の上限をまだ過ぎていない。</summary>
+        public static bool PredictionFresh(float displayTime, float sendTime, float maxExtrapolation)
+        {
+            return displayTime - sendTime <= Mathf.Max(0f, maxExtrapolation);
         }
 
         /// <summary>
