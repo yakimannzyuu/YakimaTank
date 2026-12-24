@@ -311,6 +311,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return PhysicsSeconds(0.5f);
             yield return WaitPanel();
             Assert.That(old == null, Is.True, "前の車両が残っている（判定にならない）");
+            Assert.That(_vehicle.GetProgramVariable(nameof(YakimaTankVehicle.botDriver)), Is.SameAs(BotDriver(0)), "同じ番号の Bot の部品が新しい車両に付かない");
             string health = $"HP {Health}/100";
             Assert.That(Read<string>(PanelRow(0), nameof(BotRow.shownHealth)), Does.StartWith(health), "新しい車両の HP");
             Assert.That(Read<string>(PanelRow(0), nameof(BotRow.shownControl)), Is.EqualTo("停止"), "前の車両の運転手");

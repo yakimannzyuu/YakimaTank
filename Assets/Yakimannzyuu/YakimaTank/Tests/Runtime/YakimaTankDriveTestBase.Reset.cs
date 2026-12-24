@@ -649,6 +649,37 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(after, Is.EqualTo(requests), "送る要求をした（車体・Life・武器）");
         }
 
+        [UnityTest]
+        public IEnumerator 所有権の通知が届く前でも実際のオーナーでない受付はRを書かず送る要求もしない()
+        {
+            yield return PlaceWithReset();
+            yield return GiveReset(Session.SpawnRemotePlayer("A"));
+            InjectReset(3);
+            int requests = Read<int>(_reset, nameof(Reset.requestedCount));
+
+            // 所有権を失った通知がまだ届かず、オーナーの印と、送るはずだった R が残っている。
+            _reset.SetProgramVariable(nameof(Reset.isOwnerMode), true);
+            _reset.SetProgramVariable(nameof(Reset.request), 4);
+            _reset.OnPreSerialization();
+            _reset.SendCustomEvent(nameof(Reset._RetrySend));
+            int sent = Read<int>(_reset, nameof(Reset.syncRequest));
+            int after = Read<int>(_reset, nameof(Reset.requestedCount));
+            _reset.SetProgramVariable(nameof(Reset.isOwnerMode), false);
+            _reset.SetProgramVariable(nameof(Reset.request), 3);
+
+            Assert.That(sent, Is.EqualTo(3), "受付の R を書いた");
+            Assert.That(after, Is.EqualTo(requests), "送る要求をした");
+
+            // 自分が実際のオーナーなら、同じ入口で書いて送る。
+            yield return GiveReset(Networking.LocalPlayer);
+            requests = Read<int>(_reset, nameof(Reset.requestedCount));
+            _reset.SetProgramVariable(nameof(Reset.syncRequest), Reset.Unknown);
+            _reset.OnPreSerialization();
+            _reset.SendCustomEvent(nameof(Reset._RetrySend));
+            Assert.That(Read<int>(_reset, nameof(Reset.syncRequest)), Is.EqualTo(3));
+            Assert.That(Read<int>(_reset, nameof(Reset.requestedCount)), Is.EqualTo(requests + 1));
+        }
+
         // ---- Life・車体の確定（R3。SPEC §4 の②③⑤・§5。RST-LIFE／RST-POSE／RST-RACE／FX-RST-01） ----
 
         [UnityTest]

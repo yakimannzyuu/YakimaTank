@@ -106,6 +106,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             return Panel().Find(YakimaTankResetPanelPlacement.VehicleRowsName);
         }
 
+        private static YakimaTankBotDriver Driver(YakimaTankBotPanelRow row)
+        {
+            return row.transform.Find(YakimaTankBotPanelPlacement.DriverName).GetComponent<YakimaTankBotDriver>();
+        }
+
         private string PanelSnapshot()
         {
             return string.Join("\n", Panel().GetComponentsInChildren<Transform>(true).Select(t =>
@@ -180,6 +185,13 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                     AssertUdon(row, name, value, when);
                 }
 
+                YakimaTankBotDriver driver = Driver(row);
+                Assert.That(driver.settings, Is.SameAs(settings), when);
+                Assert.That(driver.vehicleIndex, Is.EqualTo(index), when);
+                Assert.That(SyncOf(driver), Is.EqualTo(Networking.SyncType.None), when + "：Bot の部品の同期方式");
+                AssertUdon(driver, "settings", settings, when);
+                AssertUdon(driver, "vehicleIndex", index, when);
+
                 for (int mode = 0; mode < 3; mode++)
                 {
                     YakimaTankBotModeButton button = row.buttons[mode];
@@ -253,6 +265,39 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(PanelSnapshot().Split('\n').Where(line => !line.Contains(YakimaTankResetPanelPlacement.VehicleRowsName)),
                 Is.EqualTo(before.Split('\n').Where(line => !line.Contains(YakimaTankResetPanelPlacement.VehicleRowsName))), "共通操作欄の位置か部品が変わった");
             AssertBotPanel(layout, "旧パネルの更新");
+        }
+
+        /// <summary>
+        /// 前の版の行は、部品を足す前の形をそのまま作れないので、置いた行から Bot の部品を消して作る。
+        /// 消した部品には U# の遅れた処理が触れるので、先に走らせておく。
+        /// </summary>
+        [UnityTest]
+        public IEnumerator Botの部品のない前の版の行は普通の確かめを通し更新で行を作り直さずに部品だけを足し一部だけの欠けは止める()
+        {
+            YakimaTankFieldLayout layout = Layout(2);
+            Bot settings = UpdateWorld(layout).Settings;
+            YakimaTankBotPanelRow[] rows = settings.rows.ToArray();
+            string complete = PanelSnapshot();
+            yield return TestWorkspace.WaitForDelayCalls();
+
+            Object.DestroyImmediate(Driver(rows[0]).gameObject);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene).Any(p => p.Contains("0 個") && p.Contains(YakimaTankBotPanelPlacement.DriverName)), Is.True, "一部だけの欠け");
+            PlacementResult partial = YakimaTankScenePlacement.PlaceFieldVehicles(_a, _b, _scene, layout);
+            Assert.That(partial.Succeeded, Is.False, "一部だけの欠けを配置の前に通した");
+
+            Object.DestroyImmediate(Driver(rows[1]).gameObject);
+            Assert.That(YakimaTankSceneRegistry.Check(_scene), Is.Empty, "前の版の行を普通の確かめで止めた");
+            PlacementResult placed = PlaceVehicles(layout);
+            Assert.That(YakimaTankSceneRegistry.CheckBotField(_scene, placed.FieldVehicles), Is.Not.Empty, "Bot の部品のないフィールドを完成とした");
+
+            BotPanelResult upgraded = YakimaTankBotPanelPlacement.Ensure(_scene, placed);
+            Assert.That(upgraded.Succeeded, Is.True, upgraded.Error);
+            Assert.That(upgraded.Created, Is.False, "行を作り直した");
+            Assert.That(upgraded.Settings, Is.SameAs(settings));
+            Assert.That(settings.rows, Is.EqualTo(rows), "行を作り直した");
+            Assert.That(PanelSnapshot(), Is.EqualTo(complete), "新しく置いた形と違う");
+            AssertBotPanel(layout, "前の版の行の更新");
+            Assert.That(YakimaTankBotPanelPlacement.Ensure(_scene, placed).Changes, Is.Empty, "2 回目に書き換えた");
         }
 
         /// <summary>文字の型（UI）は、このテストのアセンブリから参照しないので、名前とシリアライズの値で扱う。</summary>
@@ -399,6 +444,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Stops(() => collider = row.transform.Find("Identity/Text").gameObject.AddComponent<BoxCollider>(), () => Object.DestroyImmediate(collider), "コンポーネント");
             Stops(() => button.mode = 2, () => button.mode = 1, "モードが違います");
             Stops(() => row.vehicleIndex = 0, () => row.vehicleIndex = 1, "番号が違います");
+            YakimaTankBotDriver driver = Driver(row);
+            Stops(() => driver.vehicleIndex = 0, () => driver.vehicleIndex = 1, "Bot の部品の設定の参照か番号が違います");
+            Stops(() => driver.settings = null, () => driver.settings = settings, "Bot の部品の設定の参照か番号が違います");
             var health = row.healthText;
             Stops(() => row.healthText = row.controlText, () => row.healthText = health, "文字の参照が違います");
             UdonBehaviour udon = UdonSharpEditorUtility.GetBackingUdonBehaviour(button);

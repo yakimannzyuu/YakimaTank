@@ -32,11 +32,14 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>採用入力の出所。座っている自分の共通操作値（手動）。直接注入より優先する。</summary>
         public const int InputSourceManual = 1;
 
-        /// <summary>採用入力の出所。<see cref="SetDriveInput"/> の直接注入（Bot の接続点）。</summary>
+        /// <summary>採用入力の出所。<see cref="SetDriveInput"/> の直接の要求。操作してよい証明にはならない。</summary>
         public const int InputSourceDirect = 2;
 
-        /// <summary>採用入力の出所。破壊中で入力を受けない（採用入力は 0）。</summary>
+        /// <summary>採用入力の出所。停止・保留（破壊中・車体と武器の所有がそろわない・Bot の資格がない）で、採用入力は 0。</summary>
         public const int InputSourceBlocked = 3;
+
+        /// <summary>採用入力の出所。資格の成り立った Bot の要求（<see cref="YakimaTankBotDriver"/>）。</summary>
+        public const int InputSourceBot = 4;
 
         [Header("走行（Play 中に再適用できる）")]
         public float mass = 20000f;
@@ -83,6 +86,14 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>最後に確定した採用入力の出所（InputSourceNone ほか）。</summary>
         public int adoptedInputSource;
 
+        // 直接の要求（SetDriveInput）。採用入力とは別に持ち、入力元が直接のときだけ、物理の更新で採用する。
+        public float directThrottle;
+        public float directSteer;
+        public float directBrake;
+
+        /// <summary>この車両の Bot の部品。部品の側が実行中に入れる（シーンの物なので、生成 Prefab には入らない）。なければ Bot のない車両。</summary>
+        [System.NonSerialized] public YakimaTankBotDriver botDriver;
+
         /// <summary>車体に与えている旋回の速さ（度/秒、右が正）。旋回の加速度で入力の目標へ近づける。</summary>
         public float turnRate;
 
@@ -106,8 +117,9 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// 直接注入の入力（Bot の接続点）。throttle と steer は -1〜1、brake は 0〜1 に丸める。steer が正なら右へ回る。
-        /// 座っている間は物理更新ごとに共通操作値が上書きし、破壊の間は 0 に上書きする（手動と破壊が優先）。
+        /// 直接の走行の要求（外部の U# から使う口）。throttle と steer は -1〜1、brake は 0〜1。steer が正なら右へ回る。
+        /// 要求を覚えるだけで、次の物理の更新で入力元が直接のときに採用する。次の要求まで同じ値を使い続ける。
+        /// 座っている間・破壊の間・Bot のモードを選んでいる間は使わずに捨てる。
         /// </summary>
         public void SetDriveInput(float throttle, float steer, float brake)
         {
@@ -116,44 +128,127 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            _AdoptInput(throttle, steer, brake, InputSourceDirect);
+            directThrottle = throttle;
+            directSteer = steer;
+            directBrake = brake;
         }
 
         /// <summary>
-        /// 有効な入力元を1つ選ぶ（3A-3）。破壊中は入力を受けず、座っていて共通操作値があれば手動、
-        /// それ以外は直接注入の値を保つ。座っていても共通操作値がなければ直接注入のまま（従来どおり）。
+        /// 有効な入力元を1つ選ぶ（3A-3、#6 の B1）。停止・保留、座っていて共通操作値があれば手動、Bot が受け持つなら Bot（資格がなければ停止）、
+        /// どれでもなければ直接の要求の順。blocked は破壊中か、所有がそろわないとき。botControls はモードを「なし」と確定していない Bot の部品があるとき。
         /// </summary>
-        public static int SelectInputSource(bool destroyed, bool localDriverSeated, bool hasControl)
+        public static int SelectInputSource(bool blocked, bool localDriverSeated, bool hasControl, bool botControls, bool botReady)
         {
-            if (destroyed)
+            if (blocked)
             {
                 return InputSourceBlocked;
             }
 
-            return localDriverSeated && hasControl ? InputSourceManual : InputSourceDirect;
+            if (localDriverSeated && hasControl)
+            {
+                return InputSourceManual;
+            }
+
+            if (botControls)
+            {
+                return botReady ? InputSourceBot : InputSourceBlocked;
+            }
+
+            return InputSourceDirect;
         }
 
         /// <summary>
-        /// 採用入力の確定箇所。制限を適用して出所と一緒に確定する。ほかの場所では採用入力に書かない。
-        /// 有限でない値は中立にする（形式3で送る採用入力へ壊れた値を流さない）。
+        /// 物理の更新の初めに、今の状態で入力元を選び直して採用入力を確定する。所有権を失った通知が届く前は権限の印だけが残っているので、
+        /// ここでも実際のオーナーかを見る。車体と武器の所有がそろわない間は、走行も止める。
+        /// 入力元が変わったら、前の入力元の値を 1 回だけ消してから新しい値を採用する。
         /// </summary>
+        public void _ResolveInput()
+        {
+            if (Utilities.IsValid(botDriver))
+            {
+                botDriver._Refresh();
+            }
+
+            // 確かめ直した部品が、この車両から外れることがある。
+            bool hasBot = Utilities.IsValid(botDriver);
+            bool blocked = (Utilities.IsValid(life) && life._IsDestroyed()) || !_OwnsBodyAndWeapon();
+            int source = SelectInputSource(blocked, localDriverSeated, Utilities.IsValid(control),
+                hasBot && !botDriver.directAllowed, hasBot && botDriver.holdReason == YakimaTankBotDriver.HoldNone);
+            if (source != adoptedInputSource)
+            {
+                _ClearAdoptedInput();
+            }
+
+            if (source != InputSourceDirect)
+            {
+                // ほかの入力元の間に届いた要求を、後から使わない。
+                _ClearDirectRequest();
+            }
+
+            switch (source)
+            {
+                case InputSourceManual:
+                    _AdoptInput(ControlThrottle(control.throttle, control.gear), control.steering, control.brake, source);
+                    break;
+                case InputSourceBot:
+                    _AdoptInput(botDriver.throttleRequest, botDriver.steerRequest, botDriver.brakeRequest, source);
+                    break;
+                case InputSourceDirect:
+                    _AdoptInput(directThrottle, directSteer, directBrake, source);
+                    break;
+                default:
+                    _AdoptInput(0f, 0f, 0f, source);
+                    break;
+            }
+        }
+
+        private bool _OwnsBodyAndWeapon()
+        {
+            if (!IsLocallyOwned(gameObject))
+            {
+                return false;
+            }
+
+            return !Utilities.IsValid(sync) || !Utilities.IsValid(sync.weapon) || IsLocallyOwned(sync.weapon.gameObject);
+        }
+
+        /// <summary>この端末が実際のオーナーか。プレイヤーがいない（ClientSim を始めない走行のテスト）なら、自分が計算するので true。</summary>
+        public static bool IsLocallyOwned(GameObject target)
+        {
+            VRCPlayerApi local = Networking.LocalPlayer;
+            return !Utilities.IsValid(local) || Networking.IsOwner(local, target);
+        }
+
+        /// <summary>有限でない値（NaN と正負の無限大）を中立にする。丸める前に通す（丸めると、無限大が全開に見えるため）。</summary>
+        public static float FiniteOrZero(float value)
+        {
+            return value >= -float.MaxValue && value <= float.MaxValue ? value : 0f;
+        }
+
+        /// <summary>採用入力の確定箇所。有限でない値を中立にし、範囲を制限して、出所と一緒に確定する。ほかの場所では採用入力に書かない。</summary>
         private void _AdoptInput(float throttle, float steer, float brake, int source)
         {
-            throttleInput = throttle >= -1f && throttle <= 1f ? throttle : throttle > 1f ? 1f : throttle < -1f ? -1f : 0f;
-            steerInput = steer >= -1f && steer <= 1f ? steer : steer > 1f ? 1f : steer < -1f ? -1f : 0f;
-            brakeInput = brake >= 0f && brake <= 1f ? brake : brake > 1f ? 1f : 0f;
+            throttleInput = Mathf.Clamp(FiniteOrZero(throttle), -1f, 1f);
+            steerInput = Mathf.Clamp(FiniteOrZero(steer), -1f, 1f);
+            brakeInput = Mathf.Clamp01(FiniteOrZero(brake));
             adoptedInputSource = source;
         }
 
-        /// <summary>採用入力を捨てる（降車・権限喪失・初期化）。前の入力を残さない。</summary>
+        /// <summary>採用入力を捨てる。前の入力を残さない。</summary>
         private void _ClearAdoptedInput()
         {
             _AdoptInput(0f, 0f, 0f, InputSourceNone);
         }
 
+        private void _ClearDirectRequest()
+        {
+            directThrottle = 0f;
+            directSteer = 0f;
+            directBrake = 0f;
+        }
+
         /// <summary>
         /// 座席から呼ぶ。座っている間は共通操作値を読み、降りたら入力を 0 にして停止中のブレーキで止める。
-        /// 座っていない間は共通操作値を読まないので、SetDriveInput を直接使える。
         /// </summary>
         public void _SetLocalDriver(bool seated)
         {
@@ -161,6 +256,7 @@ namespace Yakimannzyuu.YakimaTank
             if (!seated)
             {
                 _ClearAdoptedInput();
+                _ClearDirectRequest();
             }
         }
 
@@ -171,6 +267,7 @@ namespace Yakimannzyuu.YakimaTank
             if (!value)
             {
                 _ClearAdoptedInput();
+                _ClearDirectRequest();
                 turnRate = 0f;
                 _ReleaseWheels(leftWheels);
                 _ReleaseWheels(rightWheels);
@@ -202,6 +299,7 @@ namespace Yakimannzyuu.YakimaTank
             // 車両の初期化の世代を進めるのはここだけ（同期しない。車体の同期の世代は VehicleSync が所有権の取得と初期化で進める）。
             generation++;
             _ClearAdoptedInput();
+            _ClearDirectRequest();
             turnRate = 0f;
 
             if (!_ValidateSettings())
@@ -258,19 +356,7 @@ namespace Yakimannzyuu.YakimaTank
                 push = sync.contactPush;
             }
 
-            int source = SelectInputSource(
-                Utilities.IsValid(life) && life._IsDestroyed(), localDriverSeated, Utilities.IsValid(control));
-            if (source == InputSourceBlocked)
-            {
-                // 破壊の間は入力を止め、停止中のブレーキにする（直接の SetDriveInput も上書きする）。
-                _AdoptInput(0f, 0f, 0f, InputSourceBlocked);
-            }
-            else if (source == InputSourceManual)
-            {
-                _AdoptInput(ControlThrottle(control.throttle, control.gear), control.steering, control.brake, InputSourceManual);
-            }
-
-            // 直接注入のときは、SetDriveInput で確定した採用入力をそのまま使う。
+            _ResolveInput();
 
             Transform bodyTransform = body.transform;
             Vector3 forward = bodyTransform.forward;
@@ -316,7 +402,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>共通操作値から走行の前後の入力へ。アクセルの量を、ギアの向きにする。</summary>
         public static float ControlThrottle(float throttle, int gear)
         {
-            float amount = Mathf.Clamp01(throttle);
+            float amount = Mathf.Clamp01(FiniteOrZero(throttle));
             return gear < 0 ? -amount : amount;
         }
 

@@ -30,7 +30,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
     }
 
     /// <summary>
-    /// 管理パネルの下段（<see cref="YakimaTankResetPanelPlacement.VehicleRowsName"/>）に、Bot の設定の受付 1 個と、車両ごとの行・モードのボタンを置く（#6 SPEC §4）。
+    /// 管理パネルの下段（<see cref="YakimaTankResetPanelPlacement.VehicleRowsName"/>）に、Bot の設定の受付 1 個と、車両ごとの行・モードのボタン・Bot の部品を置く（#6 SPEC §4）。
+    /// Bot の部品（<see cref="YakimaTankBotDriver"/>）を車両の Prefab に入れないのは、設定の受付と一覧がシーンの物で、Prefab からは指せないため。
     /// 上段の共通操作欄には触れない（<see cref="YakimaTankResetPanelPlacement"/> の担当）。
     /// 行と車両の対応は、配置が渡す対応情報（<see cref="PlacementResult.FieldVehicles"/>）を、車両の参照で一覧の番号に合わせて決める。名前や順番からは推測しない。
     /// 2 回目以降は置き直さず、車両の一覧・受付・配置枠の情報だけを入れ直す。手で変えた部品は、直さずに理由を出して止める。
@@ -63,6 +64,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private const string HealthName = "Health";
         private const string ControlName = "Control";
         private const string RequestName = "Request";
+        internal const string DriverName = "Driver";
         private const string NormalFaceName = "NormalFace";
         private const string SelectedFaceName = "SelectedFace";
         private const string PendingFaceName = "PendingFace";
@@ -164,6 +166,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Created = true;
                 result.Changes.Add($"Bot の設定の受付と {vehicles.Count} 行を置いた: {PathOf(rowsRoot)}");
             }
+            else if (!HasDrivers(rowsRoot))
+            {
+                foreach (YakimaTankBotPanelRow row in settings.rows)
+                {
+                    Create(DriverPart(), row.transform, null, null);
+                    Undo.RegisterCreatedObjectUndo(row.transform.Find(DriverName).gameObject, UndoName);
+                    WireDriver(row);
+                }
+
+                EditorSceneManager.MarkSceneDirty(scene);
+                result.Changes.Add($"今ある {settings.rows.Length} 行に、Bot の部品を足した: {PathOf(rowsRoot)}");
+            }
 
             result.Settings = settings;
             Rewire(scene, vehicles, result.Changes);
@@ -196,8 +210,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return RowPrefix + (index + 1).ToString("00");
         }
 
-        /// <summary><see cref="YakimaTankResetPanelPlacement.VehicleRowsName"/> の下に置く部品。前は -Z。</summary>
-        private static List<Part> Plan(int count)
+        /// <summary><see cref="YakimaTankResetPanelPlacement.VehicleRowsName"/> の下に置く部品。前は -Z。drivers が false なら、Bot の部品ができる前の版の形。</summary>
+        private static List<Part> Plan(int count, bool drivers = true)
         {
             float pitch = RowPitch(count);
             float height = pitch * count + BoardMargin * 2f;
@@ -225,10 +239,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     row.Children.Add(ModeButton(mode, pitch));
                 }
 
+                if (drivers)
+                {
+                    row.Children.Add(DriverPart());
+                }
+
                 parts.Add(row);
             }
 
             return parts;
+        }
+
+        private static Part DriverPart()
+        {
+            return new Part { Name = DriverName, Behaviour = typeof(YakimaTankBotDriver) };
+        }
+
+        private static bool HasDrivers(Transform rowsRoot)
+        {
+            return rowsRoot.GetComponentsInChildren<YakimaTankBotDriver>(true).Length > 0;
         }
 
         private static Part RowLabel(string name, float x, float width, float pitch)
@@ -313,10 +342,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
 
                 Finish(row);
+                WireDriver(row);
             }
 
             Finish(settings);
             return settings;
+        }
+
+        private static void WireDriver(YakimaTankBotPanelRow row)
+        {
+            YakimaTankBotDriver driver = row.transform.Find(DriverName).GetComponent<YakimaTankBotDriver>();
+            driver.settings = row.settings;
+            driver.vehicleIndex = row.vehicleIndex;
+            Finish(driver);
         }
 
         private static void Create(Part part, Transform parent, Material[] materials, Font font)
@@ -532,6 +570,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 車両の一覧との対応は見ないので、配置が一覧を作り直す前にも呼べる。
         /// expectedRows を渡すと、これから行を置く（か更新する）ものとして、行の数と、まだ空の行の場所も確かめる。
         /// 渡さなければ空の場所は見ない。Bot を入れていないシーンのビルドを、使わない場所のずれで止めないため。
+        /// Bot の部品が 1 つもないのは前の版の行なので、問題にしない（<see cref="Ensure"/> が足し、<see cref="YakimaTankSceneRegistry.CheckBotField"/> が求める）。一部だけの欠けは問題にする。
         /// </summary>
         internal static List<string> StructureProblems(Scene scene, int? expectedRows = null)
         {
@@ -539,8 +578,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             List<BotSettings> settings = YakimaTankSceneRegistry.FindBotModeSettings(scene);
             List<YakimaTankBotPanelRow> rows = YakimaTankSceneRegistry.FindBotRows(scene);
             List<YakimaTankBotModeButton> buttons = YakimaTankSceneRegistry.FindBotButtons(scene);
+            List<YakimaTankBotDriver> drivers = YakimaTankSceneRegistry.FindBotDrivers(scene);
             Transform rowsRoot = FindRowsRoot(scene, out string rootProblem);
-            bool empty = settings.Count + rows.Count + buttons.Count == 0 && (rowsRoot == null || rowsRoot.childCount == 0);
+            bool empty = settings.Count + rows.Count + buttons.Count + drivers.Count == 0 && (rowsRoot == null || rowsRoot.childCount == 0);
             if (empty && (!expectedRows.HasValue || FindPanels(scene).Count == 0))
             {
                 return problems;
@@ -557,7 +597,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 problems.Add($"Bot の設定の受付が {settings.Count} 個あります（1 つのはずです）。");
             }
 
-            foreach (UdonSharpBehaviour stray in settings.Cast<UdonSharpBehaviour>().Concat(rows).Concat(buttons).Where(b => !b.transform.IsChildOf(rowsRoot)))
+            foreach (UdonSharpBehaviour stray in settings.Cast<UdonSharpBehaviour>().Concat(rows).Concat(buttons).Concat(drivers).Where(b => !b.transform.IsChildOf(rowsRoot)))
             {
                 problems.Add("管理のパネルの外に、Bot の設定の部品があります: " + PathOf(stray.transform));
             }
@@ -585,7 +625,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 problems.Add($"Bot の行が {count} 行で、配置枠の {expectedRows.Value} 台と合いません。行を作り直すには、{PathOf(rowsRoot)} の下を空にしてください。");
             }
 
-            Compare(rowsRoot, Plan(count), problems);
+            Compare(rowsRoot, Plan(count, HasDrivers(rowsRoot)), problems);
             if (problems.Count == 0)
             {
                 CheckWiring(rowsRoot, settings[0], problems);
@@ -651,6 +691,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     row.requestText != TextOf(row, RequestName))
                 {
                     problems.Add("Bot の行の文字の参照が違います: " + where);
+                }
+
+                Transform driverHolder = row.transform.Find(DriverName);
+                if (driverHolder != null)
+                {
+                    var driver = driverHolder.GetComponent<YakimaTankBotDriver>();
+                    CheckSync(driver, problems);
+                    if (driver.settings != settings || driver.vehicleIndex != index)
+                    {
+                        problems.Add("Bot の部品の設定の参照か番号が違います: " + PathOf(driverHolder));
+                    }
                 }
 
                 if (row.buttons == null || row.buttons.Length != ButtonsPerRow)

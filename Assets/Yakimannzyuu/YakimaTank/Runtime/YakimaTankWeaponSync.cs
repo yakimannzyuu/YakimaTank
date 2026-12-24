@@ -372,13 +372,18 @@ namespace Yakimannzyuu.YakimaTank
             aimByRate = value;
         }
 
-        /// <summary>撃てるか：車体と武器の両方の所有権を持ち、自分が座って入力が有効になっていて、車両が破壊されていない。</summary>
+        /// <summary>
+        /// 照準を動かし、撃てるか：車体と武器の両方の所有権を持ち、自分が座って入力が有効になっていて、車両が破壊されていない。
+        /// 所有権を失った通知が届く前はオーナーの印だけが残っているので、両方とも実際のオーナーかも見る。
+        /// Bot の要求はここへつないでいないので、無人では照準も発射も動かない。
+        /// </summary>
         private bool _IsArmed()
         {
             return isOwnerMode
                    && Utilities.IsValid(seat) && seat.localSeated && !seat.waitingOwnership
                    && Utilities.IsValid(vehicleSync) && vehicleSync.isOwnerMode
-                   && (!Utilities.IsValid(life) || !life._IsDestroyed());
+                   && (!Utilities.IsValid(life) || !life._IsDestroyed())
+                   && _IsLocalOwner() && YakimaTankVehicle.IsLocallyOwned(vehicleSync.gameObject);
         }
 
         /// <summary>
@@ -443,15 +448,18 @@ namespace Yakimannzyuu.YakimaTank
             bool hasControl = Utilities.IsValid(control);
             if (armed && hasControl)
             {
+                // 有限でない値が一度でも角度に入ると、その後の正しい入力でも戻らない。
+                float yawInput = YakimaTankVehicle.FiniteOrZero(control.turretYawInput);
+                float pitchInput = YakimaTankVehicle.FiniteOrZero(control.gunPitchInput);
                 if (aimByRate)
                 {
-                    yaw = StepYawByRate(yaw, control.turretYawInput, turretTurnRate, deltaTime);
-                    pitch = StepPitchByRate(pitch, control.gunPitchInput, gunTurnRate, deltaTime, gunPitchMin, gunPitchMax);
+                    yaw = StepYawByRate(yaw, yawInput, turretTurnRate, deltaTime);
+                    pitch = StepPitchByRate(pitch, pitchInput, gunTurnRate, deltaTime, gunPitchMin, gunPitchMax);
                 }
                 else
                 {
-                    yaw = StepYawToTarget(yaw, control.turretYawInput * YakimaTankDesktopInput.MaxViewYaw, turretTurnRate, deltaTime);
-                    pitch = StepPitchToTarget(pitch, control.gunPitchInput * YakimaTankDesktopInput.MaxViewPitch, gunTurnRate, deltaTime, gunPitchMin, gunPitchMax);
+                    yaw = StepYawToTarget(yaw, yawInput * YakimaTankDesktopInput.MaxViewYaw, turretTurnRate, deltaTime);
+                    pitch = StepPitchToTarget(pitch, pitchInput * YakimaTankDesktopInput.MaxViewPitch, gunTurnRate, deltaTime, gunPitchMin, gunPitchMax);
                 }
             }
 
@@ -465,7 +473,8 @@ namespace Yakimannzyuu.YakimaTank
                 }
             }
 
-            if (hasControl && ShouldFire(loaded, control.fire, armed))
+            // 撃つ直前に、資格をもう一度確かめる。撃つと命中の申告まで進み、取り消せない。
+            if (hasControl && ShouldFire(loaded, control.fire, armed) && _IsArmed())
             {
                 // その回の角度を当ててから砲口を読む。当てる前だと、1 フレーム前の向きと位置で撃つ。
                 _ApplyAngles();

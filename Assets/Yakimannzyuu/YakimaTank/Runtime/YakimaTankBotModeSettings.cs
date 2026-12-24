@@ -229,6 +229,13 @@ namespace Yakimannzyuu.YakimaTank
         private bool _inFlight;
         private int _sendGeneration;
 
+        // このフレームに数えた、Bot の部品に共通の判定。
+        private int _botConfigFrame = -1;
+        private bool _botConfigReady;
+        private int _botSettledFrame = -1;
+        private int _botSettledRequest;
+        private bool _botSettled;
+
         private void Start()
         {
             _started = true;
@@ -369,6 +376,34 @@ namespace Yakimannzyuu.YakimaTank
         public bool _IsSettingsConfirmed()
         {
             return _GetSettingsState() == StateConfirmed;
+        }
+
+        /// <summary>
+        /// Bot の部品が物理の更新ごとに読む、<see cref="_IsSettingsConfirmed"/> と同じ判定。参照の確かめ（全車を回る）だけは 1 フレームに 1 回にまとめる。
+        /// 車両ごとに毎回数えると、台数の 2 乗で重くなる。車両ごとの条件は、Bot の部品がまとめずに確かめる。
+        /// </summary>
+        public bool _IsConfirmedForBot()
+        {
+            if (Time.frameCount != _botConfigFrame)
+            {
+                _botConfigFrame = Time.frameCount;
+                _botConfigReady = _ConfigReady();
+            }
+
+            return _started && _botConfigReady && settingsState == StateConfirmed;
+        }
+
+        /// <summary>全車の完了を、R が変わらない限り 1 フレームに 1 回だけ数える。<see cref="_IsConfirmedForBot"/> が true のときに読む。</summary>
+        public bool _IsSettledForBot()
+        {
+            if (Time.frameCount != _botSettledFrame || resetController.request != _botSettledRequest)
+            {
+                _botSettledFrame = Time.frameCount;
+                _botSettledRequest = resetController.request;
+                _botSettled = resetController._IsAllSettledForControl();
+            }
+
+            return _botSettled;
         }
 
         public int _GetSettingsState()
