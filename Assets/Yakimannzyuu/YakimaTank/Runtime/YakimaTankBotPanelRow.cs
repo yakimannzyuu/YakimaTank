@@ -249,6 +249,10 @@ namespace Yakimannzyuu.YakimaTank
             {
                 case YakimaTankBotDriver.HoldNone:
                     return mode == YakimaTankBotModeSettings.ModeAttack ? "走行中・攻撃なし" : "走行中";
+                case YakimaTankBotDriver.HoldOccupied:
+                case YakimaTankBotDriver.HoldBoarding:
+                    // 自分が座った直後は、行の見る座席の番号より先に Bot の部品が着席を知る。
+                    return "乗車待ち";
                 case YakimaTankBotDriver.HoldSplitOwnership:
                     return "保留・所有待ち";
                 case YakimaTankBotDriver.HoldUnconfirmedState:

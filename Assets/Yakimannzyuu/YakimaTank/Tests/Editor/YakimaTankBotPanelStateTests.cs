@@ -4,7 +4,7 @@ using UdonSharp;
 using Bot = Yakimannzyuu.YakimaTank.YakimaTankBotModeSettings;
 using Button = Yakimannzyuu.YakimaTank.YakimaTankBotModeButton;
 using Driver = Yakimannzyuu.YakimaTank.YakimaTankBotDriver;
-using Reset =Yakimannzyuu.YakimaTank.YakimaTankResetController;
+using Reset = Yakimannzyuu.YakimaTank.YakimaTankResetController;
 using Row = Yakimannzyuu.YakimaTank.YakimaTankBotPanelRow;
 
 namespace Yakimannzyuu.YakimaTank.Editor.Tests
@@ -71,6 +71,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [TestCase(Driver.HoldMisconfigured, "設定不備")]
+        [TestCase(Driver.HoldOccupied, "乗車待ち")]
+        [TestCase(Driver.HoldBoarding, "乗車待ち")]
         [TestCase(Driver.HoldSplitOwnership, "保留・所有待ち")]
         [TestCase(Driver.HoldUnconfirmedState, "保留・同期待ち")]
         [TestCase(Driver.HoldDestroyed, "保留・復活待ち")]

@@ -500,12 +500,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 (Vector3[] points, int loopStart) = At(routes, driver.vehicleIndex, NoRoute);
                 if (!SameRoute(driver, points, loopStart))
                 {
-                    Undo.RecordObject(driver, UndoName);
+                    // CopyProxyToUdon は Undo を記録しない。片方だけ戻ると、確かめ（U# の側を見る）が違う経路に気づけない。
+                    Component udon = UdonSharpEditorUtility.GetBackingUdonBehaviour(driver);
+                    Undo.RecordObjects(new[] { driver, udon }, UndoName);
                     driver.route = points;
                     driver.routeLoopStart = loopStart;
                     UdonSharpEditorUtility.CopyProxyToUdon(driver);
                     EditorUtility.SetDirty(driver);
-                    EditorUtility.SetDirty(UdonSharpEditorUtility.GetBackingUdonBehaviour(driver));
+                    EditorUtility.SetDirty(udon);
                     changed = true;
                 }
             }

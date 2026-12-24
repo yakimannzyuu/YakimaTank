@@ -127,13 +127,41 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(ShownControl, Is.EqualTo(mode == Bot.ModeAttack ? "走行中・攻撃なし" : "走行中"));
         }
 
-        /// <summary>まっすぐな経路。1 番へ向かう所まで走らせると、開始位置へ戻されたか（0 番から）、今の位置から続けたか（1 番から）が見分けられる。</summary>
+        /// <summary>まっすぐな経路の、0 番の点から十分離れた所まで走らせる。近いままだと、0 番から始め直してもすぐ 1 番へ進み、今の位置から続けたのと見分けられない。</summary>
         private IEnumerator StartStraightPatrol()
         {
             yield return PlaceWithPanel();
             SetRoute(0, new Vector3(0f, 0f, 8f), new Vector3(0f, 0f, 90f), new Vector3(0f, 0f, 150f));
             yield return SelectMode(Bot.ModeMove);
-            yield return PatrolTo(1, "走り始め");
+            yield return Patrol(() => Body.position.z > 18f, 30f, "走り始め");
+            Assert.That(RouteTarget, Is.EqualTo(1), "走り始め（判定にならない）");
+        }
+
+        /// <summary>再開の後の最初の目標が 1 番で、そこへ走る。</summary>
+        private IEnumerator ResumesFromHere(string message)
+        {
+            yield return Patrol(() => RouteTarget != Driver.NoTarget, 5f, message);
+            Assert.That(RouteTarget, Is.EqualTo(1), message + "：今の位置から続けない");
+            yield return PatrolTo(1, message);
+        }
+
+        [UnityTest]
+        public IEnumerator 巡回は走行中に向きを大きく乱されても後退せずその場で向き直って続ける()
+        {
+            yield return StartStraightPatrol();
+            Body.velocity = Vector3.zero;
+            Body.rotation = Quaternion.Euler(0f, 120f, 0f);
+            yield return PhysicsSeconds(0.1f);
+            Assert.That(_vehicleRoot.transform.forward.z, Is.LessThan(0f), "向きが変わらない（判定にならない）");
+
+            float z = Body.position.z;
+            int stuck = 0;
+            yield return Patrol(() =>
+            {
+                stuck = Mathf.Max(stuck, Read<int>(BotDriver(0), nameof(Driver.stuckCount)));
+                return Body.position.z > z + 5f;
+            }, 30f, "向き直って進む");
+            Assert.That(stuck, Is.EqualTo(0), "向き直る途中で、止まったとみなした");
         }
 
         [UnityTest]
@@ -152,7 +180,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return WaitPanel();
             Assert.That(ShownControl, Is.EqualTo("停止"));
             yield return SelectMode(Bot.ModeMove);
-            yield return PatrolTo(1, "なしから戻した後");
+            yield return ResumesFromHere("なしから戻した後");
 
             yield return Board();
             StopAdapters();
@@ -166,7 +194,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return Exit();
             yield return PhysicsSeconds(0.2f);
             Assert.That(Vector3.Distance(Body.position, left), Is.LessThan(3f), "降りた所にいない");
-            yield return PatrolTo(1, "降りた後");
+            yield return ResumesFromHere("降りた後");
             Assert.That(Body.position.z, Is.GreaterThan(left.z), "降りた所から先へ進まない");
         }
 
@@ -240,14 +268,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AssertPatrolHeld(Driver.HoldNotOwner, YakimaTankVehicle.InputSourceNone, "前の担当");
 
             yield return GiveVehicle(Networking.LocalPlayer, _vehicleRoot);
-            Assert.That(Body.position.z, Is.GreaterThan(2f), "開始位置へ戻った（判定にならない）");
-            yield return PatrolTo(1, "新しい担当");
+            Assert.That(Body.position.z, Is.GreaterThan(15f), "開始位置へ戻った（判定にならない）");
+            yield return ResumesFromHere("新しい担当");
 
             _bot.SetProgramVariable(nameof(Bot.settingsState), Bot.StateHandover);
             yield return PhysicsSeconds(0.1f);
             AssertPatrolHeld(Driver.HoldSettings, YakimaTankVehicle.InputSourceBlocked, "設定の確定を失った");
             _bot.SetProgramVariable(nameof(Bot.settingsState), Bot.StateConfirmed);
-            yield return PatrolTo(1, "設定が確定に戻った");
+            yield return ResumesFromHere("設定が確定に戻った");
         }
 
         private static void Block(string name, Vector3 center, Vector3 size, Quaternion rotation)
@@ -291,6 +319,35 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(reversed, Is.LessThan(-0.5f), "後退していない");
 
             yield return Patrol(() => Body.position.z < -10f, 60f, "壁から離れて次の点へ向かう");
+        }
+
+        [UnityTest]
+        public IEnumerator 前も後ろも壁なら前進でも後退でも壁を押し続けず待つ時間を挟んで次の点へ替える()
+        {
+            yield return PlaceWithPanel();
+            Block("Front", new Vector3(0f, 2f, 8f), new Vector3(40f, 4f, 1f), Quaternion.identity);
+            Block("Back", new Vector3(0f, 2f, -8f), new Vector3(40f, 4f, 1f), Quaternion.identity);
+            SetRoute(0, new Vector3(0f, 0f, 60f), new Vector3(0f, 0f, 90f));
+            yield return SelectMode(Bot.ModeMove);
+
+            var targets = new List<int>();
+            bool waited = false;
+            float pushed = 0f;
+            float longest = 0f;
+            float until = Time.time + 60f;
+            yield return Patrol(() =>
+            {
+                AddUnlessLast(targets, RouteTarget);
+                waited |= PatrolPhase == Driver.PhaseWait;
+                bool pushing = Mathf.Abs(Read<float>(_vehicle, nameof(YakimaTankVehicle.throttleInput))) > 0.05f && Body.velocity.magnitude < 0.1f;
+                pushed = pushing ? pushed + Time.fixedDeltaTime : 0f;
+                longest = Mathf.Max(longest, pushed);
+                return Time.time >= until;
+            }, 70f, "前後の壁の間");
+            Assert.That(Mathf.Abs(Body.position.z), Is.LessThan(8f), "壁の外へ出た（判定にならない）");
+            Assert.That(waited, Is.True, "待たない");
+            Assert.That(targets.Count, Is.GreaterThan(1), "次の点へ替えない");
+            Assert.That(longest, Is.LessThan(Driver.StuckSeconds + 1f), "壁を押し続けた時間");
         }
 
         /// <summary>生成する経路が、実際の箱の間を走れること。東の盛土・西の狭路・平らな外周を通る枠を選ぶ。</summary>

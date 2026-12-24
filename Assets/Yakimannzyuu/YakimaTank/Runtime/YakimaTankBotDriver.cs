@@ -149,6 +149,7 @@ namespace Yakimannzyuu.YakimaTank
 
         // 止まっているかの測り始め。前より近づくか向き直るたびに進める。
         private bool _measuring;
+        private bool _pivoted;
         private float _progressTime;
         private float _bestDistance;
         private float _bestError;
@@ -437,7 +438,9 @@ namespace Yakimannzyuu.YakimaTank
 
             float distance = FlatDistance(position, route[routeTarget]);
             float error = HeadingError(body.forward, route[routeTarget] - position);
-            if (patrolPhase == PhaseCruise && _IsStuck(distance, error))
+
+            // 切り返しの前進の間も測る。壁に当たったまま前進を終えたとき、巡回へ戻ってから数え直すと、続けて押す時間が延びるため。
+            if ((patrolPhase == PhaseCruise || patrolPhase == PhaseDetour) && _IsStuck(distance, error))
             {
                 _StartRecovery(distance);
             }
@@ -476,6 +479,7 @@ namespace Yakimannzyuu.YakimaTank
             {
                 patrolPhase = PhaseDetour;
                 _phaseUntil = Time.time + DetourSeconds;
+                _measuring = false;
             }
             else if (patrolPhase == PhaseWait)
             {
@@ -484,7 +488,7 @@ namespace Yakimannzyuu.YakimaTank
             }
             else
             {
-                _SetTarget(routeTarget);
+                patrolPhase = PhaseCruise;
             }
         }
 
@@ -511,7 +515,18 @@ namespace Yakimannzyuu.YakimaTank
             if (!_measuring || distance <= _bestDistance - ProgressDistance)
             {
                 _measuring = true;
+                _pivoted = turn >= PivotAngle;
                 _bestDistance = distance;
+                _bestError = turn;
+                _progressTime = Time.time;
+                return false;
+            }
+
+            // ぶつかるなどで向きが大きくずれた。その場で向き直る間は近づかないので、ずれた向きから測り直す。
+            // 近づくまでに 1 回だけにするのは、向きを乱され続ける車両がいつまでも止まったとみなされないのを防ぐため。
+            if (!_pivoted && turn >= PivotAngle)
+            {
+                _pivoted = true;
                 _bestError = turn;
                 _progressTime = Time.time;
                 return false;
