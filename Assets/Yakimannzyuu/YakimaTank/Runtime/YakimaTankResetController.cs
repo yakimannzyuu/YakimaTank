@@ -903,6 +903,15 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
+        /// 車両の 3 領域が受けた状態の送った時刻を使うか。有限で、最後に使った状態より新しい。NaN はどの比べ方でも false になる。
+        /// 正の無限大は「新しい」と判定されるうえ、一度使うと以後の正しい状態がすべて古くなるので、上限でも見る。
+        /// </summary>
+        public static bool IsSendTimeValid(float sendTime, float lastUsedTime)
+        {
+            return sendTime > lastUsedTime && sendTime <= float.MaxValue;
+        }
+
+        /// <summary>
         /// 領域が要求の適用を始めるか。始まっていて、今の実際のオーナーで、適用済みの番号を知っていて（未知のままのオーナーはいない。0 から始める）、
         /// 知っている R が適用済みより新しく、同じ R の適用をまだ始めていない（初期化を 2 回呼ばない）。
         /// </summary>

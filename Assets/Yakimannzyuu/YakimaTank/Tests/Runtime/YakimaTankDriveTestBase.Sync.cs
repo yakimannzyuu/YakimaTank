@@ -819,6 +819,246 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Read<int>(SyncUdon, nameof(Sync.vehicleIndex)), Is.EqualTo(1), "新しい車両の番号が一覧の番号と違う");
         }
 
+        // ---- 車両の受信の資格と、送る直前の再判定（#6 の B1 の前。3 領域に共通の分は Reset の側） ----
+
+        /// <summary>表示する時刻より elapsed 秒前に送った標本の時刻。外挿の区間の中か外かを、フレームの長さに頼らずに作る。</summary>
+        private float SentBeforeDisplay(float elapsed)
+        {
+            return Sync.DisplayTime(Networking.SimulationTime(_vehicleRoot), Time.realtimeSinceStartup, Interval) - elapsed;
+        }
+
+        /// <summary>速度 0・前進の入力だけの標本。表示の速度か位置が前へ進めば、入力予測が働いている。</summary>
+        private static void InjectStarting(UdonBehaviour sync, int sender, int epoch, float sendTime, Vector3 position, int applied = 0)
+        {
+            InjectInto(sync, sender, epoch, sendTime, position, Quaternion.identity, Vector3.zero, false, sender, applied: applied,
+                throttle: 1f, engineRpm: Sync.MaxEngineRpm);
+        }
+
+        [UnityTest]
+        public IEnumerator 同じ人の車体の世代が戻った標本は時刻が新しくても使わず保留も置き換えず同じ世代と次の世代は使う()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            VRCPlayerApi c = Session.SpawnRemotePlayer("C");
+            yield return GiveOwnershipTo(b);
+            UdonBehaviour sync = SyncUdon;
+            int epoch = Epoch + 3;
+            float now = Time.realtimeSinceStartup;
+            Vector3 kept = Away(10f);
+            Vector3 old = Away(20f);
+            Vector3 next = Away(15f);
+            Vector3 held = Away(25f);
+
+            Inject(b.playerId, epoch, now, kept, Quaternion.identity, Vector3.zero, true);
+            yield return null;
+            int rejected = Read<int>(sync, nameof(Sync.rejectedCount));
+            Inject(b.playerId, epoch - 1, now + 0.1f, old, Quaternion.identity, Vector3.zero, true);
+            Inject(b.playerId, -1, now + 0.2f, old, Quaternion.identity, Vector3.zero, true);
+            yield return null;
+            Assert.That(Epoch, Is.EqualTo(epoch), "戻った世代を使った");
+            Assert.That(DistanceTo(kept), Is.LessThan(1e-3f), "戻った世代の位置に置いた");
+            Assert.That(Read<int>(sync, nameof(Sync.rejectedCount)), Is.EqualTo(rejected + 2), "戻った世代と負の世代を弾かない");
+            Assert.That(Confirmed(sync), Is.True, "弾いた標本で確定が消えた");
+
+            Inject(b.playerId, epoch, now + 0.3f, kept, Quaternion.identity, Vector3.zero, true);
+            Inject(b.playerId, epoch + 1, now + 0.4f, next, Quaternion.identity, Vector3.zero, true);
+            yield return null;
+            Assert.That(Read<int>(sync, nameof(Sync.rejectedCount)), Is.EqualTo(rejected + 2), "同じ世代か次の世代を弾いた");
+            Assert.That(DistanceTo(next), Is.LessThan(1e-3f), "次の世代の位置に置かない");
+
+            // まだオーナーでない C の保留も、同じ人の戻った世代では置き換えない。
+            Inject(c.playerId, epoch + 5, now + 0.5f, held, Quaternion.identity, Vector3.zero, true);
+            Inject(c.playerId, epoch + 4, now + 0.6f, old, Quaternion.identity, Vector3.zero, true);
+            yield return GiveOwnershipTo(c);
+            yield return null;
+            Assert.That(Epoch, Is.EqualTo(epoch + 5), "保留を戻った世代で置き換えた");
+            Assert.That(DistanceTo(held), Is.LessThan(1e-3f), "保留の位置に置かない");
+        }
+
+        [UnityTest]
+        public IEnumerator Startの前に届いた車体の標本も世代が戻った後の標本では置き換えない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour sync = YakimaTankRuntimeValues.FindBehaviour(clone, typeof(Sync));
+            float now = Time.realtimeSinceStartup;
+            Vector3 position = StoppedPosition;
+            InjectInto(sync, other.playerId, StoppedEpoch, now, position, StoppedRotation, Vector3.zero, true);
+            InjectInto(sync, other.playerId, StoppedEpoch - 1, now + 0.1f, position + new Vector3(-20f, 0f, 0f), Quaternion.identity, Vector3.zero, true);
+
+            yield return StartClone();
+            Assert.That(Read<int>(sync, nameof(Sync.epoch)), Is.EqualTo(StoppedEpoch), "戻った世代を使った");
+            Assert.That(Vector3.Distance(clone.transform.position, position), Is.LessThan(1e-3f), "戻った世代の位置に置いた");
+        }
+
+        [UnityTest]
+        public IEnumerator 自分が送った車体の世代は低い世代の人から所有権を取り戻しても戻らない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            UdonBehaviour sync = SyncUdon;
+            sync.SetProgramVariable(nameof(Sync.epoch), 5);
+            sync.OnPreSerialization();
+            Assert.That(Read<int>(sync, nameof(Sync.syncEpoch)), Is.EqualTo(5), "世代 5 を送っていない（判定にならない）");
+
+            // B は自分の状態を受けずにオーナーになり、低い世代から始めた。今のオーナーなので、その状態を使う。
+            yield return GiveOwnershipTo(b);
+            Inject(b.playerId, 1, Time.realtimeSinceStartup, Away(5f), Quaternion.identity, Vector3.zero, true);
+            Assert.That(Epoch, Is.EqualTo(1), "今のオーナーの低い世代を使わない");
+
+            yield return GiveOwnershipTo(Networking.LocalPlayer);
+            Assert.That(Epoch, Is.EqualTo(6), "前に自分が送った世代より進まない（受け手が戻った世代として弾き続ける）");
+        }
+
+        [UnityTest]
+        public IEnumerator 使ったときに外挿の区間を過ぎている標本では入力予測を始めず新しい標本では始める()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            yield return GiveOwnershipTo(b);
+            UdonBehaviour sync = SyncUdon;
+            float limit = Read<float>(sync, nameof(Sync.maxExtrapolation));
+            int epoch = Epoch;
+            Vector3 fresh = Away(10f);
+            Vector3 stale = Away(20f);
+
+            InjectStarting(sync, b.playerId, epoch, SentBeforeDisplay(0.1f), fresh);
+            Assert.That(DisplayVelocity.magnitude, Is.GreaterThan(0f), "新しい標本で予測しない（判定にならない）");
+            yield return WaitRealtime(limit + 0.2f);
+            yield return null;
+            Assert.That(DistanceTo(fresh), Is.GreaterThan(0.005f), "使ったときに新しかった標本の予測が、上限の位置に残らない");
+
+            InjectStarting(sync, b.playerId, epoch + 1, SentBeforeDisplay(limit + 0.05f), stale);
+            Assert.That(Epoch, Is.EqualTo(epoch + 1), "古い標本の基本状態を使わない");
+            Assert.That(Read<int>(sync, nameof(Sync.driverId)), Is.EqualTo(b.playerId), "古い標本の運転手を使わない");
+            yield return WaitRealtime(0.2f);
+            yield return null;
+            Assert.That(DistanceTo(stale), Is.LessThan(1e-4f), "古い標本の入力で前へ進めた");
+
+            InjectStarting(sync, b.playerId, epoch + 1, SentBeforeDisplay(0.05f), stale);
+            Assert.That(DisplayVelocity.magnitude, Is.GreaterThan(0f), "次の新しい標本でも予測が始まらない");
+        }
+
+        [UnityTest]
+        public IEnumerator 途中参加でStartの前に届いた古い標本は位置だけを使い入力予測を始めない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi other = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(other);
+            UdonBehaviour[] regions = Regions(clone);
+            float now = Time.realtimeSinceStartup;
+            // StoppedPosition は落ち着く途中の別の車両の高さを読むので、注入した値を覚えて比べる。
+            Vector3 position = StoppedPosition;
+            InjectStarting(regions[0], other.playerId, StoppedEpoch, now - 1f, position);
+            InjectLife(regions[1], now, 100, 0, new int[0], new int[0]);
+
+            yield return StartClone();
+            yield return WaitRealtime(0.2f);
+            yield return null;
+            Assert.That(CallReturning<float>(regions[0], nameof(Sync._GetAge)), Is.GreaterThanOrEqualTo(1f), "届いた標本を使っていない（判定にならない）");
+            Assert.That(Read<int>(regions[1], nameof(YakimaTankLife.presentationRequests)), Is.EqualTo(1), "生存が確定していない（判定にならない）");
+            Assert.That(Vector3.Distance(clone.transform.position, position), Is.LessThan(1e-4f), "古い標本の入力で前へ進めた");
+
+            // 止めていたのが古さだけであることを、同じ複製の新しい標本で確かめる。
+            InjectStarting(regions[0], other.playerId, StoppedEpoch, SentBeforeDisplay(0.05f), position);
+            Assert.That(CallReturning<Vector3>(regions[0], nameof(Sync._GetDisplayVelocity)).magnitude, Is.GreaterThan(0f), "新しい標本でも予測が始まらない");
+        }
+
+        [UnityTest]
+        public IEnumerator 車体とLifeの適用済みの番号がこの端末の知るRとそろうまで入力予測を始めない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            yield return GiveVehicle(b, _vehicleRoot);
+            UdonBehaviour sync = SyncUdon;
+            int generation = RespawnGeneration;
+            int epoch = Epoch;
+            Vector3 position = Away(10f);
+            float now = Time.realtimeSinceStartup;
+
+            InjectStarting(sync, b.playerId, epoch, SentBeforeDisplay(0.1f), position);
+            Assert.That(DisplayVelocity.magnitude, Is.GreaterThan(0f), "そろっているのに予測しない（判定にならない）");
+
+            InjectLife(LifeUdon, now, 100, generation, new int[0], new int[0], 1);
+            Assert.That(DisplayVelocity, Is.EqualTo(Vector3.zero), "Life だけが次の R を適用済み");
+
+            RequestOn(sync, 1);
+            Assert.That(DisplayVelocity, Is.EqualTo(Vector3.zero), "車体だけが R を適用していない");
+
+            InjectStarting(sync, b.playerId, epoch + 1, SentBeforeDisplay(0.05f), position, applied: 1);
+            Assert.That(DisplayVelocity.magnitude, Is.GreaterThan(0f), "R・車体・Life がそろっても予測しない");
+
+            InjectStarting(sync, b.playerId, epoch + 2, SentBeforeDisplay(0.02f), position, applied: 2);
+            Assert.That(Read<int>(sync, nameof(Sync.resetApplied)), Is.EqualTo(2), "R より先に届いた番号を受けない（#7 の決まり）");
+            Assert.That(DisplayVelocity, Is.EqualTo(Vector3.zero), "この端末が知らない R を適用済みの車体で予測した");
+        }
+
+        [UnityTest]
+        public IEnumerator 停止の印は送る直前にも確かめ動き出した後と新しい世代では付けず止まり直すと付ける()
+        {
+            yield return Place(withPlayer: true);
+            UdonBehaviour sync = SyncUdon;
+            yield return ServeFor(1.5f);
+            Assert.That(Read<bool>(sync, nameof(Sync.syncStopped)), Is.True, "止まった状態を送っていない（判定にならない）");
+            sync.OnPreSerialization();
+            Assert.That(Read<bool>(sync, nameof(Sync.syncStopped)), Is.True, "止まったままなのに停止の印が外れた");
+
+            // 停止を決めた後、送る直前までの間に動き出した。
+            Body.velocity = _vehicleRoot.transform.forward * 2f;
+            sync.OnPreSerialization();
+            Assert.That(Read<bool>(sync, nameof(Sync.syncStopped)), Is.False, "動いているのに停止の印で送った");
+            Assert.That(Read<Vector3>(sync, nameof(Sync.syncVelocity)).magnitude, Is.EqualTo(2f).Within(1e-3f), "今の速度を送らない");
+            yield return ServeFor(3f);
+            Assert.That(Read<bool>(sync, nameof(Sync.syncStopped)), Is.True, "止まり直しても停止の印を送らない");
+
+            // 停止を決めた後、送る直前までの間に全体リセットで新しい世代になった。
+            int epoch = Epoch;
+            RequestOn(sync, 1);
+            sync.OnPreSerialization();
+            Assert.That(Read<int>(sync, nameof(Sync.syncEpoch)), Is.EqualTo(epoch + 1), "前の世代で送った");
+            Assert.That(Read<int>(sync, nameof(Sync.syncResetApplied)), Is.EqualTo(1), "適用済みの番号を同じ標本で送らない");
+            Assert.That(Read<bool>(sync, nameof(Sync.syncStopped)), Is.False, "前の世代で決めた停止の印を新しい世代に付けた");
+        }
+
+        [UnityTest]
+        public IEnumerator 送る直前に適用していないRか破壊があれば採用入力を送らず世代とRは別々の値のまま送る()
+        {
+            yield return Place(withPlayer: true);
+            yield return Board();
+            StopAdapters();
+            SetControl(1f, YakimaTankControlState.GearForward, 0.25f, 0f);
+            yield return ServeFor(0.5f);
+            UdonBehaviour sync = SyncUdon;
+            UdonBehaviour life = LifeUdon;
+            sync.OnPreSerialization();
+            Assert.That(Read<float>(sync, nameof(Sync.syncThrottle)), Is.EqualTo(1f).Within(1e-4f), "採用入力を送っていない（判定にならない）");
+
+            sync.SetProgramVariable(nameof(Sync.resetRequest), 4);
+            sync.OnPreSerialization();
+            float throttle = Read<float>(sync, nameof(Sync.syncThrottle));
+            float steer = Read<float>(sync, nameof(Sync.syncSteer));
+            int applied = Read<int>(sync, nameof(Sync.syncResetApplied));
+            sync.SetProgramVariable(nameof(Sync.resetRequest), 0);
+            Assert.That(new[] { throttle, steer }, Is.EqualTo(new[] { 0f, 0f }), "R を知ったのに、適用する前の入力を送った");
+            Assert.That(applied, Is.EqualTo(0), "適用していない R を適用済みとして送った");
+
+            life.SetProgramVariable(nameof(YakimaTankLife.health), 0);
+            sync.OnPreSerialization();
+            float destroyed = Read<float>(sync, nameof(Sync.syncThrottle));
+            life.SetProgramVariable(nameof(YakimaTankLife.health), 100);
+            Assert.That(destroyed, Is.EqualTo(0f), "破壊の間の入力を送った");
+
+            life.SetProgramVariable(nameof(YakimaTankLife.respawnGeneration), 7);
+            sync.SetProgramVariable(nameof(Sync.epoch), 11);
+            sync.OnPreSerialization();
+            life.OnPreSerialization();
+            Assert.That(Read<int>(life, nameof(YakimaTankLife.syncRespawnGeneration)), Is.EqualTo(7), "復活の世代");
+            Assert.That(Read<int>(sync, nameof(Sync.syncEpoch)), Is.EqualTo(11), "車体の世代");
+            Assert.That(new[] { Read<int>(sync, nameof(Sync.syncResetApplied)), Read<int>(life, nameof(YakimaTankLife.syncResetApplied)) },
+                Is.EqualTo(new[] { 0, 0 }), "世代から R を決めた（車体・Life）");
+        }
+
         private GameObject SpawnRegistry(params GameObject[] vehicles)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(RegistryPrefabPath);
