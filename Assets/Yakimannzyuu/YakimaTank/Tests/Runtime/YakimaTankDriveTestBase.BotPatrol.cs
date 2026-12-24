@@ -291,7 +291,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         {
             yield return PlaceWithPanel();
             Block("Wall", new Vector3(0f, 2f, 14f), new Vector3(40f, 4f, 1f), Quaternion.identity);
-            SetRoute(0, new Vector3(0f, 0f, 40f), new Vector3(0f, 0f, -25f));
+
+            // 次の点を真後ろに置くと、0 番からの線が開始位置に重なり、置いたときのわずかなずれで 1 番から始まる。
+            SetRoute(0, new Vector3(0f, 0f, 40f), new Vector3(-25f, 0f, -25f));
             yield return SelectMode(Bot.ModeMove);
 
             var phases = new List<int>();
