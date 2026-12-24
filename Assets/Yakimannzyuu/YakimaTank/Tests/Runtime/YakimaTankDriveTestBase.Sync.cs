@@ -357,7 +357,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return Place(withPlayer: true);
             UdonBehaviour sync = SyncUdon;
             SetInput(1f, 0.5f, 0f);
-            _vehicle.SetProgramVariable(nameof(YakimaTankVehicle.adoptedInputSource), YakimaTankVehicle.InputSourceDirect);
+            yield return PhysicsSeconds(0.1f);
+            Assert.That(Read<int>(_vehicle, nameof(YakimaTankVehicle.adoptedInputSource)), Is.EqualTo(YakimaTankVehicle.InputSourceDirect), "採用していない（判定にならない）");
+            Assert.That(Read<float>(_vehicle, nameof(YakimaTankVehicle.throttleInput)), Is.EqualTo(1f), "採用していない（判定にならない）");
             sync.OnPreSerialization();
             Assert.That(Read<byte>(sync, nameof(Sync.syncFormat)), Is.EqualTo(Sync.SyncFormat), "形式3");
             Assert.That(Read<float>(sync, nameof(Sync.syncThrottle)), Is.EqualTo(0f), "無人のスロットルは送らない");

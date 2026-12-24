@@ -1093,9 +1093,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             // 撃った車両と当たった車両を、どちらも曲がりながら走らせる。
             SetInput(1f, 0.5f, 0f);
-            UdonBehaviour target = YakimaTankRuntimeValues.FindVehicle(_other);
-            target.SetProgramVariable(nameof(YakimaTankVehicle.throttleInput), 1f);
-            target.SetProgramVariable(nameof(YakimaTankVehicle.steerInput), -0.5f);
+            SetInputOn(YakimaTankRuntimeValues.FindVehicle(_other), 1f, -0.5f, 0f);
             yield return PollImpacts(probe, 2f);
 
             Assert.That(Vector3.Distance(_vehicleRoot.transform.position, shooterStart), Is.GreaterThan(0.5f), "撃った車両が動いていない（判定にならない）");
