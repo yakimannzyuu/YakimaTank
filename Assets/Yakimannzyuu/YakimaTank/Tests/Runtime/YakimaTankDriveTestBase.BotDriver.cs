@@ -135,6 +135,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             Holds(LifeUdon, nameof(Life.health), 0, Driver.HoldDestroyed, "HP 0");
             Holds(_bot, nameof(Bot.settingsState), Bot.StateHandover, Driver.HoldSettings, "設定が未確定");
+            Holds(_reset, nameof(Reset.request), Reset.Unknown, Driver.HoldReset, "R が未知");
             Holds(BotDriver(0), nameof(Driver.vehicleIndex), 5, Driver.HoldMisconfigured, "一覧にない番号");
             Holds(SyncUdon, nameof(Sync.vehicleIndex), 1, Driver.HoldMisconfigured, "車両の側の番号と違う");
 
@@ -346,6 +347,31 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             ReceiveBot(BotRows((revision + 2, Bot.ModeAttack), (0, 0)));
             yield return PhysicsSeconds(0.1f);
             AssertDriveRequest(0f, 0f, 0f, "同じモードで改訂が進んだ");
+
+            // 間に「なし」を通ったかもしれないので、違うモードでも改訂が 2 つ進んだら続けない。
+            yield return StartBotDrive("改訂が進んだ後");
+            ReceiveBot(BotRows((revision + 4, Bot.ModeMove), (0, 0)));
+            yield return PhysicsSeconds(0.1f);
+            Assert.That(DriverHold(), Is.EqualTo(Driver.HoldNone), "改訂が 2 つ進んだ後（判定にならない）");
+            AssertDriveRequest(0f, 0f, 0f, "違うモードで改訂が 2 つ進んだ");
+        }
+
+        [UnityTest]
+        public IEnumerator 外部のUdonからSetDriveInputを呼ぶと要求だけが変わり次の物理の更新で採用する()
+        {
+            yield return Place(withPlayer: true);
+            foreach ((string name, float value) in new[] { ("throttle", 1f), ("steer", 0.5f), ("brake", 0.25f) })
+            {
+                string param = "__0_" + name + "__param";
+                Assert.That(_vehicle.GetProgramVariableType(param), Is.Not.Null, param + " の変数がない");
+                _vehicle.SetProgramVariable(param, value);
+            }
+
+            _vehicle.SendCustomEvent("__0_" + nameof(YakimaTankVehicle.SetDriveInput));
+            Assert.That(Read<float>(_vehicle, nameof(YakimaTankVehicle.directThrottle)), Is.EqualTo(1f), "要求");
+            Assert.That(Read<float>(_vehicle, nameof(YakimaTankVehicle.throttleInput)), Is.EqualTo(0f), "呼んだだけで採用した");
+            yield return PhysicsSeconds(0.1f);
+            AssertAdopted(YakimaTankVehicle.InputSourceDirect, 1f, 0.5f, 0.25f, "物理の更新の後");
         }
 
         [UnityTest]

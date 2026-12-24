@@ -186,8 +186,8 @@ namespace Yakimannzyuu.YakimaTank
         /// </summary>
         private void _TrackChanges(int mode, int revision, int request, int generation, int epoch)
         {
-            // 同じモードで改訂だけが進んだのは、見ない間に別のモードを通って戻ったとき。
-            bool reselected = revision != _seenRevision && mode == _seenMode;
+            // 改訂が 2 つ以上進んだか、同じモードで改訂だけが進んだのは、見ない間に別のモード（「なし」もあり得る）を通ったとき。
+            bool reselected = revision != _seenRevision && (mode == _seenMode || revision != _seenRevision + 1);
             if (reselected || request != _seenRequest || generation != _seenGeneration || epoch != _seenEpoch)
             {
                 _DiscardAll();
