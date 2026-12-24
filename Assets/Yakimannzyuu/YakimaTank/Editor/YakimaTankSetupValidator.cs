@@ -237,6 +237,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
             ValidateWheels(settings.leftWheels, nameof(settings.leftWheels), model, modelPath, error);
             ValidateWheels(settings.rightWheels, nameof(settings.rightWheels), model, modelPath, error);
 
+            foreach ((string field, Transform[] wheels) in new[]
+                     {
+                         (nameof(settings.leftWheels), settings.leftWheels),
+                         (nameof(settings.rightWheels), settings.rightWheels),
+                         (nameof(settings.leftExtraWheels), settings.leftExtraWheels),
+                         (nameof(settings.rightExtraWheels), settings.rightExtraWheels)
+                     })
+            {
+                ValidateWheelHierarchy(wheels, field, model, settings.body, turret, barrel, error);
+            }
+
             IEnumerable<Transform> left = settings.leftWheels ?? new Transform[0];
             IEnumerable<Transform> right = settings.rightWheels ?? new Transform[0];
             foreach (Transform shared in left.Where(t => t != null).Intersect(right.Where(t => t != null)))
@@ -326,6 +337,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 else if (!seen.Add(wheel))
                 {
                     error(field, $"同じ転輪が 2 回あります: {YakimaTankModelPaths.GetPath(wheel, model.transform)}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// 輪が、車体・砲塔・砲身そのものか、それらを子孫に持つ階層なら止める。表示のために回すと、照準・砲口・座席・命中の判定まで動くため。
+        /// 砲塔や砲身の子孫は止めない。輪だけを動かしても、親のゲーム用の階層は動かないため。
+        /// </summary>
+        private static void ValidateWheelHierarchy(Transform[] wheels, string field, GameObject model, Transform body, Transform turret, Transform barrel,
+            System.Action<string, string> error)
+        {
+            foreach (Transform wheel in (wheels ?? new Transform[0]).Where(t => t != null))
+            {
+                foreach ((string name, Transform part) in new[] { ("車体", body), ("砲塔", turret), ("砲身", barrel) })
+                {
+                    if (part != null && part.IsChildOf(wheel))
+                    {
+                        // モデルのルートのパスは空になるので、名前を出す。
+                        string path = wheel == model.transform ? model.name : YakimaTankModelPaths.GetPath(wheel, model.transform);
+                        error(field, $"輪に、{name}か、{name}を含む階層が指定されています: {path}。輪を回すと{name}も動くので、輪だけの階層を選んでください。");
+                        break;
+                    }
                 }
             }
         }

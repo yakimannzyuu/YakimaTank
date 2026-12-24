@@ -5,7 +5,8 @@ using VRC.SDKBase;
 namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
-    /// 車両 1 台分の Bot の操作資格と、入力の要求（#6 の B1）。車両のオーナーの端末でだけ資格が成り立つ。所有権は取りに行かない。
+    /// 車両 1 台分の Bot の操作資格と、入力の要求（#6 の B1）。車両のオーナーの端末でだけ資格が成り立つ。
+    /// 所有権は、空席で武器だけがずれたときに車体のオーナーへ合わせるだけで（<see cref="_AlignWeapon"/>）、車体は取りに行かない。
     /// Bot が操作してよいかを決めるのはここだけ。採用入力の確定は車両（<see cref="YakimaTankVehicle"/>）が行い、ここからは書かない
     /// （止める処理が、後から座った人の入力を消さないように）。
     /// 走行の要求の入口（<see cref="_SetDriveRequest"/>）はあるが、まだ誰も呼ばないので、モードを選んでも要求は 0 のまま。照準・発射の要求は武器へつないでいない。
@@ -72,7 +73,18 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>攻撃の要求を捨てた数（全部捨てたときも数える）。</summary>
         public int attackDiscards;
 
+        /// <summary>武器の所有を車体のオーナーへ合わせる要求を出した数。</summary>
+        public int alignRequests;
+
+        /// <summary>同じ所有の分割が続いている時間（秒）。</summary>
+        public float splitSeconds;
+
         private YakimaTankVehicle _vehicle;
+
+        /// <summary>武器の所有だけがそろえば資格が成り立つか。最後の <see cref="_Refresh"/> の結果で、全車の完了は含まない。</summary>
+        private bool _onlyWeaponMissing;
+        private int _splitOwner = YakimaTankSeat.NoPlayer;
+        private int _splitEpoch = Unseen;
 
         // 最後に見た、互いに独立した番号。どれか 1 つから別の番号の変化を決めない。
         private int _seenMode = Unseen;
@@ -84,6 +96,51 @@ namespace Yakimannzyuu.YakimaTank
         private void Update()
         {
             _Refresh();
+            _AlignWeapon(Time.deltaTime);
+        }
+
+        /// <summary>
+        /// 空席の車両で武器だけがほかの人の物なら、車体のオーナー（正）である自分へ合わせる。武器のオーナーの側は車体を持たないので何もせず、取り合わない。
+        /// すぐに取らないのは、乗車と所有者の交代では車体と武器が別々に届くため。乗車が所有権を待つ最長の時間だけ同じ分割が続いてから、1 回だけ要求する。
+        /// 届かなければ、また同じ時間が過ぎてから要求し直す。要求しただけでは資格を変えず、次の <see cref="_Refresh"/> が実際の所有で決める。
+        /// </summary>
+        private void _AlignWeapon(float deltaTime)
+        {
+            // 手動リセットの途中は動かさない。設定の側は 1 フレームに 1 回しか数えないので、分割の間だけ毎フレーム見る。
+            if (holdReason != HoldSplitOwnership || !_onlyWeaponMissing || !settings._IsSettledForBot())
+            {
+                splitSeconds = 0f;
+                return;
+            }
+
+            GameObject weapon = _vehicle.sync.weapon.gameObject;
+            VRCPlayerApi local = Networking.LocalPlayer;
+            VRCPlayerApi owner = Networking.GetOwner(weapon);
+
+            // もう自分の物なら、オーナーの印が立つ通知を待つだけ。
+            if (!Utilities.IsValid(local) || !Utilities.IsValid(owner) || owner.isLocal)
+            {
+                splitSeconds = 0f;
+                return;
+            }
+
+            int epoch = _vehicle.sync.epoch;
+            if (owner.playerId != _splitOwner || epoch != _splitEpoch)
+            {
+                _splitOwner = owner.playerId;
+                _splitEpoch = epoch;
+                splitSeconds = 0f;
+            }
+
+            splitSeconds += deltaTime;
+            if (splitSeconds < YakimaTankSeat.OwnershipTimeout)
+            {
+                return;
+            }
+
+            splitSeconds = 0f;
+            alignRequests++;
+            Networking.SetOwner(local, weapon);
         }
 
         /// <summary>この番号の車両。一覧が受付の一覧と違うか、車両の側の番号と食い違えば null。</summary>
@@ -116,6 +173,7 @@ namespace Yakimannzyuu.YakimaTank
                 }
 
                 _vehicle = target;
+                splitSeconds = 0f;
                 _DiscardAll();
             }
 
@@ -150,15 +208,14 @@ namespace Yakimannzyuu.YakimaTank
             int mode = settings._GetConfirmedMode(vehicleIndex);
             directAllowed = settingsConfirmed && mode == YakimaTankBotModeSettings.ModeNone;
 
-            int reason = HoldReasonOf(
-                sync.seat.occupantId != YakimaTankSeat.NoPlayer || sync.seat.localSeated,
-                sync._HasDriver(),
-                sync.isOwnerMode && life.isOwnerMode && YakimaTankVehicle.IsLocallyOwned(sync.gameObject),
-                weapon.isOwnerMode && YakimaTankVehicle.IsLocallyOwned(weapon.gameObject),
-                sync._HasConfirmedState() && life._HasConfirmedState() && weapon._HasConfirmedState(),
-                life.health,
-                settingsConfirmed,
-                mode);
+            bool seated = sync.seat.occupantId != YakimaTankSeat.NoPlayer || sync.seat.localSeated;
+            bool driven = sync._HasDriver();
+            bool ownsBody = sync.isOwnerMode && life.isOwnerMode && YakimaTankVehicle.IsLocallyOwned(sync.gameObject);
+            bool ownsWeapon = weapon.isOwnerMode && YakimaTankVehicle.IsLocallyOwned(weapon.gameObject);
+            bool confirmed = sync._HasConfirmedState() && life._HasConfirmedState() && weapon._HasConfirmedState();
+            int reason = HoldReasonOf(seated, driven, ownsBody, ownsWeapon, confirmed, life.health, settingsConfirmed, mode);
+            _onlyWeaponMissing = reason == HoldSplitOwnership
+                                 && HoldReasonOf(seated, driven, ownsBody, true, confirmed, life.health, settingsConfirmed, mode) == HoldNone;
 
             // 全車を数えるのは重いので、ほかの条件がそろったときだけにする。
             if (reason == HoldNone && !settings._IsSettledForBot())

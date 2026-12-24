@@ -488,6 +488,37 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankSetupValidator.Validate(settings).Any(d => d.Severity == SetupSeverity.Error && d.Message.Contains("左右の両方")), Is.True);
         }
 
+        [Test]
+        public void 輪に車体か砲塔か砲身かその祖先を指定するとその輪の項目がErrorになる(
+            [Values(nameof(YakimaTankSetupSettingsV0_8.leftWheels), nameof(YakimaTankSetupSettingsV0_8.rightWheels),
+                nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels), nameof(YakimaTankSetupSettingsV0_8.rightExtraWheels))] string field,
+            [Values("", "Hull", TestWorkspace.TurretPath, TestWorkspace.BarrelPath)] string path)
+        {
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            Transform part = path == "" ? _model.transform : _model.transform.Find(path);
+            Assert.That(part != null, Is.True, "指定する階層がない（判定にならない）");
+            System.Reflection.FieldInfo wheels = typeof(YakimaTankSetupSettingsV0_8).GetField(field);
+            wheels.SetValue(settings, ((Transform[])wheels.GetValue(settings) ?? new Transform[0]).Concat(new[] { part }).ToArray());
+
+            Assert.That(YakimaTankSetupValidator.Validate(settings)
+                .Any(d => d.Severity == SetupSeverity.Error && d.Field == field && d.Message.Contains("を含む階層")), Is.True);
+        }
+
+        [Test]
+        public void 輪が砲塔の子孫でもゲーム用の階層を動かさないので止めない()
+        {
+            string path = AssetDatabase.GetAssetPath(_model);
+            GameObject contents = PrefabUtility.LoadPrefabContents(path);
+            new GameObject("Roller").transform.SetParent(contents.transform.Find(TestWorkspace.TurretPath), false);
+            PrefabUtility.SaveAsPrefabAsset(contents, path);
+            PrefabUtility.UnloadPrefabContents(contents);
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            settings.leftExtraWheels = new[] { _model.transform.Find(TestWorkspace.TurretPath + "/Roller"), null };
+            Assert.That(settings.leftExtraWheels[0] != null, Is.True, "輪を選べていない（判定にならない）");
+
+            Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False);
+        }
+
         [TestCase(nameof(YakimaTankSetupSettingsV0_8.mass), 0f)]
         [TestCase(nameof(YakimaTankSetupSettingsV0_8.driveTorque), -1f)]
         [TestCase(nameof(YakimaTankSetupSettingsV0_8.suspensionDistance), 0f)]

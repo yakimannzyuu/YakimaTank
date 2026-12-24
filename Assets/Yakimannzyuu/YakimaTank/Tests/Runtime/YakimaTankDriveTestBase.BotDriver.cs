@@ -417,6 +417,147 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AssertAdopted(YakimaTankVehicle.InputSourceBot, 0f, 0f, 0f, "設定が確定に戻った");
         }
 
+        private int AlignRequests => Read<int>(BotDriver(0), nameof(Driver.alignRequests));
+
+        [UnityTest]
+        public IEnumerator 空席で武器だけがほかの人の物なら保留のまま待ってから1回だけ車体のオーナーへ合わせ武器の状態を引き継いで資格が戻り取り合わない()
+        {
+            yield return PlaceWithPanel();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            GameObject weapon = Regions(_vehicleRoot)[2].gameObject;
+            yield return SelectMode(Bot.ModeMove);
+            yield return StartBotDrive("移る前");
+            int epoch = Read<int>(SyncUdon, nameof(Sync.epoch));
+
+            Session.SetOwner(a, weapon);
+            yield return null;
+            InjectWeapon(WeaponUdon, Time.realtimeSinceStartup, 20f, 0f, true, 0, Vector3.zero, Vector3.zero, 0);
+            float begin = Time.realtimeSinceStartup;
+            while (OwnerId(weapon) == a.playerId && Time.realtimeSinceStartup < begin + 10f)
+            {
+                Assert.That(DriverHold(), Is.EqualTo(Driver.HoldSplitOwnership), "合わせる途中");
+                Assert.That(RequestDrive(1f, 0f, 0f), Is.False, "合わせる途中に要求を受けた");
+                AssertDriveRequest(0f, 0f, 0f, "合わせる途中");
+                yield return null;
+            }
+
+            Assert.That(OwnerId(weapon), Is.EqualTo(LocalId), "武器の所有を合わせない");
+            Assert.That(Time.realtimeSinceStartup - begin, Is.GreaterThan(YakimaTankSeat.OwnershipTimeout - 0.5f), "乗車か交代の途中かもしれない間に合わせた");
+            yield return PhysicsSeconds(0.1f);
+            Assert.That(DriverHold(), Is.EqualTo(Driver.HoldNone), "合わせた後");
+            AssertAdopted(YakimaTankVehicle.InputSourceBot, 0f, 0f, 0f, "合わせた後");
+            Assert.That(Read<float>(WeaponUdon, nameof(Weapon.yaw)), Is.EqualTo(20f).Within(0.5f), "前のオーナーの砲塔の角度を引き継がない");
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.epoch)), Is.EqualTo(epoch), "車体の所有まで動かした");
+            yield return StartBotDrive("合わせた後");
+            yield return PhysicsSeconds(YakimaTankSeat.OwnershipTimeout + 0.5f);
+            Assert.That(AlignRequests, Is.EqualTo(1), "そろった後も要求した");
+
+            // もう一度移っても、すぐには取り返さない。その間の乗車は、座席の移譲がそのまま使う。
+            Session.SetOwner(a, weapon);
+            yield return PhysicsSeconds(1f);
+            Assert.That(OwnerId(weapon), Is.EqualTo(a.playerId), "すぐに取り返した");
+            yield return Board();
+            yield return PhysicsSeconds(YakimaTankSeat.OwnershipTimeout + 0.5f);
+            Assert.That(OwnerId(weapon), Is.EqualTo(LocalId), "乗車で武器の所有が来ない");
+            Assert.That(Flag(Part(typeof(YakimaTankSeat)), nameof(YakimaTankSeat.localSeated)), Is.True, "降ろされた");
+            Assert.That(AlignRequests, Is.EqualTo(1), "座席の移譲でそろった後に要求した");
+        }
+
+        /// <summary>待つ時間は、数えた秒数を直接入れて縮める。条件が崩れていれば、次の更新で要求せずに 0 へ戻る。</summary>
+        [UnityTest]
+        public IEnumerator 有人や乗車待ちや所有者交代の途中や資格のほかの条件が欠けた間は武器の所有を合わせに行かない()
+        {
+            yield return PlaceWithPanel();
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            GameObject weapon = Regions(_vehicleRoot)[2].gameObject;
+            UdonBehaviour driver = BotDriver(0);
+            UdonBehaviour seat = Part(typeof(YakimaTankSeat));
+            yield return SelectMode(Bot.ModeMove);
+            Session.SetOwner(a, weapon);
+            yield return PhysicsSeconds(0.1f);
+            Assert.That(DriverHold(), Is.EqualTo(Driver.HoldSplitOwnership), "分かれない（判定にならない）");
+            Assert.That(Read<float>(driver, nameof(Driver.splitSeconds)), Is.GreaterThan(0f), "数え始めない（判定にならない）");
+
+            IEnumerator Waits(string message)
+            {
+                driver.SetProgramVariable(nameof(Driver.splitSeconds), YakimaTankSeat.OwnershipTimeout);
+                yield return null;
+                yield return null;
+                Assert.That(AlignRequests, Is.EqualTo(0), message + "：要求した");
+                Assert.That(OwnerId(weapon), Is.Not.EqualTo(LocalId), message + "：武器の所有を取った");
+                Assert.That(Read<float>(driver, nameof(Driver.splitSeconds)), Is.EqualTo(0f), message + "：数えた時間が残った");
+            }
+
+            seat.SetProgramVariable(nameof(YakimaTankSeat.occupantId), a.playerId);
+            yield return Waits("座席の通知だけ");
+            SyncUdon.SetProgramVariable(nameof(Sync.driverId), a.playerId);
+            yield return Waits("有人");
+            seat.SetProgramVariable(nameof(YakimaTankSeat.occupantId), YakimaTankSeat.NoPlayer);
+            yield return Waits("同期した運転手だけ");
+            SyncUdon.SetProgramVariable(nameof(Sync.driverId), Sync.NoPlayer);
+
+            object baseline = WeaponUdon.GetProgramVariable(BaselineName);
+            WeaponUdon.SetProgramVariable(BaselineName, Reset.BaselineUnverified);
+            yield return Waits("武器の状態が未確定");
+            WeaponUdon.SetProgramVariable(BaselineName, baseline);
+
+            _bot.SetProgramVariable(nameof(Bot.settingsState), Bot.StateHandover);
+            yield return Waits("設定が未確定");
+            _bot.SetProgramVariable(nameof(Bot.settingsState), Bot.StateConfirmed);
+
+            LifeUdon.SetProgramVariable(nameof(Life.health), 0);
+            yield return Waits("破壊中");
+            LifeUdon.SetProgramVariable(nameof(Life.health), 100);
+
+            yield return SelectMode(Bot.ModeNone);
+            yield return Waits("モードなし");
+            yield return SelectMode(Bot.ModeMove);
+
+            // 車体もほかの人の物になった。戻ってきた直後は、武器が後から届く途中かもしれないので数え直す。
+            Session.SetOwner(a, _vehicleRoot);
+            yield return Waits("車体もほかの人の物");
+            Assert.That(OwnerId(_vehicleRoot), Is.EqualTo(a.playerId), "車体を取りに行った");
+            Session.SetOwner(Networking.LocalPlayer, _vehicleRoot);
+            yield return null;
+            yield return null;
+            Assert.That(DriverHold(), Is.EqualTo(Driver.HoldSplitOwnership), "車体だけが戻った（判定にならない）");
+
+            // 更新の間に車体の所有が往復した。資格の変化としては見えないので、車体の世代で数え直す。
+            int epoch = Read<int>(SyncUdon, nameof(Sync.epoch));
+            driver.SetProgramVariable(nameof(Driver.splitSeconds), YakimaTankSeat.OwnershipTimeout);
+            Session.SetOwner(a, _vehicleRoot);
+            Session.SetOwner(Networking.LocalPlayer, _vehicleRoot);
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.epoch)), Is.Not.EqualTo(epoch), "車体の世代が進まない（判定にならない）");
+            Assert.That(DriverHold(), Is.EqualTo(Driver.HoldSplitOwnership), "往復した後（判定にならない）");
+            yield return null;
+            Assert.That(AlignRequests, Is.EqualTo(0), "車体の所有が往復した直後に要求した");
+            Assert.That(Read<float>(driver, nameof(Driver.splitSeconds)), Is.LessThan(1f), "車体の所有が往復しても数え直さない");
+
+            // 数えている間に武器が別の人へ移った。
+            driver.SetProgramVariable(nameof(Driver.splitSeconds), YakimaTankSeat.OwnershipTimeout);
+            Session.SetOwner(b, weapon);
+            yield return null;
+            Assert.That(AlignRequests, Is.EqualTo(0), "別の人へ移る途中に要求した");
+            Assert.That(OwnerId(weapon), Is.EqualTo(b.playerId), "別の人へ移る途中に取った");
+
+            // 手動リセットの途中。武器だけが最新の R を終えていない。
+            InjectRequest(a.playerId, 0);
+            yield return WaitSettle();
+            Assert.That(RequestNumber, Is.EqualTo(1), "R が進まない（判定にならない）");
+            yield return Waits("手動リセットの途中");
+            InjectRegion(_vehicleRoot, 2, b.playerId, 1);
+            yield return WaitSettle();
+
+            // 欠けた条件が全部戻れば、合わせる。
+            driver.SetProgramVariable(nameof(Driver.splitSeconds), YakimaTankSeat.OwnershipTimeout);
+            yield return null;
+            yield return null;
+            Assert.That(OwnerId(weapon), Is.EqualTo(LocalId), "条件が戻っても合わせない");
+            Assert.That(AlignRequests, Is.EqualTo(1));
+            Assert.That(DriverHold(), Is.EqualTo(Driver.HoldNone), "合わせた後");
+        }
+
         /// <summary>
         /// 座ったまま所有権を失うと、通知が届いた時に降ろされる。届く前の、オーナーと着席の印だけが残った間を、印を直接入れて作る。
         /// </summary>

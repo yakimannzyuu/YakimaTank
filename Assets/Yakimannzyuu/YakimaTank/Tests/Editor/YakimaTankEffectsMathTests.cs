@@ -1,7 +1,9 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UdonSharp;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Effects = Yakimannzyuu.YakimaTank.YakimaTankVehicleEffects;
 
 namespace Yakimannzyuu.YakimaTank.Editor.Tests
@@ -267,6 +269,78 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(_effects.leftSpeed, Is.EqualTo(left), "左");
             Assert.That(_effects.rightSpeed, Is.EqualTo(right), "右");
             AssertRotation(road, without, "転輪");
+        }
+
+        /// <summary>動かすとゲーム用の物が動く階層。並びは、下の試験の games と同じ。</summary>
+        public enum GamePart
+        {
+            Root,
+            TurretParent,
+            Turret,
+            Barrel,
+            Muzzle,
+            Seat,
+            SeatAnchor,
+            PhysicsWheel,
+            Hitbox
+        }
+
+        [Test]
+        public void 輪にゲーム用の階層が指定されていたらその輪だけを動かさずほかの輪は動かす([Values] GamePart part, [Values(false, true)] bool extra)
+        {
+            Transform Child(string name, Transform parent)
+            {
+                Transform child = new GameObject(name).transform;
+                child.SetParent(parent, false);
+                return child;
+            }
+
+            Transform root = _root.transform;
+            Transform turretParent = Child("Hull", root);
+            Transform turret = Child("Turret", turretParent);
+            Transform barrel = Child("Barrel", turret);
+            Transform muzzle = Child("Muzzle", barrel);
+            Transform anchor = Child("SeatAnchor", root);
+            Transform physics = Child("PhysicsWheel", root);
+            Transform hitbox = Child("Hitbox", root);
+            hitbox.gameObject.AddComponent<YakimaTankHitbox>();
+            var sync = Child("Sync", root).gameObject.AddComponent<YakimaTankVehicleSync>();
+            sync.weapon = Child("Weapon", root).gameObject.AddComponent<YakimaTankWeaponSync>();
+            sync.weapon.turret = turret;
+            sync.weapon.barrel = barrel;
+            sync.weapon.muzzle = muzzle;
+            sync.seat = Child("Seat", root).gameObject.AddComponent<YakimaTankSeat>();
+            sync.seat.seatAnchor = anchor;
+            sync.physicsColliders = new Collider[] { null, physics.gameObject.AddComponent<BoxCollider>() };
+            Transform[] games = { root, turretParent, turret, barrel, muzzle, sync.seat.transform, anchor, physics, hitbox };
+            Transform wrong = games[(int)part];
+
+            // 砲塔の子孫の輪は、動かしてもゲーム用の階層へ伝わらないので、外さない。
+            Transform road = Wheel(Tilted);
+            road.SetParent(turret, false);
+            _effects.vehicleSync = sync;
+            _effects.suspensionDistance = 0.2f;
+            _effects.leftRoadWheels = extra ? new[] { road } : new[] { wrong, road };
+            _effects.leftRoadWheelRadii = new[] { 0.5f, 0.5f };
+            _effects.leftExtraWheels = extra ? new[] { wrong } : new Transform[0];
+            _effects.leftExtraWheelRadii = new[] { 0.5f };
+
+            LogAssert.Expect(LogType.Error, new Regex("ゲーム用の階層.*" + wrong.name));
+            Begin();
+            Drive(0.3f, 0f);
+            _effects._UpdateRoadWheelPositions(0.1f, 0f);
+            _effects._ResetDriveDisplay();
+            Drive(0f, 0f);
+            Drive(0.3f, 0f);
+
+            Assert.That(Quaternion.Angle(road.localRotation, Tilted), Is.GreaterThan(1f), "正しい輪まで止めた");
+            foreach (Transform game in games)
+            {
+                Assert.That(game.localRotation, Is.EqualTo(Quaternion.identity), game.name + " が回った");
+                Assert.That(game.localPosition, Is.EqualTo(Vector3.zero), game.name + " が動いた");
+            }
+
+            LogAssert.NoUnexpectedReceived();
         }
 
         [Test]
