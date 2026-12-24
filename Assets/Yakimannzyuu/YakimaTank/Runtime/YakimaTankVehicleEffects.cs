@@ -659,7 +659,10 @@ namespace Yakimannzyuu.YakimaTank
             }
         }
 
-        /// <summary>輪の自身か子孫に、車体・砲塔・砲身・砲口・座席・物理のコライダー・命中の判定があるか。</summary>
+        /// <summary>
+        /// 輪の自身か子孫に、車両のルート・砲塔・砲身・砲口・座席・物理のコライダー・命中の判定があるか。
+        /// モデルの車体（見た目）だけの階層は見ない。物理と命中の形は別の Transform にあり、動くのは見た目だけのため。生成の検証では止める。
+        /// </summary>
         private bool _MovesGameParts(Transform wheel)
         {
             if (Carries(wheel, root) || Utilities.IsValid(wheel.GetComponentInChildren<YakimaTankHitbox>(true)))

@@ -460,7 +460,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return PhysicsSeconds(YakimaTankSeat.OwnershipTimeout + 0.5f);
             Assert.That(OwnerId(weapon), Is.EqualTo(LocalId), "乗車で武器の所有が来ない");
             Assert.That(Flag(Part(typeof(YakimaTankSeat)), nameof(YakimaTankSeat.localSeated)), Is.True, "降ろされた");
-            Assert.That(AlignRequests, Is.EqualTo(1), "乗車の間に Bot の部品が要求した");
+            Assert.That(AlignRequests, Is.EqualTo(1), "座席の移譲でそろった後に要求した");
         }
 
         /// <summary>待つ時間は、数えた秒数を直接入れて縮める。条件が崩れていれば、次の更新で要求せずに 0 へ戻る。</summary>
@@ -522,6 +522,17 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return null;
             yield return null;
             Assert.That(DriverHold(), Is.EqualTo(Driver.HoldSplitOwnership), "車体だけが戻った（判定にならない）");
+
+            // 更新の間に車体の所有が往復した。資格の変化としては見えないので、車体の世代で数え直す。
+            int epoch = Read<int>(SyncUdon, nameof(Sync.epoch));
+            driver.SetProgramVariable(nameof(Driver.splitSeconds), YakimaTankSeat.OwnershipTimeout);
+            Session.SetOwner(a, _vehicleRoot);
+            Session.SetOwner(Networking.LocalPlayer, _vehicleRoot);
+            Assert.That(Read<int>(SyncUdon, nameof(Sync.epoch)), Is.Not.EqualTo(epoch), "車体の世代が進まない（判定にならない）");
+            Assert.That(DriverHold(), Is.EqualTo(Driver.HoldSplitOwnership), "往復した後（判定にならない）");
+            yield return null;
+            Assert.That(AlignRequests, Is.EqualTo(0), "車体の所有が往復した直後に要求した");
+            Assert.That(Read<float>(driver, nameof(Driver.splitSeconds)), Is.LessThan(1f), "車体の所有が往復しても数え直さない");
 
             // 数えている間に武器が別の人へ移った。
             driver.SetProgramVariable(nameof(Driver.splitSeconds), YakimaTankSeat.OwnershipTimeout);
