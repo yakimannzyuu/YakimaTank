@@ -483,6 +483,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return Board();
             StopAdapters();
             WeaponUdon.SetProgramVariable(nameof(Weapon.aimByRate), byRate);
+
+            // 量で回すときは、入力 0 で角度が変わらない。乗ってから入力アダプターを止めるまでに動いた分を戻しておく。
+            WeaponUdon.SetProgramVariable(nameof(Weapon.yaw), 0f);
+            WeaponUdon.SetProgramVariable(nameof(Weapon.pitch), 0f);
             UdonBehaviour control = Part(typeof(YakimaTankControlState));
             foreach (float broken in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
             {
