@@ -106,21 +106,23 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         /// <summary>
         /// 入れた標本を次の Update が使ったフレームから seconds 秒の間、フレームの終わりごとに表示と当たりを比べる。
-        /// moving なら、その間に表示が動いていたことも確かめる（標本を使ったときの移動は数えない）。
+        /// moving なら、その間に表示が、ずれを見分けられるだけ動いていたことも確かめる（標本を使ったときの移動は数えない）。
+        /// 動きは point の位置で測る。省くと車両の位置で測る。
         /// </summary>
-        private IEnumerator WatchHitPose(float seconds, bool moving, string message)
+        private IEnumerator WatchHitPose(float seconds, bool moving, string message, System.Func<Vector3> point = null)
         {
-            Transform shown = _vehicleRoot.transform;
+            point = point ?? (() => _vehicleRoot.transform.position);
             yield return null;
-            Vector3 last = shown.position;
+            Vector3 last = point();
             float fastest = 0f;
             float start = Time.realtimeSinceStartup;
             do
             {
                 yield return new WaitForEndOfFrame();
-                float step = Vector3.Distance(shown.position, last);
+                Vector3 current = point();
+                float step = Vector3.Distance(current, last);
                 fastest = Mathf.Max(fastest, step);
-                last = shown.position;
+                last = current;
                 Assert.That(HitPoseError(_vehicleRoot), Is.LessThan(RemoteHitTolerance), $"{message}：表示と当たりがずれた（このフレームに {step:F3} m 動いた）");
             }
             while (Time.realtimeSinceStartup - start < seconds);
@@ -241,7 +243,12 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             UdonBehaviour weapon = WeaponUdon;
             var turret = Read<Transform>(weapon, nameof(Weapon.turret));
             var muzzle = Read<Transform>(weapon, nameof(Weapon.muzzle));
-            Assert.That(HitboxesOf(_vehicleRoot).Any(h => h.transform.IsChildOf(turret)), Is.True, "砲塔に命中用のトリガーがない（判定にならない）");
+            BoxCollider box = HitboxesOf(_vehicleRoot).Cast<BoxCollider>().FirstOrDefault(h => h.transform.IsChildOf(turret));
+            Assert.That(box, Is.Not.Null, "砲塔に命中用のトリガーがない（判定にならない）");
+
+            // 既定の速さでは、1 フレームの遅れが許容差より小さくなり、ずれを見分けられない。
+            weapon.SetProgramVariable(nameof(Weapon.turretTurnRate), 240f);
+            Vector3 Corner() => box.transform.TransformPoint(box.center + box.size * 0.5f);
             Transform root = _vehicleRoot.transform;
             Vector3 position = root.position;
 
@@ -262,22 +269,22 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             }
 
             InjectWeapon(weapon, now, 20f, 5f, true, 0, Vector3.zero, Vector3.zero);
-            yield return WatchHitPose(0f, false, "最初の角度");
+            yield return WaitRealtime(0.1f);
             AssertAimed(20f, 5f, "最初の角度");
 
-            InjectWeapon(weapon, now + 0.1f, 80f, 0f, true, 0, Vector3.zero, Vector3.zero);
-            yield return WatchHitPose(0.4f, false, "右へ寄せる途中");
+            InjectWeapon(weapon, now + 0.1f, 170f, 0f, true, 0, Vector3.zero, Vector3.zero);
+            yield return WatchHitPose(0.25f, true, "右へ寄せる途中", Corner);
             float turned = TurretYaw(_vehicleRoot, weapon);
-            Assert.That(turned, Is.GreaterThan(22f).And.LessThan(70f), "寄せる途中でない（判定にならない）");
+            Assert.That(turned, Is.GreaterThan(22f).And.LessThan(160f), "寄せる途中でない（判定にならない）");
 
             InjectWeapon(weapon, now + 0.2f, 0f, 8f, true, 0, Vector3.zero, Vector3.zero);
-            yield return WatchHitPose(0.3f, false, "目標の反転");
+            yield return WatchHitPose(0.15f, true, "目標の反転", Corner);
             Assert.That(TurretYaw(_vehicleRoot, weapon), Is.LessThan(turned), "反転した目標へ回らない");
             yield return WatchHitPose(2f, false, "反転の後");
             AssertAimed(0f, 8f, "反転の後");
 
-            InjectWeapon(weapon, now + 0.3f, -30f, 8f, true, 0, Vector3.zero, Vector3.zero);
-            yield return WatchHitPose(0.3f, false, "リセットの前");
+            InjectWeapon(weapon, now + 0.3f, -150f, 8f, true, 0, Vector3.zero, Vector3.zero);
+            yield return WatchHitPose(0.25f, true, "リセットの前", Corner);
             RequestOn(weapon, 1);
             InjectWeapon(weapon, now + 0.4f, 0f, 0f, true, 0, Vector3.zero, Vector3.zero, 1);
             yield return WatchHitPose(1.5f, false, "リセットの後");
