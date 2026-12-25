@@ -243,12 +243,15 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             UdonBehaviour weapon = WeaponUdon;
             var turret = Read<Transform>(weapon, nameof(Weapon.turret));
             var muzzle = Read<Transform>(weapon, nameof(Weapon.muzzle));
-            BoxCollider box = HitboxesOf(_vehicleRoot).Cast<BoxCollider>().FirstOrDefault(h => h.transform.IsChildOf(turret));
-            Assert.That(box, Is.Not.Null, "砲塔に命中用のトリガーがない（判定にならない）");
+            BoxCollider box = HitboxesOf(_vehicleRoot).Cast<BoxCollider>().Single(h => h.name == YakimaTankSetupService.TurretHitboxName);
+
+            // 砲塔の下にメッシュのないモデルでは、生成が箱をルートに置き、砲塔と一緒に回さない。そのモデルでは、動きを砲口で測る。
+            bool turns = box.transform.IsChildOf(turret);
+            Assert.That(turns, Is.EqualTo(YakimaTankBounds.TryGetOwnBounds(turret, turret, out _, Read<Transform>(weapon, nameof(Weapon.barrel)))), "砲塔の命中用の箱の置き場所");
 
             // 既定の速さでは、1 フレームの遅れが許容差より小さくなり、ずれを見分けられない。
             weapon.SetProgramVariable(nameof(Weapon.turretTurnRate), 240f);
-            Vector3 Corner() => box.transform.TransformPoint(box.center + box.size * 0.5f);
+            Vector3 Corner() => turns ? box.transform.TransformPoint(box.center + box.size * 0.5f) : muzzle.position;
             Transform root = _vehicleRoot.transform;
             Vector3 position = root.position;
 
