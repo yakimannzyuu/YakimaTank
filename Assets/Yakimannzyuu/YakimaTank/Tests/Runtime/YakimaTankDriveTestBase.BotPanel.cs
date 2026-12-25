@@ -60,9 +60,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             _bot = _botPanel.transform.Find(YakimaTankBotPanelPlacement.SettingsName).GetComponent<UdonBehaviour>();
             _bot.SetProgramVariable(nameof(Bot.resetController), _reset);
             _bot.SetProgramVariable(nameof(Bot.registry), Read<UdonBehaviour>(_reset, nameof(Reset.registry)));
-            _bot.SetProgramVariable(nameof(Bot.slotNames), new[] { "A1", "B1", "C1" }.Take(teams.Length).ToArray());
+            _bot.SetProgramVariable(nameof(Bot.slotNames), new[] { "A1", "B1", "C1", "D1" }.Take(teams.Length).ToArray());
             _bot.SetProgramVariable(nameof(Bot.teamIds), teams);
-            _bot.SetProgramVariable(nameof(Bot.displayNames), new[] { "Own", "Other", "Third" }.Take(teams.Length).ToArray());
+            _bot.SetProgramVariable(nameof(Bot.displayNames), new[] { "Own", "Other", "Third", "Fourth" }.Take(teams.Length).ToArray());
             if (owner != null)
             {
                 Session.SetOwner(owner, _bot.gameObject);

@@ -106,6 +106,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return SelectMode(Bot.ModeAttack);
             float reload = Read<float>(WeaponUdon, nameof(Weapon.reloadTime));
             var times = new List<float>();
+
+            // 物理の更新の途中から測ると、最初の 1 回だけ 2 フレーム分の角度になる。
+            yield return null;
             float lastYaw = Read<float>(WeaponUdon, nameof(Weapon.yaw));
             float fastest = 0f;
             float deadline = Time.time + 40f;
@@ -230,6 +233,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return PlaceForAttack((new Vector3(0f, 0f, 45f), Bot.TeamB), (new Vector3(side, 0f, 20f), Bot.TeamA));
             GameObject ally = _extraVehicles[0];
             yield return SelectMode(Bot.ModeAttack);
+            if (side > 0f)
+            {
+                yield return LockOn("味方の横に見えている敵（判定にならない）");
+            }
+
             float until = Time.time + 8f;
             while (Time.time < until)
             {
@@ -242,6 +250,68 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return FiresAgain("味方が離れた");
             yield return PhysicsSeconds(1f);
             Assert.That(HealthOf(ally), Is.EqualTo(100), "味方に当てた");
+        }
+
+        [UnityTest]
+        public IEnumerator 近い敵を味方のために撃てないままなら見えているほかの敵へ回す()
+        {
+            yield return PlaceForAttack((new Vector3(0f, 0f, 40f), Bot.TeamB), (new Vector3(2.5f, 0f, 20f), Bot.TeamA), (new Vector3(-45f, 0f, 0f), Bot.TeamB));
+            yield return SelectMode(Bot.ModeAttack);
+            yield return LockOn("近い敵");
+            yield return FiresAgain("味方の横の敵を諦めた後");
+            yield return PhysicsSeconds(1f);
+            Assert.That(HealthOf(_extraVehicles[0]), Is.EqualTo(100), "味方に当てた");
+            Assert.That(HealthOf(_other), Is.EqualTo(100), "味方の横を抜いて撃った");
+        }
+
+        /// <summary>目標の中心は見えたまま、ずれを足した砲身の向きだけが遮られる形と、目標を外れた弾の先に味方か残骸がいる形。</summary>
+        [UnityTest]
+        public IEnumerator 砲身の向きの手前に壁があるか目標を外れた先に味方か残骸がいれば撃たない()
+        {
+            yield return PlaceForAttack((new Vector3(0f, 0f, 50f), Bot.TeamB), (new Vector3(60f, 0f, -60f), Bot.TeamA));
+            GameObject behind = _extraVehicles[0];
+            yield return SelectMode(Bot.ModeAttack);
+            yield return FiresAgain("最初");
+
+            // 右へ大きく、上下にはほとんどずれない順番を使い、砲塔がそこへ着くまで待つ。次の発射は 4 秒先。
+            int aim = Enumerable.Range(0, 4000).First(i => Driver.SpreadOf(0, i).x > 1.3f && Driver.SpreadOf(0, i).y > 0f && Driver.SpreadOf(0, i).y < 0.2f);
+            UdonBehaviour driver = BotDriver(0);
+            bool Confirms()
+            {
+                driver.SetProgramVariable(nameof(Driver.attackTarget), 1);
+                driver.SetProgramVariable(nameof(Driver.aimCount), aim);
+                driver.SetProgramVariable("_refusals", 0);
+                return CallReturning<bool>(driver, nameof(Driver._ConfirmShot));
+            }
+
+            driver.SetProgramVariable(nameof(Driver.aimCount), aim);
+            yield return PhysicsSeconds(1f);
+            Assert.That(Confirms(), Is.True, "遮る物がない（判定にならない）");
+
+            // 砲口から 15 m 先に、中心の線から 0.15 m 右より外だけを塞ぐ壁。
+            Transform muzzle = Read<Transform>(WeaponUdon, nameof(Weapon.muzzle));
+            Block("Edge", new Vector3(muzzle.position.x + 5.15f, 5f, muzzle.position.z + 15f), new Vector3(10f, 10f, 0.5f), Quaternion.identity);
+            bool clear = Confirms();
+            bool sighted = Flag(driver, "_sighted");
+            Object.DestroyImmediate(GameObject.Find("Edge"));
+            Assert.That(sighted, Is.True, "目標の中心まで塞いだ（判定にならない）");
+            Assert.That(clear, Is.False, "手前の壁へ撃つ");
+            Assert.That(Confirms(), Is.True, "壁を外した（判定にならない）");
+
+            // 許す幅のぎりぎりまで右へ向け、弾が目標の横を抜ける向きにする。
+            WeaponUdon.SetProgramVariable(nameof(Weapon.yaw), Read<float>(driver, nameof(Driver.aimYawRequest)) + 1.9f);
+            yield return null;
+            Assert.That(Confirms(), Is.True, "先に誰もいない（判定にならない）");
+            Vector3 forward = muzzle.forward;
+            Vector3 aimed = muzzle.position + forward * (75f / forward.z);
+            Rigidbody body = BodyOf(behind);
+            body.constraints = RigidbodyConstraints.None;
+            body.transform.position = new Vector3(aimed.x, body.transform.position.y, aimed.z);
+            Assert.That(Confirms(), Is.False, "目標の先の味方へ撃つ");
+            _bot.SetProgramVariable(nameof(Bot.teamIds), new[] { Bot.TeamA, Bot.TeamB, Bot.TeamB });
+            Assert.That(Confirms(), Is.True, "先にいるのが健在の敵（判定にならない）");
+            Regions(behind)[1].SetProgramVariable(nameof(Life.health), 0);
+            Assert.That(Confirms(), Is.False, "目標の先の残骸へ撃つ");
         }
 
         [UnityTest]
@@ -318,7 +388,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return null;
             yield return null;
             Assert.That(DriverHold(), Is.EqualTo(Driver.HoldReset), "全車が終える前（判定にならない）");
-            Assert.That(Read<int>(BotDriver(0), nameof(Driver.shotCount)), Is.EqualTo(0), "照準のずれの順番を戻さない");
+            Assert.That(Read<int>(BotDriver(0), nameof(Driver.aimCount)), Is.EqualTo(0), "照準のずれの順番を戻さない");
             yield return NeverAttacks(2f, "全車が終える前");
             InjectRegion(_other, 2, a.playerId, 1);
             yield return LockOn("全車の完了の後");

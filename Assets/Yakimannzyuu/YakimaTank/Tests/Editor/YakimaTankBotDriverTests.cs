@@ -184,7 +184,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 弾の線の近くは目標までの間だけで着弾までに横切る車両も数える()
         {
-            bool Near(Vector3 center, Vector3 velocity) => Driver.IsNearLine(Vector3.zero, Vector3.forward, 50f, center, velocity, 100f, 3f);
+            bool Near(Vector3 center, Vector3 velocity) => Driver.IsNearLine(Vector3.zero, Vector3.forward, 50f, center, velocity, 100f, 10f, 3f);
+            Assert.That(Driver.IsNearLine(Vector3.zero, Vector3.forward, 50f, new Vector3(0f, -5f, 50f), Vector3.zero, 50f, 10f, 3f), Is.True, "落ちた弾が下の車両に当たる");
             Assert.That(Near(new Vector3(2f, 0f, 20f), Vector3.zero), Is.True);
             Assert.That(Near(new Vector3(5f, 0f, 20f), Vector3.zero), Is.False);
             Assert.That(Near(new Vector3(5f, 0f, 40f), Vector3.left * 10f), Is.True, "着弾までに線へ入る");
