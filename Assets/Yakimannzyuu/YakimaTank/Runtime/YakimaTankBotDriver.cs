@@ -204,7 +204,6 @@ namespace Yakimannzyuu.YakimaTank
         private bool _sighted;
         private int _targetGeneration;
         private int _scanRank;
-        private int _targetRank;
         private int _refusals;
         private float[] _ranges = new float[0];
 
@@ -750,17 +749,7 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            YakimaTankVehicleSync[] vehicles = settings.registry.vehicles;
-            if (_ranges.Length != vehicles.Length)
-            {
-                _ranges = new float[vehicles.Length];
-            }
-
-            for (int index = 0; index < vehicles.Length; index++)
-            {
-                _ranges[index] = _TargetRange(index);
-            }
-
+            _MeasureRanges();
             int candidate = RankedCandidate(_ranges, _scanRank);
             if (candidate == NoTarget && _scanRank > 0)
             {
@@ -779,13 +768,26 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            _targetRank = _scanRank;
             _scanRank = 0;
             attackTarget = candidate;
-            _targetGeneration = vehicles[candidate].vehicle.life.respawnGeneration;
+            _targetGeneration = settings.registry.vehicles[candidate].vehicle.life.respawnGeneration;
             _sighted = true;
             _lastSeen = Time.time;
             _readyTime = Time.time + ReactionSeconds;
+        }
+
+        private void _MeasureRanges()
+        {
+            int count = settings.registry.vehicles.Length;
+            if (_ranges.Length != count)
+            {
+                _ranges = new float[count];
+            }
+
+            for (int index = 0; index < count; index++)
+            {
+                _ranges[index] = _TargetRange(index);
+            }
         }
 
         /// <summary>砲身の上下の範囲で狙えて、車体の命中用の箱の中心までの間を、壁にもほかの車両にも遮られていないか。</summary>
@@ -912,7 +914,9 @@ namespace Yakimannzyuu.YakimaTank
                 return;
             }
 
-            int next = _targetRank + 1;
+            // 狙っている間に順位が変わるので、今の距離で数え直す。
+            _MeasureRanges();
+            int next = RankOf(_ranges, attackTarget) + 1;
             _ClearTarget();
             _scanRank = next;
             aimCount++;
@@ -1007,27 +1011,28 @@ namespace Yakimannzyuu.YakimaTank
         {
             for (int index = 0; index < ranges.Length; index++)
             {
-                if (ranges[index] < 0f)
-                {
-                    continue;
-                }
-
-                int nearer = 0;
-                for (int other = 0; other < ranges.Length; other++)
-                {
-                    if (ranges[other] >= 0f && (ranges[other] < ranges[index] || (ranges[other] == ranges[index] && other < index)))
-                    {
-                        nearer++;
-                    }
-                }
-
-                if (nearer == rank)
+                if (ranges[index] >= 0f && RankOf(ranges, index) == rank)
                 {
                     return index;
                 }
             }
 
             return NoTarget;
+        }
+
+        /// <summary>index の車両より近い車両の数。同じ距離なら番号の小さい方を近いとする。</summary>
+        public static int RankOf(float[] ranges, int index)
+        {
+            int nearer = 0;
+            for (int other = 0; other < ranges.Length; other++)
+            {
+                if (ranges[other] >= 0f && (ranges[other] < ranges[index] || (ranges[other] == ranges[index] && other < index)))
+                {
+                    nearer++;
+                }
+            }
+
+            return nearer;
         }
 
         /// <summary>

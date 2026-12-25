@@ -276,8 +276,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return PlaceForAttack((new Vector3(0f, 0f, 40f), Bot.TeamB), (new Vector3(2.5f, 0f, 20f), Bot.TeamA), (new Vector3(-45f, 0f, 0f), Bot.TeamB));
             yield return SelectMode(Bot.ModeAttack);
             yield return LockOn("近い敵");
-            yield return FiresAgain("味方の横の敵を諦めた後");
-            yield return PhysicsSeconds(1f);
+            yield return WaitFor(() => AttackTarget == 3, 15f);
+            Assert.That(AttackTarget, Is.EqualTo(3), "ほかの敵へ回さない");
+            yield return WaitFor(() => HealthOf(_extraVehicles[1]) < 100, 25f);
+            Assert.That(HealthOf(_extraVehicles[1]), Is.LessThan(100), "回した先の敵に当てない");
             Assert.That(HealthOf(_extraVehicles[0]), Is.EqualTo(100), "味方に当てた");
             Assert.That(HealthOf(_other), Is.EqualTo(100), "味方の横を抜いて撃った");
         }
@@ -314,6 +316,21 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Object.DestroyImmediate(GameObject.Find("Edge"));
             Assert.That(sighted, Is.True, "目標の中心まで塞いだ（判定にならない）");
             Assert.That(clear, Is.False, "手前の壁へ撃つ");
+            Assert.That(Confirms(), Is.True, "壁を外した（判定にならない）");
+
+            // 砲身の付け根と砲口の間だけの壁。中心の線と砲身の線の真ん中より右を塞ぐ。弾は砲口から出るので、弾道だけでは拾えない。
+            Vector3 bore = Read<Vector3>(driver, "_boreOrigin");
+            float barrel = Read<float>(driver, "_barrelLength") * 0.8f;
+            Assert.That(barrel, Is.GreaterThan(0.5f), "砲身の長さがない（判定にならない）");
+            Vector3 toTarget = bore + (Read<Vector3>(driver, "_targetCenter") - bore).normalized * barrel;
+            Vector3 along = bore + muzzle.forward * barrel;
+            Assert.That(along.x, Is.GreaterThan(toTarget.x + 0.01f), "2 本の線が分かれない（判定にならない）");
+            Block("ThroughBarrel", new Vector3((toTarget.x + along.x) * 0.5f + 0.5f, bore.y, along.z), new Vector3(1f, 2f, 0.05f), Quaternion.identity);
+            clear = Confirms();
+            sighted = Flag(driver, "_sighted");
+            Object.DestroyImmediate(GameObject.Find("ThroughBarrel"));
+            Assert.That(sighted, Is.True, "目標の中心まで塞いだ（判定にならない）");
+            Assert.That(clear, Is.False, "砲身が壁を貫いたまま撃つ");
             Assert.That(Confirms(), Is.True, "壁を外した（判定にならない）");
 
             // 許す幅のぎりぎりまで右へ向けて砲塔を止め、弾が目標の横を抜ける向きにする。
