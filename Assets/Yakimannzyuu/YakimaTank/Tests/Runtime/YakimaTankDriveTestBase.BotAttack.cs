@@ -66,6 +66,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             return Read<int>(Regions(root)[1], nameof(Life.health));
         }
 
+        /// <summary>最後に撃った線から、車体の箱の中心までの距離。</summary>
+        private float ShotClearance(GameObject root)
+        {
+            BoxCollider box = BodyBox(root);
+            Vector3 offset = box.transform.TransformPoint(box.center) - Read<Vector3>(WeaponUdon, nameof(Weapon.firePosition));
+            return Vector3.ProjectOnPlane(offset, Read<Vector3>(WeaponUdon, nameof(Weapon.fireDirection))).magnitude;
+        }
+
         private IEnumerator LockOn(string message, int target = 1)
         {
             yield return WaitFor(() => AttackTarget == target, 4f);
@@ -242,8 +250,18 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             while (Time.time < until)
             {
                 yield return null;
-                Assert.That(FireNumber, Is.EqualTo(0), "味方の横か後ろへ撃った");
+                if (side == 0f)
+                {
+                    Assert.That(FireNumber, Is.EqualTo(0), "味方の後ろの敵へ撃った");
+                }
+                else if (FireNumber > 0)
+                {
+                    // ずれを引き直して味方から十分に離れた線なら撃ってよい。
+                    Assert.That(ShotClearance(ally), Is.GreaterThan(BodyBox(ally).size.magnitude * 0.5f - 0.1f), "味方の近くを通る線で撃った");
+                }
             }
+
+            Assert.That(HealthOf(ally), Is.EqualTo(100), "味方に当てた");
 
             BodyOf(ally).constraints = RigidbodyConstraints.None;
             BodyOf(ally).position += new Vector3(20f, 0f, 0f);
@@ -298,11 +316,15 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(clear, Is.False, "手前の壁へ撃つ");
             Assert.That(Confirms(), Is.True, "壁を外した（判定にならない）");
 
-            // 許す幅のぎりぎりまで右へ向け、弾が目標の横を抜ける向きにする。
+            // 許す幅のぎりぎりまで右へ向けて砲塔を止め、弾が目標の横を抜ける向きにする。
+            WeaponUdon.SetProgramVariable(nameof(Weapon.turretTurnRate), 0f);
             WeaponUdon.SetProgramVariable(nameof(Weapon.yaw), Read<float>(driver, nameof(Driver.aimYawRequest)) + 1.9f);
             yield return null;
             Assert.That(Confirms(), Is.True, "先に誰もいない（判定にならない）");
             Vector3 forward = muzzle.forward;
+            Bounds enemy = WorldBox(BodyBox(_other));
+            float passing = muzzle.position.x + forward.x / forward.z * (enemy.min.z - muzzle.position.z);
+            Assert.That(passing, Is.GreaterThan(enemy.max.x + 0.05f), "弾が目標の横を抜けない（判定にならない）");
             Vector3 aimed = muzzle.position + forward * (75f / forward.z);
             Rigidbody body = BodyOf(behind);
             body.constraints = RigidbodyConstraints.None;

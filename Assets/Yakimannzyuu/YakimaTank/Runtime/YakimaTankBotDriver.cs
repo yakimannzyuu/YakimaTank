@@ -130,6 +130,11 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>目標は見えているのに、撃つ向きの味方や壁のために続けて断られる回数の上限。達したら、ずれを引き直して次の敵へ回す。</summary>
         public const int MaxRefusals = 3;
 
+        /// <summary>撃つ前に弾道をたどる線の、1 本の時間（秒）と本数の上限。既定の弾速なら 1 本 25 m で、弾道との差は 2 cm。最初に当たった所で終わる。</summary>
+        public const float PathStep = 0.125f;
+
+        public const int MaxPathSteps = 32;
+
         [Header("生成時に入れる参照")]
         public YakimaTankBotModeSettings settings;
 
@@ -931,13 +936,12 @@ namespace Yakimannzyuu.YakimaTank
                 return false;
             }
 
-            // 目標を外れた弾は、その先まで落ちながら飛ぶ。目標までと、その先を、半分ずつの線で見る。
-            float reach = Mathf.Min(Mathf.Max(0f, distance - _barrelLength) / Mathf.Max(weapon.shellSpeed, 1f), weapon.shellLifetime);
+            // 目標を外れた弾は、その先まで落ちながら飛ぶ。線を長くすると弾道より低い所を通り、先の味方より手前の地面に当たって見える。
             Vector3 start = muzzle.position;
             float travelled = _barrelLength;
-            for (int segment = 0; segment < 4; segment++)
+            for (int step = 1; step <= MaxPathSteps && (step - 1) * PathStep < weapon.shellLifetime; step++)
             {
-                float time = segment < 2 ? reach * (segment + 1) * 0.5f : Mathf.Lerp(reach, weapon.shellLifetime, (segment - 1) * 0.5f);
+                float time = Mathf.Min(step * PathStep, weapon.shellLifetime);
                 Vector3 end = YakimaTankWeaponSync.ShellPosition(muzzle.position, direction * weapon.shellSpeed, weapon.shellGravity, time);
                 float length = Vector3.Distance(start, end);
                 if (length > 0f && _FirstHit(start, (end - start) / length, length))
