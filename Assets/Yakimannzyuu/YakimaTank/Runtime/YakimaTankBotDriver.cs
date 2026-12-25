@@ -812,7 +812,13 @@ namespace Yakimannzyuu.YakimaTank
             YakimaTankVehicleSync target = settings.registry.vehicles[index];
             YakimaTankWeaponSync weapon = _vehicle.sync.weapon;
             Transform muzzle = Utilities.IsValid(weapon.muzzle) ? weapon.muzzle : weapon.transform;
-            _barrelLength = Utilities.IsValid(weapon.barrel) ? Mathf.Max(0f, Vector3.Dot(muzzle.position - weapon.barrel.position, muzzle.forward)) : 0f;
+            _barrelLength = Utilities.IsValid(weapon.barrel) ? Vector3.Dot(muzzle.position - weapon.barrel.position, muzzle.forward) : 0f;
+            if (_barrelLength <= 0f)
+            {
+                // 砲身の回る中心が砲口より前にあるモデルでは、砲身の中心を使うと砲身を貫く壁を見落とす。
+                _barrelLength = Utilities.IsValid(weapon.turret) ? Mathf.Max(0f, Vector3.Dot(muzzle.position - weapon.turret.position, muzzle.forward)) : 0f;
+            }
+
             _boreOrigin = muzzle.position - muzzle.forward * _barrelLength;
             _targetCenter = target.bodyCollider.transform.TransformPoint(target.bodyCollider.center);
             Vector3 aim = LeadPoint(_boreOrigin, _barrelLength, _targetCenter, target._GetDisplayVelocity(), weapon.shellSpeed, weapon.shellGravity);

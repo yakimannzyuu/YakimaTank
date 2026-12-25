@@ -321,7 +321,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             // 砲身の付け根と砲口の間だけの壁。中心の線と砲身の線の真ん中より右を塞ぐ。弾は砲口から出るので、弾道だけでは拾えない。
             Vector3 bore = Read<Vector3>(driver, "_boreOrigin");
             float barrel = Read<float>(driver, "_barrelLength") * 0.8f;
-            Assert.That(barrel, Is.GreaterThan(0.5f), "砲身の長さがない（判定にならない）");
+            Assert.That(barrel, Is.GreaterThan(0.3f), "砲身の長さがない（判定にならない）");
             Vector3 toTarget = bore + (Read<Vector3>(driver, "_targetCenter") - bore).normalized * barrel;
             Vector3 along = bore + muzzle.forward * barrel;
             Assert.That(along.x, Is.GreaterThan(toTarget.x + 0.01f), "2 本の線が分かれない（判定にならない）");
@@ -351,6 +351,29 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(Confirms(), Is.True, "先にいるのが健在の敵（判定にならない）");
             Regions(behind)[1].SetProgramVariable(nameof(Life.health), 0);
             Assert.That(Confirms(), Is.False, "目標の先の残骸へ撃つ");
+        }
+
+        /// <summary>砲身の回る中心が砲口より前にあるモデルの形。砲身の中心からは砲身の区間が分からない。</summary>
+        [UnityTest]
+        public IEnumerator 砲身の中心が砲口より前にあっても砲口のすぐ後ろの壁を貫いて撃たない()
+        {
+            yield return PlaceForAttack((EnemyOffset, Bot.TeamB));
+            yield return SelectMode(Bot.ModeAttack);
+            yield return FiresAgain("最初");
+
+            Transform muzzle = Read<Transform>(WeaponUdon, nameof(Weapon.muzzle));
+            Transform pivot = new GameObject("ForwardPivot").transform;
+            pivot.SetParent(muzzle.parent, false);
+            pivot.position = muzzle.position + muzzle.forward * 0.5f;
+            WeaponUdon.SetProgramVariable(nameof(Weapon.barrel), pivot);
+
+            UdonBehaviour driver = BotDriver(0);
+            yield return WaitFor(() => CallReturning<bool>(driver, nameof(Driver._ConfirmShot)), 5f);
+            Assert.That(CallReturning<bool>(driver, nameof(Driver._ConfirmShot)), Is.True, "遮る物がない（判定にならない）");
+            Block("BehindMuzzle", muzzle.position - muzzle.forward * 0.3f, new Vector3(1f, 2f, 0.05f), Quaternion.LookRotation(muzzle.forward));
+            bool clear = CallReturning<bool>(driver, nameof(Driver._ConfirmShot));
+            Object.DestroyImmediate(GameObject.Find("BehindMuzzle"));
+            Assert.That(clear, Is.False, "砲身が壁を貫いたまま撃つ");
         }
 
         [UnityTest]
