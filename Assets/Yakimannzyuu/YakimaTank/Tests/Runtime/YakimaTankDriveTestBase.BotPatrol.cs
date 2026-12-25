@@ -12,6 +12,7 @@ using BotRow = Yakimannzyuu.YakimaTank.YakimaTankBotPanelRow;
 using Driver = Yakimannzyuu.YakimaTank.YakimaTankBotDriver;
 using Reset = Yakimannzyuu.YakimaTank.YakimaTankResetController;
 using Sync = Yakimannzyuu.YakimaTank.YakimaTankVehicleSync;
+using Weapon = Yakimannzyuu.YakimaTank.YakimaTankWeaponSync;
 
 namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 {
@@ -96,7 +97,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
-        public IEnumerator 移動でも攻撃でも経路の点を順に回って周回路の始まりへ戻り照準も発射もせず送る入力は0のまま([Values(Bot.ModeMove, Bot.ModeAttack)] int mode)
+        public IEnumerator 移動でも攻撃でも経路の点を順に回って周回路の始まりへ戻り撃つのは攻撃もするだけで送る入力は0のまま([Values(Bot.ModeMove, Bot.ModeAttack)] int mode)
         {
             yield return PlaceWithPanel();
             string aims = Aims();
@@ -118,13 +119,23 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(left, Is.LessThan(-0.5f), "左への旋回の採用入力");
 
             yield return PatrolTo(1, "2 周目");
-            AssertAttackRequest(false, "走行中");
-            Assert.That(Aims(), Is.EqualTo(aims), "照準か発射が動いた");
+            if (mode == Bot.ModeAttack)
+            {
+                // 敵は経路の横 30 m にいて、ずっと見えている。
+                Assert.That(FireNumber, Is.GreaterThan(2), "走りながら撃たない");
+                Assert.That(Read<int>(WeaponUdon, nameof(Weapon.hitCount)), Is.GreaterThan(0), "走りながら撃って 1 発も当たらない");
+            }
+            else
+            {
+                AssertAttackRequest(false, "走行中");
+                Assert.That(Aims(), Is.EqualTo(aims), "照準か発射が動いた");
+            }
+
             SyncUdon.OnPreSerialization();
             Assert.That(new[] { nameof(Sync.syncThrottle), nameof(Sync.syncSteer), nameof(Sync.syncBrake), nameof(Sync.syncEngineRpm) }.Select(n => Read<float>(SyncUdon, n)),
                 Is.All.EqualTo(0f), "Bot の入力を送る値に載せた");
             yield return WaitPanel();
-            Assert.That(ShownControl, Is.EqualTo(mode == Bot.ModeAttack ? "走行中・攻撃なし" : "走行中"));
+            Assert.That(ShownControl, Is.EqualTo(mode == Bot.ModeAttack ? "走行中・攻撃中" : "走行中"));
         }
 
         /// <summary>まっすぐな経路の、0 番の点から十分離れた所まで走らせる。近いままだと、0 番から始め直してもすぐ 1 番へ進み、今の位置から続けたのと見分けられない。</summary>
@@ -216,7 +227,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(RespawnGeneration, Is.EqualTo(1), "復活しない（判定にならない）");
             yield return PatrolTo(0, "復活の後");
             yield return WaitPanel();
-            Assert.That(ShownControl, Is.EqualTo("走行中・攻撃なし"), "破壊中に選んだモード");
+            Assert.That(ShownControl, Is.EqualTo("走行中・攻撃中"), "破壊中に選んだモード");
             yield return PatrolTo(1, "復活の後");
 
             // 相手の武器だけを A の物にして、A の状態が届くまで R=1 を未完にする。
@@ -321,6 +332,39 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(reversed, Is.LessThan(-0.5f), "後退していない");
 
             yield return Patrol(() => Body.position.z < -10f, 60f, "壁から離れて次の点へ向かう");
+        }
+
+        /// <summary>切り返しの後、斜めのまま壁に着いた形。向き直りが少しずつ進む間も、押している時間は数え続ける。</summary>
+        [UnityTest]
+        public IEnumerator 壁に着いたまま向き直っている間も押し付け続けない([Values(15f, 30f, 44f)] float yaw)
+        {
+            yield return PlaceWithPanel();
+            Block("Wall", new Vector3(0f, 2f, 14f), new Vector3(40f, 4f, 1f), Quaternion.identity);
+            SetRoute(0, new Vector3(0f, 0f, 40f), new Vector3(-25f, 0f, -25f));
+            Vector3 half = BodyBox(_vehicleRoot).size * 0.5f;
+            float reach = half.z * Mathf.Cos(yaw * Mathf.Deg2Rad) + half.x * Mathf.Sin(yaw * Mathf.Deg2Rad);
+            Body.position = new Vector3(0f, Body.position.y, 13.5f - reach - 0.3f);
+            Body.rotation = Quaternion.Euler(0f, yaw, 0f);
+            Body.velocity = Vector3.zero;
+            yield return PhysicsSeconds(0.2f);
+            yield return SelectMode(Bot.ModeMove);
+
+            float pushed = 0f;
+            float longest = 0f;
+            var trace = new List<string>();
+            yield return Patrol(() =>
+            {
+                bool pushing = Read<float>(_vehicle, nameof(YakimaTankVehicle.throttleInput)) > 0.05f && Body.velocity.magnitude < 0.1f;
+                pushed = pushing ? pushed + Time.fixedDeltaTime : 0f;
+                if (pushed > longest)
+                {
+                    longest = pushed;
+                    trace.Add($"{pushed:F2}s {_vehicleRoot.transform.eulerAngles.y:F0}度");
+                }
+
+                return PatrolPhase == Driver.PhaseReverse;
+            }, 20f, "押すのをやめて後退する");
+            Assert.That(longest, Is.LessThan(Driver.StuckSeconds + 1f), "壁へ押し付けた時間：" + string.Join(" ", trace.Where((_, index) => index % 10 == 0)));
         }
 
         [UnityTest]

@@ -67,7 +67,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Row.ControlText(Row.ControlVacant, Bot.Unknown, Driver.HoldNone), Is.EqualTo("空席"), "知らない設定を「なし」と同じにした");
             Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeNone, Driver.HoldNone), Is.EqualTo("停止"));
             Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeMove, Driver.HoldNone), Is.EqualTo("走行中"));
-            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeAttack, Driver.HoldNone), Is.EqualTo("走行中・攻撃なし"), "攻撃すると読める文字にした");
+            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeAttack, Driver.HoldNone), Is.EqualTo("走行中・攻撃中"));
         }
 
         [TestCase(Driver.HoldMisconfigured, "設定不備")]

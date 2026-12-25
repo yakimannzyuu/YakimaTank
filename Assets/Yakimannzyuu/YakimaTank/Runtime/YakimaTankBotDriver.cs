@@ -5,12 +5,14 @@ using VRC.SDKBase;
 namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
-    /// 車両 1 台分の Bot の操作資格と、入力の要求（#6 の B1）と、経路の巡回（B2）。車両のオーナーの端末でだけ資格が成り立つ。
+    /// 車両 1 台分の Bot の操作資格と、入力の要求（#6 の B1）と、経路の巡回（B2）と、敵への照準と発射の要求（B3）。車両のオーナーの端末でだけ資格が成り立つ。
     /// 所有権は、空席で武器だけがずれたときに車体のオーナーへ合わせるだけで（<see cref="_AlignWeapon"/>）、車体は取りに行かない。
     /// Bot が操作してよいかを決めるのはここだけ。採用入力の確定は車両（<see cref="YakimaTankVehicle"/>）が行い、ここからは書かない
     /// （止める処理が、後から座った人の入力を消さないように）。
     /// 巡回（<see cref="_Patrol"/>）は、生成が入れた経路 <see cref="route"/> を順にたどるだけで、障害物は避けない。進めなければ短く後退して切り返し、
-    /// それでもだめなら次の点へ替える。経路がなければ走らない。照準・発射の要求は武器へつないでいないので、「攻撃もする」でも走るだけ。
+    /// それでもだめなら次の点へ替える。経路がなければ走らず、攻撃もしない（パネルが保留と出すため）。
+    /// 攻撃（<see cref="_Attack"/>）は「攻撃もする」のときだけ、見えている敵を 1 台選び、角度と 1 発ずつの発射を要求する。撃つのは武器（<see cref="YakimaTankWeaponSync"/>）で、
+    /// 直前に <see cref="_ConfirmShot"/> で確かめ直す。目標・照準のずれ・次の発射の時刻は担当の端末だけが持ち、同期しない。
     /// 車両の Prefab ではなく管理パネルの行に置き、一覧と番号から車両を引く。出し直した車両へも、次の更新で自分を渡し直す。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
@@ -94,6 +96,37 @@ namespace Yakimannzyuu.YakimaTank
         public const float RecoverySpeed = 2f;
         public const float RecoverySteer = 0.6f;
 
+        /// <summary>この速さ（m/s）より遅いままアクセルを踏んでいれば、何かを押しているとみなす。</summary>
+        public const float PushSpeed = 0.1f;
+
+        public const float PushThrottle = 0.05f;
+
+        /// <summary>敵を探し、目標が見えるかを確かめる間隔（秒）。1 回に見通しを調べるのは 1 台だけ。</summary>
+        public const float ScanInterval = 0.5f;
+
+        /// <summary>狙う距離の上限（m）。砲弾の届く距離がこれより短ければ、そちらに合わせる。</summary>
+        public const float AttackDistance = 55f;
+
+        /// <summary>目標が見えないままこの秒数が過ぎたら、目標を捨てる。</summary>
+        public const float LostSeconds = 1f;
+
+        /// <summary>目標を見つけてから撃つまで、最低でも待つ秒数。</summary>
+        public const float ReactionSeconds = 0.5f;
+
+        /// <summary>1 発撃ってから次まで、最低でも待つ秒数。装填がこれより長ければ装填を待つ。</summary>
+        public const float ShotInterval = 4f;
+
+        /// <summary>狙いが合ったとみなす、左右と上下それぞれのずれ（度）。</summary>
+        public const float AimTolerance = 2f;
+
+        /// <summary>1 発ごとに固定する、わざと付ける照準のずれの幅（度）。必ず当たる相手にしないため。</summary>
+        public const float SpreadYaw = 1.5f;
+
+        public const float SpreadPitch = 1f;
+
+        /// <summary>実際に撃つ向きで、目標までの距離のこの割合より手前に壁か地面があれば撃たない。目標のすぐ手前の地面には、照準のずれでふつうに当たる。</summary>
+        public const float ClearShare = 0.8f;
+
         [Header("生成時に入れる参照")]
         public YakimaTankBotModeSettings settings;
 
@@ -119,9 +152,11 @@ namespace Yakimannzyuu.YakimaTank
         public float steerRequest;
         public float brakeRequest;
 
-        // 攻撃の要求。武器へはつないでいない。
+        // 攻撃の要求。車体から見た角度（度、右と上が正）で、武器が回る速さと動ける範囲で追う。目標（attackTarget）がある間だけ使う。
         public float aimYawRequest;
         public float aimPitchRequest;
+
+        /// <summary>1 発だけの発射の要求。武器が撃つか、直前の確かめで取り消すと消える。</summary>
         public bool fireRequest;
 
         /// <summary>要求を全部捨てた数。経路の進み具合など、要求の元になる状態を持つ側は、これが変わったら一緒に捨てる。</summary>
@@ -144,8 +179,33 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>続けて止まった回数。</summary>
         public int stuckCount;
 
+        /// <summary>狙っている車両の番号。なければ <see cref="NoTarget"/>。</summary>
+        public int attackTarget = NoTarget;
+
+        /// <summary>この R の間に撃った数。照準のずれを引く順番に使うので、新しい R で 0 に戻す。</summary>
+        public int shotCount;
+
         private float _nextThink;
         private float _phaseUntil;
+        private float _pushStart;
+
+        private float _nextScan;
+        private float _nextShot;
+        private float _readyTime;
+        private float _lastSeen;
+        private bool _sighted;
+        private int _targetGeneration;
+        private int _scanRank;
+        private float[] _ranges = new float[0];
+
+        // 最後の _Solve と _FirstHit の結果。
+        private bool _reachable;
+        private float _solvedYaw;
+        private float _solvedPitch;
+        private Vector3 _boreOrigin;
+        private Vector3 _targetCenter;
+        private YakimaTankVehicleSync _hitVehicle;
+        private float _hitDistance;
 
         // 止まっているかの測り始め。前より近づくか向き直るたびに進める。
         private bool _measuring;
@@ -174,6 +234,7 @@ namespace Yakimannzyuu.YakimaTank
             _Refresh();
             _AlignWeapon(Time.deltaTime);
             _Patrol();
+            _Attack();
         }
 
         /// <summary>
@@ -331,6 +392,17 @@ namespace Yakimannzyuu.YakimaTank
                 _DiscardAttack();
             }
 
+            if (request != _seenRequest)
+            {
+                shotCount = 0;
+            }
+
+            if (epoch != _seenEpoch)
+            {
+                // 担当が代わると、前の担当がいつ撃ったかが分からない。装填済みを引き継いですぐ撃つと間隔が詰まるので、数え直す。
+                _nextShot = Time.time + ShotInterval;
+            }
+
             _seenMode = mode;
             _seenRevision = revision;
             _seenRequest = request;
@@ -350,15 +422,26 @@ namespace Yakimannzyuu.YakimaTank
 
             // 全車が一度に動き出しても、判断が同じフレームに重ならないようにずらす。
             _nextThink = Time.time + ThinkInterval * (vehicleIndex % 6) / 6f;
+            _nextScan = Time.time + ScanInterval * (vehicleIndex % 6) / 6f;
+            _pushStart = Time.time;
             _DiscardAttack();
         }
 
         private void _DiscardAttack()
         {
+            _ClearTarget();
+            attackDiscards++;
+        }
+
+        /// <summary>次に撃てる時刻（_nextShot）は残す。目標を替えて早く撃たせないため。</summary>
+        private void _ClearTarget()
+        {
+            attackTarget = NoTarget;
             aimYawRequest = 0f;
             aimPitchRequest = 0f;
             fireRequest = false;
-            attackDiscards++;
+            _sighted = false;
+            _scanRank = 0;
         }
 
         /// <summary>走行の要求の入口（自律移動がここへ入れる）。資格がない間は受けずに false。</summary>
@@ -436,11 +519,18 @@ namespace Yakimannzyuu.YakimaTank
                 _SetTarget(NextTarget(routeTarget, routeLoopStart, route.Length));
             }
 
+            // 向き直りは進んだと数えるので、壁に着いたまま少しずつ向き直ると、_IsStuck だけでは押し続ける。押している時間は別に、途切れるまで数える。
+            if (throttleRequest <= PushThrottle || _vehicle.body.velocity.magnitude >= PushSpeed)
+            {
+                _pushStart = Time.time;
+            }
+
             float distance = FlatDistance(position, route[routeTarget]);
             float error = HeadingError(body.forward, route[routeTarget] - position);
 
             // 切り返しの前進の間も測る。壁に当たったまま前進を終えたとき、巡回へ戻ってから数え直すと、続けて押す時間が延びるため。
-            if ((patrolPhase == PhaseCruise || patrolPhase == PhaseDetour) && _IsStuck(distance, error))
+            if ((patrolPhase == PhaseCruise || patrolPhase == PhaseDetour)
+                && (_IsStuck(distance, error) || Time.time - _pushStart >= StuckSeconds))
             {
                 _StartRecovery(distance);
             }
@@ -542,7 +632,410 @@ namespace Yakimannzyuu.YakimaTank
             return Time.time - _progressTime >= StuckSeconds;
         }
 
+        // ---- 攻撃（B3） ----
+
+        /// <summary>
+        /// 敵を選び、照準と発射の要求を作る。資格がないか「攻撃もする」でない間は何もしない（目標と要求は <see cref="_DiscardAttack"/> が捨てている）。
+        /// </summary>
+        private void _Attack()
+        {
+            if (holdReason != HoldNone || _seenMode != YakimaTankBotModeSettings.ModeAttack || !_HasRoute() || !_vehicle.isReady)
+            {
+                return;
+            }
+
+            if (attackTarget != NoTarget && !_IsTargetValid())
+            {
+                _ClearTarget();
+            }
+
+            if (Time.time >= _nextScan)
+            {
+                _nextScan = Time.time + ScanInterval;
+                _Scan();
+            }
+
+            if (attackTarget == NoTarget)
+            {
+                return;
+            }
+
+            _Solve(attackTarget);
+            _RequestAim();
+            YakimaTankWeaponSync weapon = _vehicle.sync.weapon;
+            fireRequest = _sighted && _reachable && weapon.loaded && Time.time >= _readyTime && Time.time >= _nextShot
+                          && IsAimed(weapon.yaw, weapon.pitch, aimYawRequest, aimPitchRequest);
+        }
+
+        /// <summary>照準のずれを足した角度を要求する。ずれは撃つまで同じで、毎フレーム引き直さない。</summary>
+        private void _RequestAim()
+        {
+            YakimaTankWeaponSync weapon = _vehicle.sync.weapon;
+            Vector2 spread = SpreadOf(vehicleIndex, shotCount);
+            aimYawRequest = YakimaTankWeaponSync.WrapAngle(_solvedYaw + spread.x);
+            aimPitchRequest = Mathf.Clamp(_solvedPitch + spread.y, weapon.gunPitchMin, weapon.gunPitchMax);
+        }
+
+        private bool _IsTargetValid()
+        {
+            return _TargetRange(attackTarget) >= 0f && settings.registry.vehicles[attackTarget].vehicle.life.respawnGeneration == _targetGeneration;
+        }
+
+        /// <summary>狙ってよい敵までの水平の距離。味方・陣営の分からない車両・自分・状態の未確定・破壊・射程の外なら負。</summary>
+        private float _TargetRange(int index)
+        {
+            YakimaTankVehicleSync[] vehicles = settings.registry.vehicles;
+            if (index < 0 || index >= vehicles.Length || index == vehicleIndex || !IsEnemy(_TeamOf(vehicleIndex), _TeamOf(index)))
+            {
+                return -1f;
+            }
+
+            YakimaTankVehicleSync target = vehicles[index];
+            if (!Utilities.IsValid(target) || !Utilities.IsValid(target.vehicle) || !Utilities.IsValid(target.vehicle.life)
+                || !Utilities.IsValid(target.weapon) || !Utilities.IsValid(target.bodyCollider))
+            {
+                return -1f;
+            }
+
+            YakimaTankLife life = target.vehicle.life;
+            if (!target._HasConfirmedState() || !life._HasConfirmedState() || !target.weapon._HasConfirmedState() || life.health < 1)
+            {
+                return -1f;
+            }
+
+            YakimaTankWeaponSync weapon = _vehicle.sync.weapon;
+            float distance = FlatDistance(_vehicle.body.transform.position, target.transform.position);
+            return distance <= AttackRange(weapon.shellSpeed, weapon.shellLifetime) ? distance : -1f;
+        }
+
+        private int _TeamOf(int index)
+        {
+            int[] teams = settings.teamIds;
+            return teams != null && index >= 0 && index < teams.Length ? teams[index] : YakimaTankBotModeSettings.TeamUnknown;
+        }
+
+        /// <summary>今の目標が見えていれば続ける。なければ、近い順に 1 回に 1 台ずつ見通しを調べ、最初に見えた敵を目標にする。</summary>
+        private void _Scan()
+        {
+            if (attackTarget != NoTarget)
+            {
+                _sighted = _CanHit(attackTarget);
+                if (_sighted)
+                {
+                    _lastSeen = Time.time;
+                }
+                else if (Time.time - _lastSeen >= LostSeconds)
+                {
+                    _ClearTarget();
+                }
+
+                return;
+            }
+
+            YakimaTankVehicleSync[] vehicles = settings.registry.vehicles;
+            if (_ranges.Length != vehicles.Length)
+            {
+                _ranges = new float[vehicles.Length];
+            }
+
+            for (int index = 0; index < vehicles.Length; index++)
+            {
+                _ranges[index] = _TargetRange(index);
+            }
+
+            int candidate = RankedCandidate(_ranges, _scanRank);
+            if (candidate == NoTarget && _scanRank > 0)
+            {
+                _scanRank = 0;
+                candidate = RankedCandidate(_ranges, 0);
+            }
+
+            if (candidate == NoTarget)
+            {
+                return;
+            }
+
+            if (!_CanHit(candidate))
+            {
+                _scanRank++;
+                return;
+            }
+
+            _scanRank = 0;
+            attackTarget = candidate;
+            _targetGeneration = vehicles[candidate].vehicle.life.respawnGeneration;
+            _sighted = true;
+            _lastSeen = Time.time;
+            _readyTime = Time.time + ReactionSeconds;
+        }
+
+        /// <summary>砲身の上下の範囲で狙えて、車体の命中用の箱の中心までの間を、壁にもほかの車両にも遮られていないか。</summary>
+        private bool _CanHit(int index)
+        {
+            _Solve(index);
+            if (!_reachable)
+            {
+                return false;
+            }
+
+            Vector3 line = _targetCenter - _boreOrigin;
+            return !_FirstHit(_boreOrigin, line.normalized, line.magnitude) || _hitVehicle == settings.registry.vehicles[index];
+        }
+
+        /// <summary>
+        /// 目標の車体の命中用の箱の中心を、今の見た目の姿勢で狙う角度を求める。着弾までに進む分と落ちる分を足す。
+        /// 基準にするのは砲口でなく、砲身の線の上の、砲身の付け根の横の点。砲口は照準で動くので、近い相手で角度が落ち着かない。
+        /// </summary>
+        private void _Solve(int index)
+        {
+            YakimaTankVehicleSync target = settings.registry.vehicles[index];
+            YakimaTankWeaponSync weapon = _vehicle.sync.weapon;
+            Transform muzzle = Utilities.IsValid(weapon.muzzle) ? weapon.muzzle : weapon.transform;
+            float barrelLength = Utilities.IsValid(weapon.barrel) ? Mathf.Max(0f, Vector3.Dot(muzzle.position - weapon.barrel.position, muzzle.forward)) : 0f;
+            _boreOrigin = muzzle.position - muzzle.forward * barrelLength;
+            _targetCenter = target.bodyCollider.transform.TransformPoint(target.bodyCollider.center);
+            Vector3 aim = LeadPoint(_boreOrigin, barrelLength, _targetCenter, target._GetDisplayVelocity(), weapon.shellSpeed, weapon.shellGravity);
+            Vector2 angles = AimAngles(_vehicle.body.transform.rotation, aim - _boreOrigin);
+            _solvedYaw = angles.x;
+            _solvedPitch = angles.y;
+            _reachable = angles.y >= weapon.gunPitchMin && angles.y <= weapon.gunPitchMax;
+        }
+
+        /// <summary>
+        /// 砲弾（<see cref="YakimaTankShell"/>）と同じ規則で、最初に当たる物を探す。当たれば true で、車両なら _hitVehicle、壁や地面なら null。
+        /// </summary>
+        private bool _FirstHit(Vector3 origin, Vector3 direction, float length)
+        {
+            _hitVehicle = null;
+            _hitDistance = length;
+            bool found = false;
+            YakimaTankVehicleSync own = _vehicle.sync;
+            RaycastHit[] hits = Physics.RaycastAll(origin, direction, length, own.weapon.shellMask, QueryTriggerInteraction.Collide);
+            for (int index = 0; index < hits.Length; index++)
+            {
+                Collider hitCollider = hits[index].collider;
+                if (!Utilities.IsValid(hitCollider) || hits[index].distance > _hitDistance)
+                {
+                    continue;
+                }
+
+                YakimaTankVehicleSync hitVehicle = null;
+                if (hitCollider.isTrigger)
+                {
+                    YakimaTankHitbox hitbox = hitCollider.GetComponent<YakimaTankHitbox>();
+                    if (!Utilities.IsValid(hitbox) || !Utilities.IsValid(hitbox.vehicle) || hitbox.vehicle == own)
+                    {
+                        continue;
+                    }
+
+                    hitVehicle = hitbox.vehicle;
+                }
+
+                found = true;
+                _hitVehicle = hitVehicle;
+                _hitDistance = hits[index].distance;
+            }
+
+            return found;
+        }
+
+        /// <summary>武器が照準を動かす直前に呼ぶ。資格を今の状態で確かめ直し、目標があれば true。</summary>
+        public bool _CanAim()
+        {
+            if (attackTarget == NoTarget)
+            {
+                return false;
+            }
+
+            _Refresh();
+            return holdReason == HoldNone && _seenMode == YakimaTankBotModeSettings.ModeAttack && attackTarget != NoTarget;
+        }
+
+        /// <summary>
+        /// 武器が撃つ直前に、その回の角度を砲塔と砲身へ当ててから呼ぶ。資格・目標・見通しと、実際に撃つ向きの味方と壁を確かめ直す。
+        /// だめなら要求を消す。撃った数は進めないので、次も同じずれで狙い直す。
+        /// </summary>
+        public bool _ConfirmShot()
+        {
+            bool confirmed = _CanAim() && _IsTargetValid() && _IsLineClear();
+            if (!confirmed)
+            {
+                fireRequest = false;
+            }
+
+            return confirmed;
+        }
+
+        private bool _IsLineClear()
+        {
+            // 砲弾と同じく、このフレームに見えている姿勢で確かめる。
+            Physics.SyncTransforms();
+            _sighted = _CanHit(attackTarget);
+            if (!_sighted)
+            {
+                return false;
+            }
+
+            YakimaTankWeaponSync weapon = _vehicle.sync.weapon;
+            _RequestAim();
+            if (!IsAimed(weapon.yaw, weapon.pitch, aimYawRequest, aimPitchRequest))
+            {
+                return false;
+            }
+
+            Transform muzzle = Utilities.IsValid(weapon.muzzle) ? weapon.muzzle : weapon.transform;
+            Vector3 direction = muzzle.forward;
+            float distance = Vector3.Distance(_boreOrigin, _targetCenter);
+            if (_IsAllyNear(_boreOrigin, direction, distance, weapon.shellSpeed))
+            {
+                return false;
+            }
+
+            // 目標を外れた弾は、その先まで飛ぶ。
+            if (!_FirstHit(_boreOrigin, direction, weapon.shellSpeed * weapon.shellLifetime))
+            {
+                return true;
+            }
+
+            return Utilities.IsValid(_hitVehicle) ? IsEnemy(_TeamOf(vehicleIndex), _TeamOf(_hitVehicle.vehicleIndex)) : _hitDistance >= distance * ClearShare;
+        }
+
+        /// <summary>目標までの間で、着弾までに動く分も含めて、敵でない車両が弾の線の近くにいるか。光線だけだと、横切る味方に当てる。</summary>
+        private bool _IsAllyNear(Vector3 origin, Vector3 direction, float length, float shellSpeed)
+        {
+            YakimaTankVehicleSync[] vehicles = settings.registry.vehicles;
+            for (int index = 0; index < vehicles.Length; index++)
+            {
+                YakimaTankVehicleSync other = vehicles[index];
+                if (index == vehicleIndex || !Utilities.IsValid(other) || !Utilities.IsValid(other.bodyCollider) || IsEnemy(_TeamOf(vehicleIndex), _TeamOf(index)))
+                {
+                    continue;
+                }
+
+                BoxCollider box = other.bodyCollider;
+                Vector3 center = box.transform.TransformPoint(box.center);
+                if (IsNearLine(origin, direction, length, center, other._GetDisplayVelocity(), shellSpeed, box.size.magnitude * 0.5f))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>武器が撃った直後に呼ぶ。次のずれへ進み、次の発射まで待つ。</summary>
+        public void _OnShotFired()
+        {
+            fireRequest = false;
+            shotCount++;
+            _nextShot = Time.time + ShotInterval;
+        }
+
         // ---- 計算（EditMode で確かめる） ----
+
+        /// <summary>両方の陣営が分かっていて、違うときだけ敵。</summary>
+        public static bool IsEnemy(int ownTeam, int otherTeam)
+        {
+            return ownTeam != YakimaTankBotModeSettings.TeamUnknown && otherTeam != YakimaTankBotModeSettings.TeamUnknown && ownTeam != otherTeam;
+        }
+
+        public static float AttackRange(float shellSpeed, float shellLifetime)
+        {
+            return Mathf.Min(AttackDistance, shellSpeed * shellLifetime);
+        }
+
+        /// <summary>近い順で rank 番目（0 から）の車両の番号。距離が負の車両は数えず、同じ距離なら番号の順。なければ <see cref="NoTarget"/>。</summary>
+        public static int RankedCandidate(float[] ranges, int rank)
+        {
+            for (int index = 0; index < ranges.Length; index++)
+            {
+                if (ranges[index] < 0f)
+                {
+                    continue;
+                }
+
+                int nearer = 0;
+                for (int other = 0; other < ranges.Length; other++)
+                {
+                    if (ranges[other] >= 0f && (ranges[other] < ranges[index] || (ranges[other] == ranges[index] && other < index)))
+                    {
+                        nearer++;
+                    }
+                }
+
+                if (nearer == rank)
+                {
+                    return index;
+                }
+            }
+
+            return NoTarget;
+        }
+
+        /// <summary>
+        /// 着弾までに目標が進む分と、砲弾が落ちる分を足した、砲身を向ける点。砲弾は砲口から出るので、砲身の長さは飛ぶ時間に数えない。
+        /// 進んだ先までの時間で 1 回だけ求め直す。巡回の速さと狙う距離なら、残る誤差は車体よりずっと小さい。
+        /// </summary>
+        public static Vector3 LeadPoint(Vector3 origin, float barrelLength, Vector3 point, Vector3 velocity, float shellSpeed, float gravity)
+        {
+            if (shellSpeed <= 0f)
+            {
+                return point;
+            }
+
+            Vector3 lead = point;
+            float time = 0f;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                time = Mathf.Max(0f, Vector3.Distance(origin, lead) - barrelLength) / shellSpeed;
+                lead = point + velocity * time;
+            }
+
+            return lead + Vector3.up * (0.5f * gravity * time * time);
+        }
+
+        /// <summary>ワールドの向きを、車体から見た左右（x、右が正）と上下（y、上が正）の角度（度）にする。武器の角度と同じ符号。</summary>
+        public static Vector2 AimAngles(Quaternion body, Vector3 direction)
+        {
+            Vector3 local = Quaternion.Inverse(body) * direction;
+            float flat = Mathf.Sqrt(local.x * local.x + local.z * local.z);
+            return new Vector2(Mathf.Atan2(local.x, local.z) * Mathf.Rad2Deg, Mathf.Atan2(local.y, flat) * Mathf.Rad2Deg);
+        }
+
+        public static bool IsAimed(float yaw, float pitch, float targetYaw, float targetPitch)
+        {
+            return Mathf.Abs(Mathf.DeltaAngle(yaw, targetYaw)) <= AimTolerance && Mathf.Abs(pitch - targetPitch) <= AimTolerance;
+        }
+
+        /// <summary>
+        /// 車両の番号と撃った順で決まる照準のずれ（x が左右、y が上下、度）。Random を使わないのは、同じ順なら同じずれにして、命中の数を比べられるようにするため。
+        /// </summary>
+        public static Vector2 SpreadOf(int slot, int shot)
+        {
+            // 途中の値が整数の範囲を超えないように、小さい剰余の列にする。
+            int state = (1 + slot * 977 + (shot % 4096) * 131) % 65537;
+            for (int step = 0; step < 3; step++)
+            {
+                state = (state * 75 + 74) % 65537;
+            }
+
+            float spreadYaw = state / 65536f * 2f - 1f;
+            for (int step = 0; step < 3; step++)
+            {
+                state = (state * 75 + 74) % 65537;
+            }
+
+            return new Vector2(spreadYaw * SpreadYaw, (state / 65536f * 2f - 1f) * SpreadPitch);
+        }
+
+        /// <summary>弾がその横を通る時に、中心が center・速度が velocity の車両が、弾の線から radius より近くにいるか。</summary>
+        public static bool IsNearLine(Vector3 origin, Vector3 direction, float length, Vector3 center, Vector3 velocity, float shellSpeed, float radius)
+        {
+            float time = shellSpeed > 0f ? Mathf.Max(0f, Vector3.Dot(center - origin, direction)) / shellSpeed : 0f;
+            Vector3 offset = center + velocity * time - origin;
+            float along = Mathf.Clamp(Vector3.Dot(offset, direction), 0f, length);
+            return Vector3.Distance(offset, direction * along) < radius;
+        }
 
         public static float FlatDistance(Vector3 a, Vector3 b)
         {

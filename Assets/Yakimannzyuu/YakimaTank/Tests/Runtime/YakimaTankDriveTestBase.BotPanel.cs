@@ -40,9 +40,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             return PanelRow(index).transform.Find(YakimaTankBotPanelPlacement.ButtonPrefix + mode).GetComponent<UdonBehaviour>();
         }
 
-        /// <summary>2 行のパネルを置く。owner を渡せば、その人の設定として Start の前から始める（途中参加）。</summary>
-        private IEnumerator SpawnPanel(VRCPlayerApi owner = null)
+        /// <summary>
+        /// 2 行のパネルを置く。owner を渡せば、その人の設定として Start の前から始める（途中参加）。
+        /// teams は車両ごとの陣営（既定は A と B）。3 台目からは行がないが、設定と陣営は持つ。
+        /// </summary>
+        private IEnumerator SpawnPanel(VRCPlayerApi owner = null, int[] teams = null)
         {
+            teams = teams ?? new[] { Bot.TeamA, Bot.TeamB };
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(BotPanelPrefabPath);
             Assert.That(prefab, Is.Not.Null, "パネルの Prefab がない");
             var holder = new GameObject("BeforeStart");
@@ -56,9 +60,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             _bot = _botPanel.transform.Find(YakimaTankBotPanelPlacement.SettingsName).GetComponent<UdonBehaviour>();
             _bot.SetProgramVariable(nameof(Bot.resetController), _reset);
             _bot.SetProgramVariable(nameof(Bot.registry), Read<UdonBehaviour>(_reset, nameof(Reset.registry)));
-            _bot.SetProgramVariable(nameof(Bot.slotNames), new[] { "A1", "B1" });
-            _bot.SetProgramVariable(nameof(Bot.teamIds), new[] { Bot.TeamA, Bot.TeamB });
-            _bot.SetProgramVariable(nameof(Bot.displayNames), new[] { "Own", "Other" });
+            _bot.SetProgramVariable(nameof(Bot.slotNames), new[] { "A1", "B1", "C1" }.Take(teams.Length).ToArray());
+            _bot.SetProgramVariable(nameof(Bot.teamIds), teams);
+            _bot.SetProgramVariable(nameof(Bot.displayNames), new[] { "Own", "Other", "Third" }.Take(teams.Length).ToArray());
             if (owner != null)
             {
                 Session.SetOwner(owner, _bot.gameObject);
