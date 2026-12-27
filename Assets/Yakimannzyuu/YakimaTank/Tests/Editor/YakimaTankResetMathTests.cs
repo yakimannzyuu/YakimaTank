@@ -203,5 +203,58 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Reset.IsAppliedValid(-5, Reset.Unknown), Is.False, "負");
             Assert.That(Reset.IsAppliedValid(2, 3), Is.False, "受理済みより古い");
         }
+
+        // ---- 状態の基準と厳密な完了（#6 P1-1） ----
+
+        [Test]
+        public void 基準は初代のオーナーと受けた状態と確定した引き継ぎだけを確定とし未知と未確認の引き継ぎは確定にしない()
+        {
+            Assert.That(Reset.IsBaselineConfirmed(Reset.BaselineInitialOwner), Is.True);
+            Assert.That(Reset.IsBaselineConfirmed(Reset.BaselineReceived), Is.True);
+            Assert.That(Reset.IsBaselineConfirmed(Reset.BaselineInherited), Is.True);
+            Assert.That(Reset.IsBaselineConfirmed(Reset.BaselineUnknown), Is.False);
+            Assert.That(Reset.IsBaselineConfirmed(Reset.BaselineUnverified), Is.False);
+            Assert.That(Reset.IsBaselineConfirmed(-1), Is.False, "決めていない値");
+        }
+
+        [Test]
+        public void オーナーになったときの基準は確定していれば引き継ぎ状態を受けていなければ初代と分かるときだけ初代にする()
+        {
+            foreach (int confirmed in new[] { Reset.BaselineInitialOwner, Reset.BaselineReceived, Reset.BaselineInherited })
+            {
+                Assert.That(Reset.OwnerBaseline(confirmed, true, true), Is.EqualTo(Reset.BaselineInherited), "確定した基準 " + confirmed + " の引き継ぎ");
+            }
+
+            Assert.That(Reset.OwnerBaseline(Reset.BaselineReceived, false, true), Is.EqualTo(Reset.BaselineInherited), "Start の前に状態を受け、Start でオーナー");
+            Assert.That(Reset.OwnerBaseline(Reset.BaselineUnknown, false, false), Is.EqualTo(Reset.BaselineInitialOwner), "Start でオーナーで、ほかの人がいた形跡がない");
+            Assert.That(Reset.OwnerBaseline(Reset.BaselineUnknown, false, true), Is.EqualTo(Reset.BaselineUnverified), "Start でオーナーだが、ほかの人がいた形跡がある");
+            Assert.That(Reset.OwnerBaseline(Reset.BaselineUnknown, true, false), Is.EqualTo(Reset.BaselineUnverified), "状態を受けずに所有権だけが来た");
+            Assert.That(Reset.OwnerBaseline(Reset.BaselineUnverified, true, false), Is.EqualTo(Reset.BaselineUnverified), "未確認のまま失って、また受け取った");
+        }
+
+        [Test]
+        public void 領域の適用は基準が確定し番号がRと完全に一致し別のRの適用中でないときだけ完了にする()
+        {
+            const int r = 2;
+            Assert.That(Reset.IsRegionSettled(r, Reset.BaselineReceived, r, r), Is.True);
+            Assert.That(Reset.IsRegionSettled(r, Reset.BaselineReceived, r - 1, r - 1), Is.False, "R−1");
+            Assert.That(Reset.IsRegionSettled(r, Reset.BaselineReceived, r + 1, r + 1), Is.False, "R＋1（#7 の照合では適用済みに数える）");
+            Assert.That(Reset.IsRegionSettled(r, Reset.BaselineReceived, r, r + 1), Is.False, "次の R を適用中");
+            Assert.That(Reset.IsRegionSettled(0, Reset.BaselineInitialOwner, 0, 0), Is.True, "初回の R は 0");
+            Assert.That(Reset.IsRegionSettled(0, Reset.BaselineUnknown, 0, 0), Is.False, "R と番号が 0 でも、状態を受けていない");
+            Assert.That(Reset.IsRegionSettled(0, Reset.BaselineUnverified, 0, 0), Is.False, "R と番号が 0 でも、未確認の引き継ぎ");
+            Assert.That(Reset.IsRegionSettled(Reset.Unknown, Reset.BaselineReceived, Reset.Unknown, Reset.Unknown), Is.False, "R を知らない");
+        }
+
+        [Test]
+        public void 領域の保留の理由は未確認の引き継ぎと未知と先の番号と適用中を区別する()
+        {
+            Assert.That(Reset.RegionHoldReason(2, Reset.BaselineReceived, 2, 2), Is.EqualTo(Reset.HoldNone));
+            Assert.That(Reset.RegionHoldReason(2, Reset.BaselineUnverified, 2, 2), Is.EqualTo(Reset.HoldUnverifiedOwner));
+            Assert.That(Reset.RegionHoldReason(2, Reset.BaselineUnknown, Reset.Unknown, Reset.Unknown), Is.EqualTo(Reset.HoldUnknownState));
+            Assert.That(Reset.RegionHoldReason(2, Reset.BaselineReceived, 3, 3), Is.EqualTo(Reset.HoldNewerRegion));
+            Assert.That(Reset.RegionHoldReason(2, Reset.BaselineReceived, 1, 1), Is.EqualTo(Reset.HoldResetInProgress));
+            Assert.That(Reset.RegionHoldReason(2, Reset.BaselineReceived, 1, 2), Is.EqualTo(Reset.HoldResetInProgress));
+        }
     }
 }

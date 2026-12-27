@@ -190,6 +190,8 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(CallReturning<bool>(_reset, nameof(Reset._RequestReset)), Is.True);
             Assert.That(RequestNumber, Is.EqualTo(2));
             Assert.That(AppliedVehicles, Is.EqualTo(2));
+            yield return WaitSettle();
+            AssertSettled(2, "出し直した車両を含む次の全車リセット");
         }
 
         [UnityTest]
@@ -364,6 +366,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             InjectReset(1);
             AssertRegions(_other, nameof(Sync.resetStarts), 1, "既に適用した同じ R をもう一度受けて、初期化をもう一度始めた");
+            yield return WaitSettle();
+            AssertBaselines(_other, Reset.BaselineInherited, "受けた状態から引き継いで適用した");
+            AssertSettled(2, "途中退出の引き継ぎの後");
         }
 
         [UnityTest]
@@ -1338,6 +1343,35 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             _reset.SendCustomEvent(InteractEvent);
             Assert.That(Read<int>(_reset, nameof(Reset.sentRequests)), Is.EqualTo(sent), "0 台の一覧で要求を送った");
             Assert.That(Read<int>(_reset, nameof(Reset.displayStatus)), Is.EqualTo(Reset.StatusNoVehicles), "0 台で完了を出した");
+        }
+
+        [UnityTest]
+        public IEnumerator 一覧がない0台の一覧欠けた車両欠けたLifeや武器の参照では操作を認めず戻すと認める()
+        {
+            yield return PlaceWithReset();
+            AssertSettled(2, "欠けていない（判定にならない）");
+            object registry = _reset.GetProgramVariable(nameof(Reset.registry));
+
+            _reset.SetProgramVariable(nameof(Reset.registry), null);
+            AssertHeld(Reset.HoldMissingRegistry, 0, "一覧がない");
+            _reset.SetProgramVariable(nameof(Reset.registry), SpawnRegistryWithoutVehicles(0));
+            AssertHeld(Reset.HoldMissingRegistry, 0, "0 台の一覧");
+            _reset.SetProgramVariable(nameof(Reset.registry), SpawnRegistryWithoutVehicles(2));
+            AssertHeld(Reset.HoldMissingTarget, 0, "一覧の車両が欠けた");
+            _reset.SetProgramVariable(nameof(Reset.registry), registry);
+
+            // 1 台の参照だけが欠けても、残りの車両で完了にしない。
+            UdonBehaviour vehicle = YakimaTankRuntimeValues.FindVehicle(_other);
+            UdonBehaviour sync = Regions(_other)[0];
+            foreach ((UdonBehaviour holder, string field) in new[] { (vehicle, nameof(YakimaTankVehicle.life)), (sync, nameof(Sync.weapon)), (sync, nameof(Sync.vehicle)) })
+            {
+                object kept = holder.GetProgramVariable(field);
+                holder.SetProgramVariable(field, null);
+                AssertHeld(Reset.HoldMissingTarget, 0, field + " の参照が欠けた");
+                holder.SetProgramVariable(field, kept);
+            }
+
+            AssertSettled(2, "参照を戻した");
         }
     }
 }

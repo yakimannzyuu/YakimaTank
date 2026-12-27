@@ -132,6 +132,15 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             }
 
             _other = null;
+            foreach (GameObject extra in _extraVehicles)
+            {
+                if (extra != null)
+                {
+                    extra.SetActive(false);
+                }
+            }
+
+            _extraVehicles.Clear();
             if (_reset != null)
             {
                 _reset.gameObject.SetActive(false);
