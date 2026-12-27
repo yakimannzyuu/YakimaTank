@@ -12,10 +12,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private const float Interval = 0.1f;
 
         private static int Classify(float sendTime = 10f, float lastUsed = 9f, int sender = Owner, byte format = Sync.SyncFormat,
-            Vector3? position = null, Quaternion? rotation = null, Vector3? velocity = null, Vector3? angular = null, int applied = 0, int accepted = 0)
+            Vector3? position = null, Quaternion? rotation = null, Vector3? velocity = null, Vector3? angular = null, int applied = 0, int accepted = 0,
+            int epoch = 0, int acceptedSender = Sync.NoPlayer, int acceptedEpoch = 0)
         {
             return Sync.ClassifyState(format, position ?? new Vector3(1f, 2f, 3f), rotation ?? Quaternion.Euler(0f, 30f, 0f),
-                velocity ?? new Vector3(0f, 0f, 2f), angular ?? new Vector3(0f, 0.5f, 0f), sendTime, lastUsed, sender, Owner, applied, accepted);
+                velocity ?? new Vector3(0f, 0f, 2f), angular ?? new Vector3(0f, 0.5f, 0f), sendTime, lastUsed, sender, Owner, applied, accepted,
+                epoch, acceptedSender, acceptedEpoch);
         }
 
         [Test]
@@ -34,7 +36,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 送った人がいない状態はオーナーが分からなくても使わない()
         {
             int kind = Sync.ClassifyState(Sync.SyncFormat, new Vector3(1f, 2f, 3f), Quaternion.identity, Vector3.zero, Vector3.zero,
-                10f, 9f, Sync.NoPlayer, Sync.NoPlayer, 0, 0);
+                10f, 9f, Sync.NoPlayer, Sync.NoPlayer, 0, 0, 0, Sync.NoPlayer, 0);
             Assert.That(kind, Is.EqualTo(Sync.StateReject));
         }
 
@@ -115,6 +117,39 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Classify(angular: new Vector3(0f, 0f, float.NaN)), Is.EqualTo(Sync.StateReject), "角速度の NaN");
             Assert.That(Classify(rotation: new Quaternion(float.NaN, 0f, 0f, 1f)), Is.EqualTo(Sync.StateReject), "回転の NaN");
             Assert.That(Classify(sendTime: float.NaN), Is.EqualTo(Sync.StateReject), "時刻の NaN");
+            Assert.That(Classify(sendTime: float.PositiveInfinity), Is.EqualTo(Sync.StateReject), "時刻の正の無限大");
+            Assert.That(Classify(sendTime: float.PositiveInfinity, sender: Other), Is.EqualTo(Sync.StateReject), "保留にもしない");
+            Assert.That(Classify(sendTime: float.NegativeInfinity, lastUsed: float.NegativeInfinity), Is.EqualTo(Sync.StateReject), "時刻の負の無限大");
+            Assert.That(Classify(sendTime: float.MaxValue), Is.EqualTo(Sync.StateUse), "有限の上限ちょうど");
+        }
+
+        [Test]
+        public void 車体の世代は同じ人が送った標本の中でだけ戻りを弾き別の人の低い世代は使う()
+        {
+            Assert.That(Classify(epoch: 5, acceptedSender: Owner, acceptedEpoch: 5), Is.EqualTo(Sync.StateUse), "同じ世代");
+            Assert.That(Classify(epoch: 6, acceptedSender: Owner, acceptedEpoch: 5), Is.EqualTo(Sync.StateUse), "次の世代");
+            Assert.That(Classify(epoch: 4, acceptedSender: Owner, acceptedEpoch: 5, sendTime: 100f), Is.EqualTo(Sync.StateReject), "時刻が新しくても戻った世代");
+            Assert.That(Classify(epoch: 4, acceptedSender: Other, acceptedEpoch: 5, sender: Other), Is.EqualTo(Sync.StateReject), "前のオーナーの戻った世代は保留にもしない");
+            Assert.That(Classify(epoch: 1, acceptedSender: Other, acceptedEpoch: 5), Is.EqualTo(Sync.StateUse), "今のオーナーの状態を正とする");
+            Assert.That(Classify(epoch: 0), Is.EqualTo(Sync.StateUse), "初めて受ける世代 0");
+            Assert.That(Classify(epoch: -1), Is.EqualTo(Sync.StateReject), "負の世代は初めてでも使わない");
+        }
+
+        [Test]
+        public void 所有権を取ったときの世代は引き継いだ世代と自分が送った世代のどちらよりも進む()
+        {
+            Assert.That(Sync.NextOwnerEpoch(5, 0), Is.EqualTo(6), "引き継いだ世代の次");
+            Assert.That(Sync.NextOwnerEpoch(1, 5), Is.EqualTo(6), "自分が前に送った世代の次");
+            Assert.That(Sync.NextOwnerEpoch(0, 0), Is.EqualTo(1), "何も受けず送ってもいない");
+        }
+
+        [Test]
+        public void 入力予測は表示する時刻が標本から外挿の上限を過ぎるまでの標本でだけ始める()
+        {
+            Assert.That(Sync.PredictionFresh(10f, 10.1f, 0.25f), Is.True, "表示する時刻より新しい");
+            Assert.That(Sync.PredictionFresh(10.25f, 10f, 0.25f), Is.True, "上限ちょうど");
+            Assert.That(Sync.PredictionFresh(10.26f, 10f, 0.25f), Is.False, "上限を過ぎた");
+            Assert.That(Sync.PredictionFresh(10.01f, 10f, -1f), Is.False, "負の上限は 0 とみなす");
         }
 
         [Test]

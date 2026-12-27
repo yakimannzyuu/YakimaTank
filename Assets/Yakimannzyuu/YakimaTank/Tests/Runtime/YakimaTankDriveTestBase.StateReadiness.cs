@@ -7,6 +7,7 @@ using UnityEngine;
 using UnityEngine.TestTools;
 using VRC.SDKBase;
 using VRC.Udon;
+using VRC.Udon.Common;
 using Yakimannzyuu.YakimaTank.Editor;
 using Life = Yakimannzyuu.YakimaTank.YakimaTankLife;
 using Reset = Yakimannzyuu.YakimaTank.YakimaTankResetController;
@@ -356,6 +357,66 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return GiveVehicle(Networking.LocalPlayer, clone);
             AssertBaselines(clone, Reset.BaselineInherited, "受けた状態から引き継いだ");
             AssertSettled(2, "受けた状態から引き継いだ");
+        }
+
+        /// <summary>
+        /// 現オーナーの状態を正とする（2026-12-23 の決定）。状態を受けずにオーナーになった人は低い世代から始め得るので、受け手は世代の低さでは弾かない。
+        /// 送った本人は、送信に成功して時間がたっても未確認のまま。
+        /// </summary>
+        [UnityTest]
+        public IEnumerator 状態を受けずにオーナーになった人は送れても未確認のままで受け手はその人の低い世代の状態を確定として使い前のオーナーの状態へ戻さない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi a = Session.SpawnRemotePlayer("A");
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            GameObject clone = CloneBeforeStart(a);
+            yield return StartClone();
+            SpawnReset(SpawnRegistry(_vehicleRoot, clone));
+            yield return PhysicsSeconds(0.5f);
+            UdonBehaviour[] regions = Regions(clone);
+            int[] none = { -1, -1 };
+
+            // 送る側：自分が状態を受けずにオーナーになった。
+            yield return GiveVehicle(Networking.LocalPlayer, clone);
+            foreach (UdonBehaviour region in regions)
+            {
+                region.OnPreSerialization();
+                region.OnPostSerialization(new SerializationResult(true, 100));
+            }
+
+            Assert.That(Read<int>(regions[0], nameof(Sync.syncSender)), Is.EqualTo(LocalId), "未確認のオーナーが状態を送らない");
+            yield return WaitRealtime(1f);
+            AssertBaselines(clone, Reset.BaselineUnverified, "送信に成功して時間がたった");
+            AssertHeld(Reset.HoldUnverifiedOwner, 1, "送信に成功して時間がたった");
+
+            // 受ける側：A の状態の後に、状態を受けずにオーナーになった B の状態が届いた。
+            yield return GiveVehicle(a, clone);
+            float now = Time.realtimeSinceStartup;
+            Vector3 position = clone.transform.position;
+            InjectInto(regions[0], a.playerId, 8, now, position, Quaternion.identity, Vector3.zero, true);
+            InjectLife(regions[1], now, 40, 5, none, none);
+            InjectWeapon(regions[2], now, 30f, 0f, false, 6, position, Vector3.forward);
+            Assert.That(Read<int>(regions[0], nameof(Sync.epoch)), Is.EqualTo(8), "A の状態を使わない（判定にならない）");
+
+            // 車体は、所有権の移動より先に届いて保留になっても、低い世代を理由に捨てない。
+            InjectInto(regions[0], b.playerId, 1, now + 0.1f, position, Quaternion.identity, Vector3.zero, true);
+            Assert.That(Read<int>(regions[0], nameof(Sync.epoch)), Is.EqualTo(8), "オーナーになる前の B の状態を使った");
+            yield return GiveVehicle(b, clone);
+            InjectLife(regions[1], now + 0.1f, 100, 0, none, none);
+            InjectWeapon(regions[2], now + 0.1f, 0f, 0f, true, 0, Vector3.zero, Vector3.zero);
+            Assert.That(Read<int>(regions[0], nameof(Sync.epoch)), Is.EqualTo(1), "今のオーナーの車体の世代");
+            Assert.That(Read<int>(regions[1], nameof(Life.respawnGeneration)), Is.EqualTo(0), "今のオーナーの復活の世代");
+            Assert.That(Read<int>(regions[1], nameof(Life.health)), Is.EqualTo(100), "今のオーナーの HP");
+            Assert.That(Flag(regions[2], nameof(Weapon.loaded)), Is.True, "今のオーナーの装填");
+            AssertBaselines(clone, Reset.BaselineReceived, "未確認のオーナーの状態を受けた");
+            yield return WaitSettle();
+            AssertSettled(2, "未確認のオーナーの状態を受けた");
+
+            // 前のオーナーの高い世代の標本が後から届いても、今のオーナーの状態を上書きしない。
+            InjectInto(regions[0], a.playerId, 9, now + 0.2f, position, Quaternion.identity, Vector3.zero, true);
+            Assert.That(Read<int>(regions[0], nameof(Sync.epoch)), Is.EqualTo(1), "前のオーナーの遅れた標本で上書きした");
+            yield return GiveVehicle(Networking.LocalPlayer, clone);
+            AssertBaselines(clone, Reset.BaselineInherited, "受けた状態から引き継いだ");
         }
 
         [UnityTest]

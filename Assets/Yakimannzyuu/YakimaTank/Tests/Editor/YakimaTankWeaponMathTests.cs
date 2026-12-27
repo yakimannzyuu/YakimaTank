@@ -102,6 +102,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Valid(direction: new Vector3(0f, 0f, 2f)), Is.False, "向きの大きさ");
             Assert.That(Valid(sendTime: 9f, lastUsed: 9f), Is.False, "同じ時刻");
             Assert.That(Valid(sendTime: 8f, lastUsed: 9f), Is.False, "古い時刻");
+            Assert.That(Valid(sendTime: float.NaN), Is.False, "時刻の NaN");
+            Assert.That(Valid(sendTime: float.PositiveInfinity), Is.False, "時刻の正の無限大");
+            Assert.That(Valid(sendTime: float.NegativeInfinity, lastUsed: float.NegativeInfinity), Is.False, "時刻の負の無限大");
             Assert.That(Valid(fireNumber: -1), Is.False, "負の発射の番号");
             Assert.That(Valid(fireNumber: 0), Is.True, "まだ撃っていない");
         }

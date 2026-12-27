@@ -475,7 +475,9 @@ namespace Yakimannzyuu.YakimaTank
             float now = Time.realtimeSinceStartup;
             float interval = Utilities.IsValid(vehicleSync) ? vehicleSync.sendInterval : 0.1f;
             bool turned = Mathf.Abs(Mathf.DeltaAngle(yaw, _sentYaw)) > SendAngle || Mathf.Abs(pitch - _sentPitch) > SendAngle;
-            if (_pendingSend || ((turned || _retrySend) && now - _lastRequestTime >= interval))
+
+            // 所有権を失った通知が届く前は、オーナーの印だけが残っている。
+            if ((_pendingSend || ((turned || _retrySend) && now - _lastRequestTime >= interval)) && _IsLocalOwner())
             {
                 _pendingSend = false;
                 _retrySend = false;
@@ -582,7 +584,8 @@ namespace Yakimannzyuu.YakimaTank
 
         public override void OnPreSerialization()
         {
-            if (!isOwnerMode)
+            // 送る要求をした後に所有権が移っていることがあるので、送る直前にも実際のオーナーかを見る。
+            if (!isOwnerMode || !_IsLocalOwner())
             {
                 return;
             }
@@ -799,7 +802,7 @@ namespace Yakimannzyuu.YakimaTank
                    && Mathf.Abs(firePosition.z) <= YakimaTankVehicleSync.MaxPosition
                    && fireDirection.magnitude <= 1f + YakimaTankVehicleSync.RotationTolerance
                    && fireNumber >= 0
-                   && sendTime > lastUsedTime;
+                   && YakimaTankResetController.IsSendTimeValid(sendTime, lastUsedTime);
         }
 
         public static Vector3 ShellPosition(Vector3 position, Vector3 velocity, float gravity, float deltaTime)

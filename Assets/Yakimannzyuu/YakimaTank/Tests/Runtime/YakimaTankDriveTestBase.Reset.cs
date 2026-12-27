@@ -562,6 +562,93 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AssertRegions(clone, nameof(Sync.resetStarts), 1, "Start の後に 1 回だけ適用を始めない");
         }
 
+        [UnityTest]
+        public IEnumerator 送った時刻が有限でない状態は3領域とも使わずその後の正しい状態を使える()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            yield return GiveVehicle(b, _vehicleRoot);
+            float[] broken = { float.NaN, float.PositiveInfinity, float.NegativeInfinity };
+            float now = Time.realtimeSinceStartup;
+            Vector3 kept = _vehicleRoot.transform.position;
+            InjectApplied(_vehicleRoot, b.playerId, now, 0, health: 60, loaded: false);
+            int[] rejected = Counts(_vehicleRoot, nameof(Sync.rejectedCount));
+            foreach (float time in broken)
+            {
+                InjectApplied(_vehicleRoot, b.playerId, time, 1, health: 90, position: kept + new Vector3(20f, 0f, 0f));
+            }
+
+            yield return null;
+            Assert.That(Counts(_vehicleRoot, nameof(Sync.rejectedCount)), Is.EqualTo(rejected.Select(r => r + broken.Length)), "有限でない時刻を弾かない（車体・Life・武器）");
+            AssertRegions(_vehicleRoot, nameof(Sync.resetApplied), 0, "弾いた状態の番号を使った");
+            AssertBaselines(_vehicleRoot, Reset.BaselineReceived, "弾いた状態で確定が変わった");
+            Assert.That(Vector3.Distance(_vehicleRoot.transform.position, kept), Is.LessThan(1e-3f), "弾いた状態の位置に置いた");
+            Assert.That(Health, Is.EqualTo(60), "弾いた状態の HP を使った");
+            Assert.That(Flag(WeaponUdon, nameof(Weapon.loaded)), Is.False, "弾いた状態の装填を使った");
+
+            InjectApplied(_vehicleRoot, b.playerId, now + 0.1f, 0, health: 50);
+            Assert.That(Counts(_vehicleRoot, nameof(Sync.rejectedCount)), Is.EqualTo(rejected.Select(r => r + broken.Length)), "有限でない時刻の後の正しい状態を弾いた（車体・Life・武器）");
+            Assert.That(Health, Is.EqualTo(50));
+
+            // Start の前でも同じ。先に壊れた時刻が届いても、後の正しい状態を落とさない。
+            GameObject clone = CloneBeforeStart(b);
+            foreach (float time in broken)
+            {
+                InjectApplied(clone, b.playerId, time, 1, health: 90);
+            }
+
+            InjectApplied(clone, b.playerId, now + 0.1f, 0, health: 40, loaded: false);
+            yield return StartClone();
+            AssertBaselines(clone, Reset.BaselineReceived, "Start の前の正しい状態");
+            AssertRegions(clone, nameof(Sync.resetApplied), 0, "Start の前の壊れた時刻の状態を使った");
+            Assert.That(Read<int>(Regions(clone)[1], nameof(Life.health)), Is.EqualTo(40));
+            Assert.That(Flag(Regions(clone)[2], nameof(Weapon.loaded)), Is.False);
+        }
+
+        [UnityTest]
+        public IEnumerator 所有権の通知が届く前でも実際のオーナーでない領域は同期変数を書かず送る要求もしない()
+        {
+            yield return Place(withPlayer: true);
+            VRCPlayerApi b = Session.SpawnRemotePlayer("B");
+            yield return GiveVehicle(b, _vehicleRoot);
+            InjectApplied(_vehicleRoot, b.playerId, Time.realtimeSinceStartup, 0, health: 40, loaded: false);
+            UdonBehaviour[] regions = Regions(_vehicleRoot);
+            int epoch = Epoch;
+            int[] requests = Counts(_vehicleRoot, nameof(Sync.requestedCount));
+
+            // 所有権を失った通知がまだ届かず、オーナーの印と、送るはずだった値が残っている。
+            foreach (UdonBehaviour region in regions)
+            {
+                region.SetProgramVariable(nameof(Sync.isOwnerMode), true);
+            }
+
+            regions[0].SetProgramVariable(nameof(Sync.epoch), epoch + 5);
+            regions[1].SetProgramVariable(nameof(Life.health), 90);
+            regions[2].SetProgramVariable(nameof(Weapon.yaw), 40f);
+            SetInput(1f, 0f, 0f);
+            foreach (UdonBehaviour region in regions)
+            {
+                region.OnPreSerialization();
+            }
+
+            regions[1].SendCustomEvent(nameof(Life._RetrySend));
+            yield return WaitRealtime(0.3f);
+            int[] after = Counts(_vehicleRoot, nameof(Sync.requestedCount));
+
+            // 作ったオーナーの印は、判定の前に戻す。
+            SetInput(0f, 0f, 0f);
+            foreach (UdonBehaviour region in regions)
+            {
+                region.SetProgramVariable(nameof(Sync.isOwnerMode), false);
+            }
+
+            Assert.That(Read<int>(regions[0], nameof(Sync.syncSender)), Is.EqualTo(b.playerId), "車体の送った人を書いた");
+            Assert.That(Read<int>(regions[0], nameof(Sync.syncEpoch)), Is.EqualTo(epoch), "車体の世代を書いた");
+            Assert.That(Read<int>(regions[1], nameof(Life.syncHealth)), Is.EqualTo(40), "Life の HP を書いた");
+            Assert.That(Read<float>(regions[2], nameof(Weapon.syncYaw)), Is.EqualTo(0f), "武器の角度を書いた");
+            Assert.That(after, Is.EqualTo(requests), "送る要求をした（車体・Life・武器）");
+        }
+
         // ---- Life・車体の確定（R3。SPEC §4 の②③⑤・§5。RST-LIFE／RST-POSE／RST-RACE／FX-RST-01） ----
 
         [UnityTest]
