@@ -229,7 +229,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             var serialized = new SerializedObject(settings);
             SerializedProperty list = serialized.FindProperty(nameof(Settings.leftWheels));
             Assert.That(YakimaTankPartFields.NameOf(list.GetArrayElementAtIndex(1)), Is.EqualTo("leftWheels[1]"));
-            YakimaTankSetupWindow.RemoveElement(list, 1);
+            YakimaTankPartFields.RemoveElement(list, 1);
             serialized.ApplyModifiedProperties();
             Assert.That(settings.leftWheels, Is.EqualTo(new[] { wheels[0], wheels[2], added }));
 

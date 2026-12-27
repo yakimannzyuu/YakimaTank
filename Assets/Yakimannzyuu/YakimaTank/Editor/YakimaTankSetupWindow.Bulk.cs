@@ -32,22 +32,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _bulkJson = null;
         }
 
-        // 出力先をふさぐファイルやほかの設定は、この設定の値を変えずに増減する。
+        // 出力先をふさぐファイルやほかの設定と、旧モデルのアセットは、この設定の値を変えずに変わる。
         private void OnFocus()
         {
             _bulkJson = null;
+            _rebindJson = null;
         }
 
         private void OnProjectChange()
         {
             _bulkJson = null;
+            _rebindJson = null;
             Repaint();
         }
 
         /// <summary>案の作り直しは Layout だけで行う。途中で行が増減すると、Layout と描画の数が合わなくなる。</summary>
         private void UpdateBulk()
         {
-            bool empty = YakimaTankBulkPlan.HasEmptyField(settings);
+            // 旧参照があれば、差し替えの確認を先に済ませる（残っている間は、一括反映の案も作れない）。
+            bool empty = _rebind == null && YakimaTankBulkPlan.HasEmptyField(settings);
             _bulkOffered = empty && bulkSettings != settings;
             if (!empty || _bulkOffered)
             {

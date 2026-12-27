@@ -11,7 +11,7 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -373,11 +373,29 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 // 生成前表示は、Editor 連携の事前確認と同じ共通生成計画を見る（何も書かない）。
                 (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
                 YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
-                Show(plan.Diagnostics, null, plan);
+                string old = YakimaTankModelRebind.GenerationProblem(settings);
+                if (old == null)
+                {
+                    Show(plan.Diagnostics, null, plan);
+                }
+                else
+                {
+                    // 計画は旧参照を見ないので「書き込めます」と出し得る。止める理由だけを見せる。
+                    Show(plan.Diagnostics.Append(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = string.Empty, Message = old }), null);
+                }
             }
 
             if (GUILayout.Button("生成"))
             {
+                // 共通の検証は、任意の欄（回すだけの輪・履帯の対象）と装甲の旧参照を Error にしない。設定を保存する前にここで止める。
+                string old = YakimaTankModelRebind.GenerationProblem(settings);
+                if (old != null)
+                {
+                    _messages.Clear();
+                    _messages.Add($"Error 生成：{old}\n設定は保存していません。");
+                    return;
+                }
+
                 // 旧出力への上書きは、対象と影響を示した今回限りの明示操作だけを許可する（2C-2）。
                 // 取消では前段（設定保存・履帯クリップ適用）も含めて何も書かない。
                 YakimaTankOverwriteConfirmation confirmation =

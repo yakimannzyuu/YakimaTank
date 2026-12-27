@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
@@ -24,8 +25,61 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// </summary>
         internal static int CurrentId(Settings settings, string field)
         {
-            SerializedProperty property = settings == null ? null : new SerializedObject(settings).FindProperty(field.Replace("[", ".Array.data["));
+            SerializedProperty property = settings == null ? null : Find(new SerializedObject(settings), field);
             return property == null || property.isArray ? 0 : property.objectReferenceInstanceIDValue;
+        }
+
+        /// <summary>識別子の欄。なければ null。</summary>
+        internal static SerializedProperty Find(SerializedObject serialized, string field)
+        {
+            return serialized.FindProperty(field.Replace("[", ".Array.data["));
+        }
+
+        /// <summary>
+        /// 複数の欄を Undo 1 回でまとめて書く。書いた値を読み返して違うか、途中で例外が出れば、この編集だけを戻して理由を返す。
+        /// 書けたら null。書いてよいかは、呼ぶ側が先に確かめる。
+        /// </summary>
+        internal static string Edit(Settings settings, string undoName, Action<SerializedObject> write, Func<bool> isWritten)
+        {
+            string before = EditorJsonUtility.ToJson(settings);
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName(undoName);
+            int group = Undo.GetCurrentGroup();
+            string error;
+            try
+            {
+                var serialized = new SerializedObject(settings);
+                write(serialized);
+                serialized.ApplyModifiedProperties();
+                error = isWritten() ? null : "書いた値を読み返すと違っていました。";
+            }
+            catch (Exception exception)
+            {
+                error = exception.Message;
+            }
+
+            if (error == null)
+            {
+                Undo.IncrementCurrentGroup();
+                return null;
+            }
+
+            Undo.RevertAllDownToGroup(group);
+            return error + (EditorJsonUtility.ToJson(settings) == before
+                ? "設定は反映の前に戻しました。"
+                : "設定を反映の前に戻せたか確かめられません。生成の前に、手順 1 と出力先を確かめてください。");
+        }
+
+        /// <summary>配列の要素を 1 つ消し、後ろを詰める。</summary>
+        internal static void RemoveElement(SerializedProperty list, int index)
+        {
+            // 参照の入った要素は、1 回目の削除で空になるだけで残ることがある。
+            int size = list.arraySize;
+            list.DeleteArrayElementAtIndex(index);
+            if (list.arraySize == size)
+            {
+                list.DeleteArrayElementAtIndex(index);
+            }
         }
 
         /// <summary>書けたら null、書けなければ理由。</summary>
@@ -50,7 +104,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             var serialized = new SerializedObject(settings);
-            SerializedProperty property = serialized.FindProperty(field.Replace("[", ".Array.data["));
+            SerializedProperty property = Find(serialized, field);
             if (property == null && field == YakimaTankSetupValidator.TurretField)
             {
                 // 固定 1 組の要素 0 は、最初の砲塔を選んだときに初めて作る。
