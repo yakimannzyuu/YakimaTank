@@ -8,7 +8,7 @@ namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
     /// 武器の同期（仕様書 0.5.0）。ルートの子の `Weapon` に置き、車体とは別の所有権の領域にする（将来、武器だけを砲手に渡せる）。
-    /// オーナーは入力から砲塔と砲身を回し、装填して撃ち、角度・装填・発射の番号と砲口・全車両リセットの適用済みの番号（#7）を送る。オーナー以外は最新の角度へ寄せ、
+    /// オーナーは、座っている人の入力か、空席で資格のある Bot の要求（<see cref="YakimaTankBotDriver"/>）から砲塔と砲身を回し、装填して撃ち、角度・装填・発射の番号と砲口・全車両リセットの適用済みの番号（#7）を送る。オーナー以外は最新の角度へ寄せ、
     /// 発射の番号が変わったら見た目の砲弾を出す。命中を数えるのは撃った人のクライアントの砲弾だけで、当たった車両の生存の状態へ申告する（0.6.0）。
     /// 全体リセット（#7）では、オーナーが自分の R で角度・装填を 1 回だけ戻し、各端末が境界の前の R の砲弾を止める（D2-A）。
     /// 計算は静的な関数に分けて EditMode で確かめる。
@@ -373,9 +373,9 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// 照準を動かし、撃てるか：車体と武器の両方の所有権を持ち、自分が座って入力が有効になっていて、車両が破壊されていない。
+        /// 人の入力で照準を動かし、撃てるか：車体と武器の両方の所有権を持ち、自分が座って入力が有効になっていて、車両が破壊されていない。
         /// 所有権を失った通知が届く前はオーナーの印だけが残っているので、両方とも実際のオーナーかも見る。
-        /// Bot の要求はここへつないでいないので、無人では照準も発射も動かない。
+        /// 無人の Bot は、これとは別に <see cref="_ResolveBot"/> で確かめる。
         /// </summary>
         private bool _IsArmed()
         {
@@ -384,6 +384,18 @@ namespace Yakimannzyuu.YakimaTank
                    && Utilities.IsValid(vehicleSync) && vehicleSync.isOwnerMode
                    && (!Utilities.IsValid(life) || !life._IsDestroyed())
                    && _IsLocalOwner() && YakimaTankVehicle.IsLocallyOwned(vehicleSync.gameObject);
+        }
+
+        /// <summary>この車両を狙わせてよい Bot の部品。資格か目標がなければ null。空席・所有権・HP・設定・リセットは、部品が今の状態で確かめ直す。</summary>
+        private YakimaTankBotDriver _ResolveBot()
+        {
+            if (!Utilities.IsValid(vehicleSync) || !Utilities.IsValid(vehicleSync.vehicle))
+            {
+                return null;
+            }
+
+            YakimaTankBotDriver bot = vehicleSync.vehicle.botDriver;
+            return Utilities.IsValid(bot) && bot._CanAim() ? bot : null;
         }
 
         /// <summary>
@@ -446,7 +458,16 @@ namespace Yakimannzyuu.YakimaTank
         {
             bool armed = _IsArmed();
             bool hasControl = Utilities.IsValid(control);
-            if (armed && hasControl)
+
+            // 人が優先。Bot の角度も、Desktop の人の照準と同じ速さと範囲で追う。
+            YakimaTankBotDriver bot = armed ? null : _ResolveBot();
+            bool hasBot = Utilities.IsValid(bot);
+            if (hasBot)
+            {
+                yaw = StepYawToTarget(yaw, YakimaTankVehicle.FiniteOrZero(bot.aimYawRequest), turretTurnRate, deltaTime);
+                pitch = StepPitchToTarget(pitch, YakimaTankVehicle.FiniteOrZero(bot.aimPitchRequest), gunTurnRate, deltaTime, gunPitchMin, gunPitchMax);
+            }
+            else if (armed && hasControl)
             {
                 // 有限でない値が一度でも角度に入ると、その後の正しい入力でも戻らない。
                 float yawInput = YakimaTankVehicle.FiniteOrZero(control.turretYawInput);
@@ -479,6 +500,15 @@ namespace Yakimannzyuu.YakimaTank
                 // その回の角度を当ててから砲口を読む。当てる前だと、1 フレーム前の向きと位置で撃つ。
                 _ApplyAngles();
                 _Fire();
+            }
+            else if (hasBot && ShouldFire(loaded, bot.fireRequest, true))
+            {
+                _ApplyAngles();
+                if (bot._ConfirmShot())
+                {
+                    _Fire();
+                    bot._OnShotFired();
+                }
             }
 
             float now = Time.realtimeSinceStartup;
@@ -766,7 +796,7 @@ namespace Yakimannzyuu.YakimaTank
             return Mathf.Clamp(pitch + Mathf.Clamp(input, -1f, 1f) * turnRate * deltaTime, pitchMin, pitchMax);
         }
 
-        /// <summary>撃つか。armed は、車体と武器の両方の所有権を持ち、自分が座っていること。押し続けても、装填ごとに 1 発。</summary>
+        /// <summary>撃つか。armed は、車体と武器の両方の所有権を持ち、自分が座っているか、資格のある Bot が担当していること。押し続けても、装填ごとに 1 発。</summary>
         public static bool ShouldFire(bool loaded, bool fireInput, bool armed)
         {
             return loaded && fireInput && armed;

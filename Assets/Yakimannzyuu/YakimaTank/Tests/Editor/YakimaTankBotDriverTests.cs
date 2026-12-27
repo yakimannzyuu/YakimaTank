@@ -6,7 +6,7 @@ using Driver = Yakimannzyuu.YakimaTank.YakimaTankBotDriver;
 
 namespace Yakimannzyuu.YakimaTank.Editor.Tests
 {
-    /// <summary>Bot の操作資格の、車両ごとの条件（#6 の B1）と、巡回の計算（B2）。全車の完了と登録の有無は PlayMode で確かめる。</summary>
+    /// <summary>Bot の操作資格の、車両ごとの条件（#6 の B1）と、巡回の計算（B2）と、照準の計算（B3）。全車の完了と登録の有無は PlayMode で確かめる。</summary>
     public class YakimaTankBotDriverTests
     {
         [TestCase(Bot.ModeMove)]
@@ -100,6 +100,97 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Join(21f, 30f), Is.EqualTo(3));
             Assert.That(Join(10f, 60f), Is.EqualTo(4), "経路から離れた所");
             Assert.That(Join(-1f, 30f), Is.EqualTo(1), "終わりから周回路の始まりへ戻る辺");
+        }
+
+        [Test]
+        public void 敵は両方の陣営が分かっていて違うときだけ()
+        {
+            Assert.That(Driver.IsEnemy(Bot.TeamA, Bot.TeamB), Is.True);
+            Assert.That(Driver.IsEnemy(Bot.TeamB, Bot.TeamA), Is.True);
+            Assert.That(Driver.IsEnemy(Bot.TeamA, Bot.TeamA), Is.False);
+            Assert.That(Driver.IsEnemy(Bot.TeamUnknown, Bot.TeamB), Is.False);
+            Assert.That(Driver.IsEnemy(Bot.TeamA, Bot.TeamUnknown), Is.False);
+        }
+
+        [Test]
+        public void 候補は近い順で同じ距離なら番号の順に並べ狙えない車両を飛ばす()
+        {
+            var ranges = new[] { -1f, 30f, 10f, 30f, -1f, 0f };
+            Assert.That(new[] { 0, 1, 2, 3, 4 }.Select(rank => Driver.RankedCandidate(ranges, rank)), Is.EqualTo(new[] { 5, 2, 1, 3, Driver.NoTarget }));
+            Assert.That(Driver.RankedCandidate(new[] { -1f }, 0), Is.EqualTo(Driver.NoTarget));
+        }
+
+        [Test]
+        public void 狙う距離は上限と砲弾の届く距離の短い方()
+        {
+            Assert.That(Driver.AttackRange(200f, 3f), Is.EqualTo(Driver.AttackDistance));
+            Assert.That(Driver.AttackRange(20f, 2f), Is.EqualTo(40f));
+        }
+
+        [TestCase(0f, 0f, 1f, 0f, 0f)]
+        [TestCase(1f, 0f, 1f, 45f, 0f)]
+        [TestCase(-1f, 0f, 0f, -90f, 0f)]
+        [TestCase(0f, 1f, 1f, 0f, 45f)]
+        [TestCase(0f, -1f, -1f, 180f, -45f)]
+        public void 狙う角度は傾いた車体から見て右と上が正(float x, float y, float z, float yaw, float pitch)
+        {
+            Quaternion body = Quaternion.Euler(12f, 70f, -8f);
+            Vector2 angles = Driver.AimAngles(body, body * new Vector3(x, y, z));
+            Assert.That(Mathf.DeltaAngle(angles.x, yaw), Is.EqualTo(0f).Within(0.01f));
+            Assert.That(angles.y, Is.EqualTo(pitch).Within(0.01f));
+        }
+
+        [TestCase(0f)]
+        [TestCase(8f)]
+        [TestCase(-10f)]
+        public void 狙う点へ撃った砲弾は動く目標の中心の近くを通る(float speed)
+        {
+            var origin = new Vector3(3f, 2f, -4f);
+            const float barrelLength = 4f;
+            var target = new Vector3(20f, 1f, 45f);
+            Vector3 velocity = new Vector3(1f, 0f, 0.3f).normalized * speed;
+            Vector3 direction = (Driver.LeadPoint(origin, barrelLength, target, velocity, 200f, 9.81f) - origin).normalized;
+            Vector3 muzzle = origin + direction * barrelLength;
+            float nearest = float.MaxValue;
+            for (float time = 0f; time < 0.5f; time += 0.0005f)
+            {
+                nearest = Mathf.Min(nearest, Vector3.Distance(YakimaTankWeaponSync.ShellPosition(muzzle, direction * 200f, 9.81f, time), target + velocity * time));
+            }
+
+            Assert.That(nearest, Is.LessThan(0.15f));
+        }
+
+        [Test]
+        public void 狙いは左右と上下の両方が許す幅に入ったときだけ合い左右は180度をまたいでも測る()
+        {
+            Assert.That(Driver.IsAimed(179f, 1f, -179.5f, 0f), Is.True);
+            Assert.That(Driver.IsAimed(0f, 0f, 2.1f, 0f), Is.False);
+            Assert.That(Driver.IsAimed(0f, 0f, 0f, -2.1f), Is.False);
+        }
+
+        [Test]
+        public void 照準のずれは同じ車両の同じ順なら同じで幅に収まり左右と上下の両側へ散る()
+        {
+            Vector2[] all = Enumerable.Range(0, 6).SelectMany(slot => Enumerable.Range(0, 200).Select(shot => Driver.SpreadOf(slot, shot))).ToArray();
+            Assert.That(all.All(s => Mathf.Abs(s.x) <= Driver.SpreadYaw && Mathf.Abs(s.y) <= Driver.SpreadPitch), Is.True, "幅を超えた");
+            Assert.That(Driver.SpreadOf(2, 7), Is.EqualTo(Driver.SpreadOf(2, 7)));
+            Assert.That(Driver.SpreadOf(2, 8), Is.Not.EqualTo(Driver.SpreadOf(2, 7)));
+            Assert.That(Mathf.Abs(all.Average(s => s.x)), Is.LessThan(0.15f), "左右のどちらかへ寄った");
+            Assert.That(Mathf.Abs(all.Average(s => s.y)), Is.LessThan(0.15f), "上下のどちらかへ寄った");
+            Vector2 late = Driver.SpreadOf(63, int.MaxValue);
+            Assert.That(Mathf.Abs(late.x) <= Driver.SpreadYaw && Mathf.Abs(late.y) <= Driver.SpreadPitch, Is.True, "大きい番号");
+        }
+
+        [Test]
+        public void 弾の線の近くは目標までの間だけで着弾までに横切る車両も数える()
+        {
+            bool Near(Vector3 center, Vector3 velocity) => Driver.IsNearLine(Vector3.zero, Vector3.forward, 50f, center, velocity, 100f, 10f, 3f);
+            Assert.That(Driver.IsNearLine(Vector3.zero, Vector3.forward, 50f, new Vector3(0f, -5f, 50f), Vector3.zero, 50f, 10f, 3f), Is.True, "落ちた弾が下の車両に当たる");
+            Assert.That(Near(new Vector3(2f, 0f, 20f), Vector3.zero), Is.True);
+            Assert.That(Near(new Vector3(5f, 0f, 20f), Vector3.zero), Is.False);
+            Assert.That(Near(new Vector3(5f, 0f, 40f), Vector3.left * 10f), Is.True, "着弾までに線へ入る");
+            Assert.That(Near(new Vector3(0f, 0f, 60f), Vector3.zero), Is.False, "目標の先");
+            Assert.That(Near(new Vector3(0f, 0f, -10f), Vector3.zero), Is.False, "後ろ");
         }
     }
 }

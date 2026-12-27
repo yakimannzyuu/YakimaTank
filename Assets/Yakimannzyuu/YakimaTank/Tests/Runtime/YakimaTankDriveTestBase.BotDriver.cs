@@ -176,7 +176,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         }
 
         [UnityTest]
-        public IEnumerator 移動も攻撃も選んだだけではBotの要求と採用入力と照準と発射は0のままで攻撃の要求があっても撃たない([Values(Bot.ModeMove, Bot.ModeAttack)] int mode)
+        public IEnumerator 経路がなければ移動も攻撃も選んだだけではBotの要求と採用入力と照準と発射は0のままで目標のない攻撃の要求では撃たない([Values(Bot.ModeMove, Bot.ModeAttack)] int mode)
         {
             yield return PlaceWithPanel();
             string aims = Aims();

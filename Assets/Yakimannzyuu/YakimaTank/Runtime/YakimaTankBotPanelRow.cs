@@ -217,7 +217,7 @@ namespace Yakimannzyuu.YakimaTank
 
         /// <summary>
         /// 操縦の欄。空席で Bot のモードを選んでいれば、走行中か、保留の理由（driverHold、<see cref="YakimaTankBotDriver"/> の Hold…）を出す。
-        /// 攻撃はまだつないでいないので、「攻撃もする」でも攻撃すると読める文字にしない。欄の幅に 1 行で入るのは全角 8 文字まで。
+        /// 「攻撃中」は敵を探して撃つ状態のことで、今狙っている敵がいるかは出さない（目標は同期しないので、ほかの人が担当する車両では分からない）。欄の幅に 1 行で入るのは全角 8 文字まで。
         /// </summary>
         public static string ControlText(int control, int mode, int driverHold)
         {
@@ -248,7 +248,7 @@ namespace Yakimannzyuu.YakimaTank
             switch (driverHold)
             {
                 case YakimaTankBotDriver.HoldNone:
-                    return mode == YakimaTankBotModeSettings.ModeAttack ? "走行中・攻撃なし" : "走行中";
+                    return mode == YakimaTankBotModeSettings.ModeAttack ? "走行中・攻撃中" : "走行中";
                 case YakimaTankBotDriver.HoldOccupied:
                 case YakimaTankBotDriver.HoldBoarding:
                     // 自分が座った直後は、行の見る座席の番号より先に Bot の部品が着席を知る。
