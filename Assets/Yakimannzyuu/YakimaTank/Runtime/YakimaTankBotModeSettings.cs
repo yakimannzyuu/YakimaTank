@@ -13,6 +13,7 @@ namespace Yakimannzyuu.YakimaTank
     /// 同期するのは、一覧と同じ順・長さの整数の配列 1 本だけ。1 行は「改訂番号×4＋モード」。改訂は、同じモードに戻った後に届いた古い押下を見分けるために付ける。
     /// 変更は参加者の誰でも要求でき、この部品のオーナーだけが受理して改訂を進める。押すための所有権の移動はしない。
     /// 保証するのは公開（送信の成功）まで済んだ設定。受理しただけで公開の前にオーナーが退出した変更は、どこにも残らないので復元できない。
+    /// 管理パネルの行（<see cref="rows"/>）があれば、その表示の更新もここから始める。
     /// 計算は静的な関数に分けて EditMode で確かめる。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
@@ -118,9 +119,30 @@ namespace Yakimannzyuu.YakimaTank
         public const int HoldPending = 7;
         public const int HoldRevisionLimit = 8;
 
+        // 車両のチーム（teamIds）。
+        public const int TeamA = 0;
+        public const int TeamB = 1;
+
+        /// <summary>配置枠との対応が分からない。生成の確かめで止める。</summary>
+        public const int TeamUnknown = -1;
+
+        /// <summary>パネルの表示を作り直す間隔（秒）。HP や乗り降りの変化は、ここへ知らせが来ないため。</summary>
+        public const float DisplayInterval = 0.2f;
+
         [Header("シーンの参照")]
-        [Tooltip("全車両リセットの受付。車両の一覧もここから読む（別々に参照すると、行の順番が食い違い得る）")]
+        [Tooltip("全車両リセットの受付。設定の行の数は、この受付の車両の一覧から決める（別々に参照すると、行の順番が食い違い得る）")]
         public YakimaTankResetController resetController;
+
+        [Header("パネル（生成時に入れる。同期しない。なくても設定は動く）")]
+        [Tooltip("行が車両を引く一覧。受付の一覧と同じ物でなければ、行は設定不備を出す")]
+        public YakimaTankVehicleRegistry registry;
+
+        // 一覧と同じ順の、配置枠の情報。
+        public string[] slotNames = new string[0];
+        public int[] teamIds = new int[0];
+        public string[] displayNames = new string[0];
+
+        public YakimaTankBotPanelRow[] rows = new YakimaTankBotPanelRow[0];
 
         [Header("同期変数")]
         [UdonSynced] public int[] syncEntries = new int[0];
@@ -178,6 +200,20 @@ namespace Yakimannzyuu.YakimaTank
         public int incomingRequest;
         public int incomingMode;
 
+        // 最後の表示の更新で数えた、全部の行に共通の値。
+        public int panelState = StateUninitialized;
+
+        /// <summary>全車の完了を認めない理由（<see cref="YakimaTankResetController"/> の Hold…）。</summary>
+        public int panelResetHold;
+
+        public int panelApplied;
+        public int panelTotal;
+
+        /// <summary>表示を作り直した数。行と文字の書き換えの数は、行とボタンが別に数える。</summary>
+        public int displayRefreshes;
+
+        private float _nextDisplay;
+
         private bool _started;
 
         /// <summary>acceptedEntries が、公開された設定を持つ。配列の中の 0 からは推測しない（全車「なし」と区別できない）。</summary>
@@ -228,6 +264,50 @@ namespace Yakimannzyuu.YakimaTank
             {
                 _ApplyOwnership(true);
             }
+        }
+
+        // ---- パネルの表示 ----
+
+        /// <summary>パネル全体の更新の起点はここだけ。行ごとに始めると、全車の完了の判定を行の数だけ重ねる。</summary>
+        private void Update()
+        {
+            if (rows.Length == 0 || Time.time < _nextDisplay)
+            {
+                return;
+            }
+
+            _nextDisplay = Time.time + DisplayInterval;
+            _RefreshPanel();
+        }
+
+        /// <summary>設定か要求が変わった。続けて変わっても、次のフレームの 1 回の更新にまとめる。</summary>
+        private void _QueueDisplay()
+        {
+            _nextDisplay = 0f;
+        }
+
+        /// <summary>全部の行に共通の値を 1 回だけ数えてから、各行を作り直す。</summary>
+        public void _RefreshPanel()
+        {
+            displayRefreshes++;
+            panelState = _GetSettingsState();
+            bool confirmed = panelState == StateConfirmed;
+            panelResetHold = confirmed ? resetController._GetControlHoldReason() : YakimaTankResetController.HoldNone;
+            panelApplied = panelResetHold == YakimaTankResetController.HoldNone ? 0 : resetController._CountExactlyApplied();
+            panelTotal = _VehicleCount();
+            for (int index = 0; index < rows.Length; index++)
+            {
+                if (Utilities.IsValid(rows[index]))
+                {
+                    rows[index]._RefreshRow();
+                }
+            }
+        }
+
+        /// <summary>表示のための保留の理由。<see cref="_GetHoldReason"/> と同じ決め方で、全車の完了だけは最後の更新で数えた値を使う。押すときの資格には使わない。</summary>
+        public int _GetPanelHoldReason(int panelIndex)
+        {
+            return _HoldReasonOf(panelIndex, panelState, panelResetHold == YakimaTankResetController.HoldNone);
         }
 
         private bool _IsLocalOwner()
@@ -337,13 +417,18 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>行の変更を保留する理由（Hold…）。HP 0・有人・車両の所有は理由にしない（次の復活や降車の後の設定を先に選べるように）。</summary>
         public int _GetHoldReason(int holdIndex)
         {
-            int state = _GetSettingsState();
+            int current = _GetSettingsState();
+            return _HoldReasonOf(holdIndex, current, current == StateConfirmed && resetController._IsAllSettledForControl());
+        }
+
+        private int _HoldReasonOf(int rowIndex, int state, bool settled)
+        {
             if (state == StateMisconfigured)
             {
                 return HoldMisconfigured;
             }
 
-            if (holdIndex < 0 || (acceptedEntries.Length > 0 && holdIndex >= acceptedEntries.Length))
+            if (rowIndex < 0 || (acceptedEntries.Length > 0 && rowIndex >= acceptedEntries.Length))
             {
                 return HoldBadRow;
             }
@@ -363,17 +448,17 @@ namespace Yakimannzyuu.YakimaTank
                 return HoldWaitingSync;
             }
 
-            if (!resetController._IsAllSettledForControl())
+            if (!settled)
             {
                 return HoldReset;
             }
 
-            if (_GetPendingState(holdIndex) == PendingRequested)
+            if (_GetPendingState(rowIndex) == PendingRequested)
             {
                 return HoldPending;
             }
 
-            return RevisionOf(acceptedEntries[holdIndex]) >= MaxRevision ? HoldRevisionLimit : HoldNone;
+            return RevisionOf(acceptedEntries[rowIndex]) >= MaxRevision ? HoldRevisionLimit : HoldNone;
         }
 
         /// <summary>この端末から見て、行をこのモードへ変える要求を始められる。今の確定値と同じモードは要求にしない。</summary>
@@ -401,6 +486,7 @@ namespace Yakimannzyuu.YakimaTank
             pendingRequests[requestedIndex] = resetController.request;
             pendingTimes[requestedIndex] = Time.realtimeSinceStartup;
             sentRequests++;
+            _QueueDisplay();
             if (isOwnerMode)
             {
                 // 自分宛てのイベントの往復は待たないが、確かめは同じものを通す。
@@ -509,6 +595,7 @@ namespace Yakimannzyuu.YakimaTank
                 _unresolved = true;
             }
 
+            _QueueDisplay();
             ownerGeneration++;
             isOwnerMode = owner;
             _inFlight = false;
@@ -549,6 +636,7 @@ namespace Yakimannzyuu.YakimaTank
         /// <summary>食い違う設定を受けた。未公開の変更は捨てて保留する。過去の確定値は表示のために残す。</summary>
         private void _HoldForConflict()
         {
+            _QueueDisplay();
             _unresolved = true;
             _inFlight = false;
             sendPending = false;
@@ -673,6 +761,7 @@ namespace Yakimannzyuu.YakimaTank
             settingsState = StateConfirmed;
             sendPending = !SameEntries(workingEntries, acceptedEntries);
             _SettlePending();
+            _QueueDisplay();
             if (sendPending)
             {
                 _QueueSend();
@@ -742,6 +831,7 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             _SettlePending();
+            _QueueDisplay();
         }
 
         // ---- 計算（EditMode で確かめる） ----

@@ -156,9 +156,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(Status(request: 1, applied: 0), Is.EqualTo(Reset.StatusResetting), "受理された R をまだ 1 台も確かめていない");
             Assert.That(Status(request: 1, applied: 2), Is.EqualTo(Reset.StatusDone), "全車が適用した");
             Assert.That(Status(request: 0, applied: 2), Is.EqualTo(Reset.StatusReady), "手動リセット 0 件で全車がそろった（完了ではない）");
-            Assert.That(Reset.StatusText(Reset.StatusRequested, 2, 2, false), Does.Contain("REQUESTED"));
-            Assert.That(Reset.StatusText(Reset.StatusResetting, 1, 2, true), Does.Contain("RESETTING 1/2"));
-            Assert.That(Reset.StatusText(Reset.StatusDone, 6, 6, false), Does.Contain("RESET DONE 6/6"));
+            Assert.That(Reset.StatusText(Reset.StatusRequested, 2, 2, false), Does.Contain("要求中"));
+            Assert.That(Reset.StatusText(Reset.StatusResetting, 1, 2, true), Does.Contain("リセット中 1/2"));
+            Assert.That(Reset.StatusText(Reset.StatusDone, 6, 6, false), Does.Contain("リセット完了 6/6"));
         }
 
         [Test]
@@ -177,18 +177,18 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 Assert.That(status, Is.EqualTo(expected), why);
                 Assert.That(Reset.IsPressable(status), Is.False, why + "：ボタンの面を明るくした");
-                Assert.That(Reset.StatusText(status, 2, 2, false), Does.Not.Contain("DONE"), why + "：完了の文字");
+                Assert.That(Reset.StatusText(status, 2, 2, false), Does.Not.Contain("完了"), why + "：完了の文字");
             }
         }
 
         [Test]
         public void 入力を止めている間はその理由を出し押せる人は誰でもと出しボタンの面は押せるときだけ明るい()
         {
-            Assert.That(Reset.StatusText(Reset.StatusResetting, 1, 2, true), Does.Contain("Seated input is paused"));
-            Assert.That(Reset.StatusText(Reset.StatusMissing, 0, 2, true), Does.Contain("Seated input is paused"), "欠けた車両で全車の適用を見届けられない間（R4）");
-            Assert.That(Reset.StatusText(Reset.StatusDone, 2, 2, false), Does.Not.Contain("paused"));
-            Assert.That(Reset.StatusText(Reset.StatusReady, 2, 2, false), Does.Contain("Anyone can press"), "D1-A");
-            Assert.That(Reset.StatusText(Reset.StatusMissing, 0, 2, false), Does.Contain("Anyone can press"), "D1-A");
+            Assert.That(Reset.StatusText(Reset.StatusResetting, 1, 2, true), Does.Contain("乗車中の操作を止めています"));
+            Assert.That(Reset.StatusText(Reset.StatusMissing, 0, 2, true), Does.Contain("乗車中の操作を止めています"), "欠けた車両で全車の適用を見届けられない間（R4）");
+            Assert.That(Reset.StatusText(Reset.StatusDone, 2, 2, false), Does.Not.Contain("止めています"));
+            Assert.That(Reset.StatusText(Reset.StatusReady, 2, 2, false), Does.Contain("誰でも押せます"), "D1-A");
+            Assert.That(Reset.StatusText(Reset.StatusMissing, 0, 2, false), Does.Contain("誰でも押せます"), "D1-A");
             Assert.That(Reset.IsPressable(Reset.StatusReady), Is.True);
             Assert.That(Reset.IsPressable(Reset.StatusDone), Is.True, "完了の後にもう一度押せる");
             Assert.That(Reset.IsPressable(Reset.StatusResetting), Is.False);
