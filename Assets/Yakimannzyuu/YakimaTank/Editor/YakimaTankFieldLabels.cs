@@ -101,6 +101,65 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return ByName.TryGetValue(key, out YakimaTankFieldInfo info) ? info.Step : null;
         }
 
+        /// <summary>
+        /// 識別子（例：mass・leftWheels[1]・turrets[0].barrel）の行がある手順。行がなければ理由を返す。
+        /// 砲塔は固定 1 組の行がいつもあるので、要素 0 は空の設定でも見つかる。
+        /// </summary>
+        internal static bool TryLocate(SerializedObject serialized, string name, out YakimaTankSetupStep step, out string error)
+        {
+            step = default;
+            Match element = Element.Match(name ?? string.Empty);
+            string key = element.Success ? element.Groups[1].Value : name ?? string.Empty;
+            if (!ByName.TryGetValue(key, out YakimaTankFieldInfo info))
+            {
+                error = $"「{name}」という項目はありません。変数名（例：mass・leftWheels[1]・turrets[0].barrel）で指定してください。";
+                return false;
+            }
+
+            if (info.Step == null)
+            {
+                error = $"「{name}」は、この画面に編集欄がありません。設定アセットの Inspector で確かめてください。";
+                return false;
+            }
+
+            step = info.Step.Value;
+            error = null;
+            if (!element.Success)
+            {
+                return true;
+            }
+
+            SerializedProperty list = serialized.FindProperty(key);
+            string member = element.Groups[3].Value;
+            bool isTurret = key == nameof(Settings.turrets);
+            if (!list.isArray || list.propertyType == SerializedPropertyType.String ||
+                (isTurret ? !Members[key].ContainsKey(member) : member.Length > 0))
+            {
+                error = $"「{name}」という項目はありません。";
+                return false;
+            }
+
+            int index = int.Parse(element.Groups[2].Value);
+            if (isTurret && index == 0)
+            {
+                return true;
+            }
+
+            if (index >= list.arraySize)
+            {
+                error = $"「{name}」は範囲外です（{key} は {list.arraySize} 個。番号は 0 から）。";
+                return false;
+            }
+
+            if (isTurret)
+            {
+                error = $"「{name}」は、この画面では編集できません（編集するのは 1 組目だけ）。設定アセットの Inspector で確かめてください。";
+                return false;
+            }
+
+            return true;
+        }
+
         internal static string Label(string name)
         {
             return Label(name, Native);

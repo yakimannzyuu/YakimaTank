@@ -95,7 +95,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static string Candidate(string name)
+        internal static string Candidate(string name)
         {
             if (WheelPattern.IsMatch(name))
             {
