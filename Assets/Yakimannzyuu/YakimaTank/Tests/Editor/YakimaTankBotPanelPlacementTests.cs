@@ -586,6 +586,45 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 同梱フォントを上下段に使い既存パネルの標準フォントを更新する()
+        {
+            PlacementResult placed = PlaceVehicles(Layout(2));
+            Assert.That(YakimaTankResetPanelPlacement.Ensure(_scene).Succeeded, Is.True);
+            Assert.That(YakimaTankBotPanelPlacement.Ensure(_scene, placed).Succeeded, Is.True);
+
+            Font bundled = YakimaTankResetPanelPlacement.LoadPanelFont();
+            Assert.That(bundled, Is.Not.Null);
+            Assert.That(AssetDatabase.GetAssetPath(bundled), Does.EndWith("/AsebiMin-Light.otf"));
+            Transform panel = Panel();
+            SerializedObject[] texts = panel.GetComponentsInChildren<Component>(true)
+                .Where(component => component.GetType().Name == "Text")
+                .Select(component => new SerializedObject(component))
+                .ToArray();
+            const string fontProperty = "m_FontData.m_Font";
+            Assert.That(texts, Has.Length.EqualTo(2 + 2 * 7));
+            Assert.That(texts.Select(text => text.FindProperty(fontProperty).objectReferenceValue), Is.All.SameAs(bundled));
+
+            Font legacy = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            foreach (SerializedObject text in texts)
+            {
+                text.FindProperty(fontProperty).objectReferenceValue = legacy;
+                text.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            ResetPanelResult reset = YakimaTankResetPanelPlacement.Ensure(_scene);
+            Assert.That(reset.Succeeded, Is.True, reset.Error);
+            Assert.That(reset.Created, Is.False);
+            Assert.That(Panel(), Is.SameAs(panel));
+            foreach (SerializedObject text in texts)
+            {
+                text.Update();
+            }
+
+            Assert.That(texts.Select(text => text.FindProperty(fontProperty).objectReferenceValue), Is.All.SameAs(bundled));
+            Assert.That(YakimaTankBotPanelPlacement.Ensure(_scene, placed).Changes, Is.Empty);
+        }
+
+        [Test]
         public void 渡したフォントをパネルの全部の文字に入れ省けば今のフォントのままにする()
         {
             YakimaTankFieldLayout layout = Layout(2);

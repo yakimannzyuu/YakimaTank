@@ -144,7 +144,7 @@ https://github.com/yakimannzyuu/YakimaTank.git?path=/Assets/Yakimannzyuu/YakimaT
 - 既定は車両に付いて行きます（「Follow Position・Follow Rotation」が車体から見た位置と向き）。「Follow Vehicle」を外すと、置いた場所に留まります。
 - 表示は各自の画面だけです。乗っていない人の画面では、操作の値は初期値のままです。
 - 同期の欄：`OWNER`（自分の画面で計算している）か `REMOTE`、Owner（オーナーのプレイヤー ID。自分なら `(you)`）、Driver（運転手の ID。いなければ `-`）、Epoch（世代。所有権を取ったときと最初の位置に戻したときに進む）、オーナーなら Sent/s と Req/s（実際に送った回数と要求した回数、毎秒）と Contact・Stale（重なっている相手の数と、状態が古くてぶつからない相手の数）と Bytes（車体・武器・HP の同期が最後に送った大きさ、バイト。VRChat の値で、Unity の Play では 0 か仮の値。部品がなければ `-`）、オーナー以外なら Age（最新の状態の古さ、秒）、Rejected（使わなかった状態の数）。
-- 文字は英字だけです（日本語のフォントを同梱しないため）。
+- 車両のデバッグ UI は Unity 標準フォントで英字を表示します。
 
 ### 演出の割り当て
 
@@ -182,4 +182,8 @@ Unity は導入したコミットを `Packages/packages-lock.json` に記録し�
 
 ## ライセンス
 
-MIT License です。詳しくは [LICENSE.md](LICENSE.md) を見てください。戦車モデル本体は含みません。
+ギミックと文書には [MIT ライセンス](LICENSE.md) が適用されます。戦車モデル本体は含みません。
+
+開発ワールドの管理パネルは、Bot 操作行と共通リセット欄に馬酔木明朝を使います。同梱のフォントには [IPA フォントライセンス v1.0](Runtime/Fonts/IPA_Font_License_Agreement_v1.0.txt) が適用されます。配布元と原版への置き換え方法は[同梱の案内](Runtime/Fonts/README.md)に記載しています。
+
+Unity で原版に置き換えるには、同梱の案内から原版のフォントを取得し、プロジェクトの `Assets` にインポートしてください。開発ワールドの管理パネルを生成した後、共通リセット欄と Bot 操作行の各 `Text` コンポーネントの `Font` に原版を割り当ててシーンを保存します。開発ワールドを更新してもこの割り当ては保持されます。独自の生成処理では、両方の `Ensure` に原版の `Font` を渡せます。

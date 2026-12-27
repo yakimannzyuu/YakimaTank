@@ -107,7 +107,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         /// <summary>
         /// 行を置くか、今ある行の参照を入れ直す。全車両リセットのパネルの後、シーンの保存の前に呼ぶ。
-        /// font を渡すと、パネルの全部の文字をそのフォントにする。省けば今のフォントのまま（新しい文字は Unity の組み込みのフォント）。
+        /// font を省いた場合は、新しい文字と Unity 標準フォントの文字に馬酔木明朝を使う。
         /// </summary>
         public static BotPanelResult Ensure(Scene scene, PlacementResult placement, Font font = null)
         {
@@ -147,6 +147,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
+            Font panelFont = font != null ? font : YakimaTankResetPanelPlacement.LoadPanelFont();
+            if (panelFont == null)
+            {
+                result.Error = YakimaTankResetPanelPlacement.MissingPanelFont;
+                return result;
+            }
+
             BotSettings settings = YakimaTankSceneRegistry.FindBotModeSettings(scene).FirstOrDefault();
             if (settings == null)
             {
@@ -156,7 +163,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     return result;
                 }
 
-                settings = Build(rowsRoot, vehicles.Count, materials, font);
+                settings = Build(rowsRoot, vehicles.Count, materials, panelFont);
                 foreach (Transform child in rowsRoot)
                 {
                     Undo.RegisterCreatedObjectUndo(child.gameObject, UndoName);
@@ -181,9 +188,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             result.Settings = settings;
             Rewire(scene, vehicles, result.Changes);
-            if (YakimaTankResetPanelPlacement.ApplyFont(FindPanel(scene, out _), font))
+            if (YakimaTankResetPanelPlacement.ApplyFont(FindPanel(scene, out _), panelFont, onlyDefault: font == null))
             {
-                result.Changes.Add("パネルの文字のフォントを変えた: " + font.name);
+                result.Changes.Add("パネルの文字のフォントを変えた: " + panelFont.name);
             }
 
             result.Problems.AddRange(YakimaTankSceneRegistry.Check(scene));
