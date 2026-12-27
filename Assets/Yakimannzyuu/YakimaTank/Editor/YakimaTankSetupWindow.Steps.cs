@@ -192,10 +192,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             DrawSections(serialized, YakimaTankSetupStep.Output);
             SerializedProperty output = serialized.FindProperty(nameof(Settings.outputPrefabPath));
-            Object model = serialized.FindProperty(nameof(Settings.modelPrefab)).objectReferenceValue;
+            var model = serialized.FindProperty(nameof(Settings.modelPrefab)).objectReferenceValue as GameObject;
             if (string.IsNullOrEmpty(output.stringValue) && model != null && GUILayout.Button("出力先を既定にする"))
             {
-                output.stringValue = $"Assets/YakimaTank Generated/{model.name}.prefab";
+                output.stringValue = YakimaTankBulkPlan.DefaultOutput(model);
             }
 
             DrawRegistry();
