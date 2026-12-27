@@ -120,7 +120,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return plan;
             }
 
-            List<string> old = OldReferences(settings);
+            IReadOnlyList<string> old = YakimaTankModelRebind.OldFields(settings);
             if (old.Count > 0)
             {
                 plan._problems.Add($"今のモデルにない部位を指す欄があります（{string.Join("・", old.Select(YakimaTankFieldLabels.Label))}）。先に選び直すか、外してください。");
@@ -169,33 +169,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return "決まっていない欄か、問題のある欄があります。何も書いていません。";
             }
 
-            string before = EditorJsonUtility.ToJson(settings);
-            Undo.IncrementCurrentGroup();
-            Undo.SetCurrentGroupName("必須部位と出力先を反映");
-            int group = Undo.GetCurrentGroup();
-            string error;
-            try
-            {
-                var serialized = new SerializedObject(settings);
-                current.Write(serialized);
-                serialized.ApplyModifiedProperties();
-                error = current.IsWritten() ? null : "書いた値を読み返すと違っていました。";
-            }
-            catch (Exception exception)
-            {
-                error = exception.Message;
-            }
-
-            if (error == null)
-            {
-                Undo.IncrementCurrentGroup();
-                return null;
-            }
-
-            Undo.RevertAllDownToGroup(group);
-            return error + (EditorJsonUtility.ToJson(settings) == before
-                ? "設定は反映の前に戻しました。"
-                : "設定を反映の前に戻せたか確かめられません。生成の前に、手順 1 と出力先を確かめてください。");
+            return YakimaTankPartFields.Edit(settings, "必須部位と出力先を反映", current.Write, current.IsWritten);
         }
 
         private void AddBodyAndTurret(YakimaTankPartCandidates parts)
@@ -495,7 +469,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     turrets.arraySize = 1;
                 }
 
-                serialized.FindProperty(item.Field.Replace("[", ".Array.data[")).objectReferenceValue = item.Parts[0];
+                YakimaTankPartFields.Find(serialized, item.Field).objectReferenceValue = item.Parts[0];
             }
         }
 
@@ -532,29 +506,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static bool IsSame(YakimaTankBulkItem left, YakimaTankBulkItem right)
         {
             return left != null && right != null && left.State == right.State && left.Text == right.Text && left.Parts.SequenceEqual(right.Parts);
-        }
-
-        /// <summary>部位を指す欄のうち、今のモデルの外か、見つからない部位を指すもの。</summary>
-        private static List<string> OldReferences(Settings settings)
-        {
-            var old = new List<string>();
-            SerializedProperty property = new SerializedObject(settings).GetIterator();
-            while (property.Next(true))
-            {
-                if (property.propertyType != SerializedPropertyType.ObjectReference || property.objectReferenceInstanceIDValue == 0 ||
-                    !property.type.EndsWith("Transform>") && !property.type.EndsWith("Renderer>"))
-                {
-                    continue;
-                }
-
-                var part = property.objectReferenceValue as Component;
-                if (part == null || part.transform.root != settings.modelPrefab.transform)
-                {
-                    old.Add(YakimaTankPartFields.NameOf(property));
-                }
-            }
-
-            return old;
         }
 
         private static bool IsEmpty(Settings settings, string field)

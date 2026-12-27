@@ -46,6 +46,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             UpdateParts(model, serialized.FindProperty(nameof(Settings.modelRotation)).vector3Value);
+            DrawRebind(serialized, model);
             DrawBulk(serialized);
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("必須の部位（モデルの階層から選ぶ）", EditorStyles.boldLabel);
@@ -232,7 +233,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     {
                         // 確かめている欄の番号がずれて、別の行に出るのを防ぐ。
                         _checkField = null;
-                        RemoveElement(list, index);
+                        YakimaTankPartFields.RemoveElement(list, index);
                         break;
                     }
 
@@ -247,17 +248,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     AssignParts(settings, field, candidates.Select(info => info.Part).ToArray());
                 }
-            }
-        }
-
-        internal static void RemoveElement(SerializedProperty list, int index)
-        {
-            // 参照の入った要素は、1 回目の削除で空になるだけで残ることがある。
-            int size = list.arraySize;
-            list.DeleteArrayElementAtIndex(index);
-            if (list.arraySize == size)
-            {
-                list.DeleteArrayElementAtIndex(index);
             }
         }
 
