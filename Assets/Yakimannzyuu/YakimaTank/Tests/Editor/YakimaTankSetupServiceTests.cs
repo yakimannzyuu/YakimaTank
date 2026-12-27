@@ -492,6 +492,65 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 指定した砲口は砲口の印よりも砲身のメッシュよりも優先し指定を外して生成し直すと印の位置に戻る()
+        {
+            var assigned = new Vector3(0.2f, 1.6f, 3.5f);
+            var marker = new Vector3(0f, 1.5f, 3f);
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel("MuzzleTank"), root =>
+            {
+                AddAt(root, TestWorkspace.BarrelPath, "GunMuzzle", marker);
+                AddAt(root, TestWorkspace.BarrelPath, "Tip", assigned);
+            });
+            _settings = _workspace.CreateSettings(model, "MuzzleSettings");
+            _settings.FirstTurret.muzzle = model.transform.Find(TestWorkspace.BarrelPath + "/Tip");
+
+            AssertMuzzleAt(GenerateOrFail(), "Barrel", assigned);
+
+            _settings.FirstTurret.muzzle = null;
+            AssertMuzzleAt(GenerateOrFail(), "Barrel", marker);
+        }
+
+        [Test]
+        public void メッシュも砲口の印もないボーンの砲身でも指定した砲口から撃つ()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateRiggedModel(), root => root.Find("Armature/TurretPivot/GunPivot/MuzzlePosition").name = "Tip");
+            _settings = _workspace.CreateRiggedSettings(model);
+            _settings.FirstTurret.muzzle = model.transform.Find("Armature/TurretPivot/GunPivot/Tip");
+
+            AssertMuzzleAt(GenerateOrFail(), "GunPivot", new Vector3(0f, 1.5f, TestWorkspace.BarrelFront));
+        }
+
+        [Test]
+        public void 使えない砲口を指定した設定では生成せず前の生成物も変えない()
+        {
+            GenerateOrFail();
+            string before = TestWorkspace.Hash(_settings.outputPrefabPath);
+            _settings.FirstTurret.muzzle = _settings.FirstTurret.turret;
+
+            SetupResult result = YakimaTankSetupService.Generate(_settings);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Diagnostics.Any(d => d.Severity == SetupSeverity.Error && d.Field == YakimaTankSetupValidator.MuzzleField), Is.True);
+            Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(before));
+        }
+
+        private static void AddAt(Transform root, string parent, string name, Vector3 position)
+        {
+            Transform added = new GameObject(name).transform;
+            added.SetParent(root.Find(parent), false);
+            added.position = root.TransformPoint(position);
+        }
+
+        private static void AssertMuzzleAt(GameObject prefab, string barrel, Vector3 expected)
+        {
+            var muzzle = (Transform)Reference(Udon<YakimaTankWeaponSync>(prefab), nameof(YakimaTankWeaponSync.muzzle));
+            Vector3 position = prefab.transform.InverseTransformPoint(muzzle.position);
+            Assert.That(Vector3.Distance(position, expected), Is.LessThan(1e-3f), "砲口の位置 " + position.ToString("F3"));
+            Assert.That(muzzle.parent.name, Is.EqualTo(barrel), "砲身と一緒に回る");
+            Assert.That(Quaternion.Angle(muzzle.rotation, prefab.transform.rotation), Is.LessThan(0.01f), "車体の前を向く");
+        }
+
+        [Test]
         public void 砲塔の下にメッシュがなければ砲塔の命中用のトリガーは車体の箱の前後と左右のままモデルの上端までの箱でルートの下に置く()
         {
             _settings = _workspace.CreateRiggedSettings(_workspace.CreateRiggedModel());

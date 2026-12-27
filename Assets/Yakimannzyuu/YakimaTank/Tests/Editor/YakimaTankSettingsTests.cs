@@ -263,6 +263,56 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void メッシュも砲口の印もない砲身でも有効な砲口を指定していれば通る()
+        {
+            GameObject rigged = TestWorkspace.EditModel(_workspace.CreateRiggedModel(), root => root.Find("Armature/TurretPivot/GunPivot/MuzzlePosition").name = "Tip");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateRiggedSettings(rigged);
+            Assert.That(ErrorFields(settings), Is.EqualTo(new[] { YakimaTankSetupValidator.BarrelField }), "指定も印もメッシュもない");
+
+            settings.FirstTurret.muzzle = rigged.transform.Find("Armature/TurretPivot/GunPivot/Tip");
+
+            Assert.That(ErrorFields(settings), Is.Empty);
+        }
+
+        [TestCase("砲身の外")]
+        [TestCase("砲身そのもの")]
+        [TestCase("旧モデル")]
+        [TestCase("消えた部位")]
+        public void 使えない砲口の指定は代わりの位置があっても砲口のErrorになる(string invalid)
+        {
+            GameObject other = _workspace.CreateModel("OtherTank");
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            Assert.That(ErrorFields(settings), Is.Empty, "未指定なら砲身のメッシュの前の端で通る");
+            switch (invalid)
+            {
+                case "砲身の外":
+                    settings.FirstTurret.muzzle = settings.FirstTurret.turret;
+                    break;
+                case "砲身そのもの":
+                    settings.FirstTurret.muzzle = settings.FirstTurret.barrel;
+                    break;
+                case "旧モデル":
+                    settings.FirstTurret.muzzle = other.transform.Find(TestWorkspace.BarrelPath);
+                    break;
+                default:
+                    _model = TestWorkspace.EditModel(_model, root => new GameObject("Tip").transform.SetParent(root.Find(TestWorkspace.BarrelPath), false));
+                    settings.FirstTurret.muzzle = _model.transform.Find(TestWorkspace.BarrelPath + "/Tip");
+                    Assert.That(ErrorFields(settings), Is.Empty, "消す前は使える");
+                    TestWorkspace.EditModel(_model, root => Object.DestroyImmediate(root.Find(TestWorkspace.BarrelPath + "/Tip").gameObject));
+                    TestWorkspace.Save(settings);
+                    settings = TestWorkspace.Reload(settings);
+                    break;
+            }
+
+            Assert.That(ErrorFields(settings), Is.EqualTo(new[] { YakimaTankSetupValidator.MuzzleField }));
+        }
+
+        private static string[] ErrorFields(YakimaTankSetupSettingsV0_8 settings)
+        {
+            return YakimaTankSetupValidator.Validate(settings).Where(d => d.Severity == SetupSeverity.Error).Select(d => d.Field).ToArray();
+        }
+
+        [Test]
         public void 砲身が砲塔の下になければErrorになる()
         {
             YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);

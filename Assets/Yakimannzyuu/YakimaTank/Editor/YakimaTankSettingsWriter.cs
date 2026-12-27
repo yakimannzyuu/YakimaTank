@@ -212,8 +212,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             // 砲塔と砲身は、要素を指す名前（turrets[0].turret）と、前からの TurretPath・BarrelPath のどちらでも書ける。
             // 書く所は同じ要素 0。両方で同じ所を指したら、どちらを採るかを決めずに断る。
-            // 要素 0 の砲口（turrets[0].muzzle）と要素 1 以降は、書けない項目として断る。砲口の入力と適用は、
-            // 砲塔のグループの画面と一緒に開ける（基本演出 SPEC 第 2 節）。それまでは、生成で使わない値を外から入れさせない。
+            // 要素 0 の砲口（turrets[0].muzzle）と要素 1 以降は、書けない項目として断る。砲口は人が画面か Inspector で選ぶ物で、
+            // 公開の入力は広げないと決めたため（セットアップ画面の仕上げの SPEC の SUP-MUZ-01）。
             bool hasTurret = request.TurretPath != null;
             bool hasBarrel = request.BarrelPath != null;
             string turretPath = string.IsNullOrEmpty(request.TurretPath) ? null : request.TurretPath;

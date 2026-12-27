@@ -137,6 +137,35 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 保存した砲口の位置がずれていたら生成を止める()
+        {
+            YakimaTankSetupService.BeforeSaveForTests = root => Weapon(root).muzzle.position += new Vector3(0f, 0f, 0.1f);
+
+            AssertStoppedAt(nameof(YakimaTankWeaponSync.muzzle));
+        }
+
+        [Test]
+        public void 保存した砲口が同じ位置でも砲身の子でなければ生成を止める()
+        {
+            YakimaTankSetupService.BeforeSaveForTests = root =>
+            {
+                YakimaTankWeaponSync weapon = Weapon(root);
+                Transform other = new GameObject("Other").transform;
+                other.SetParent(weapon.turret, false);
+                other.position = weapon.muzzle.position;
+                weapon.muzzle = other;
+                UdonSharpEditorUtility.CopyProxyToUdon(weapon);
+            };
+
+            AssertStoppedAt(nameof(YakimaTankWeaponSync.muzzle));
+        }
+
+        private static YakimaTankWeaponSync Weapon(GameObject root)
+        {
+            return (YakimaTankWeaponSync)UdonSharpEditorUtility.GetProxyBehaviour(Backing<YakimaTankWeaponSync>(root));
+        }
+
+        [Test]
         public void 保存した同期の初期値が読めなければ既定値で補わず生成を止める()
         {
             BreakBeforeSave<YakimaTankVehicleSync>(nameof(YakimaTankVehicleSync.syncEpoch));
