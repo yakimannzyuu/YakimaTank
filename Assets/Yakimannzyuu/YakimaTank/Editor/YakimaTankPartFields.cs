@@ -18,6 +18,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return property.propertyPath.Replace(".Array.data[", "[");
         }
 
+        /// <summary>
+        /// 欄の今の参照の ID。一覧を開いたときに控え、選んだときに比べる。空・配列・ない欄は 0。
+        /// 開いている間に配列が並べ替わると、同じ番号でも別の要素を置き換えてしまうため。
+        /// </summary>
+        internal static int CurrentId(Settings settings, string field)
+        {
+            SerializedProperty property = settings == null ? null : new SerializedObject(settings).FindProperty(field.Replace("[", ".Array.data["));
+            return property == null || property.isArray ? 0 : property.objectReferenceInstanceIDValue;
+        }
+
         /// <summary>書けたら null、書けなければ理由。</summary>
         internal static string Assign(Settings settings, string field, Transform part)
         {

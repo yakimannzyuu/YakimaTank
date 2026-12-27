@@ -87,6 +87,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
+            if (_partsModel != model)
+            {
+                _checkField = null;
+            }
+
             _parts = new YakimaTankPartCandidates(model, rotation);
             _partsModel = model;
             _partsRotation = rotation;
@@ -297,8 +302,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 menu.AddItem(new GUIContent("部位を確かめる（割り当てない）"), false, () =>
                 {
-                    _checkField = field;
-                    Check(_parts.Find(part));
+                    OpenCheck(field, part);
                     Repaint();
                 });
             }
@@ -330,19 +334,45 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private Action<Transform> AssignTo(string field)
         {
             Settings target = settings;
-            return part => AssignParts(target, field, part);
+            int before = YakimaTankPartFields.CurrentId(target, field);
+            return part =>
+            {
+                string error = EditorApplication.isPlayingOrWillChangePlaymode ? "Play 中は設定を変えられません。"
+                    : YakimaTankPartFields.CurrentId(target, field) != before ? "選ぶ間に欄の中身が変わりました。選び直してください。"
+                    : null;
+                if (error == null)
+                {
+                    AssignParts(target, field, part);
+                    return;
+                }
+
+                ShowAssignError(field, error);
+                Repaint();
+            };
         }
 
-        private void AssignParts(Settings target, string field, params Transform[] parts)
+        private void ShowAssignError(string field, string error)
         {
-            string error = YakimaTankPartFields.Assign(target, field, parts);
             _messages.Clear();
             if (error != null)
             {
                 _messages.Add($"Error {YakimaTankFieldLabels.Label(field)}: {error}");
             }
+        }
 
+        private void AssignParts(Settings target, string field, params Transform[] parts)
+        {
+            ShowAssignError(field, YakimaTankPartFields.Assign(target, field, parts));
             Repaint();
+        }
+
+        /// <summary>確かめる欄を開く。前に別の行で調べたパスを残すと、その部位をこの行へ割り当ててしまうので、行の値から始める。</summary>
+        internal void OpenCheck(string field, Transform part)
+        {
+            _checkField = field;
+            _checkPath = string.Empty;
+            YakimaTankPartInfo info = _parts?.Find(part);
+            Check(info, part != null && info == null ? "今の参照は、元のモデルの中にありません。" : null);
         }
 
         private void Check(YakimaTankPartInfo info, string error = null)
@@ -457,6 +487,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             SelectStep(found);
+            if (found == YakimaTankSetupStep.Model && settings.modelPrefab == null &&
+                identifier != nameof(Settings.modelPrefab) && identifier != nameof(Settings.modelRotation))
+            {
+                _messages.Add($"「{identifier}」の行は、元のモデルを選ぶと出ます。");
+                Repaint();
+                return true;
+            }
+
             _marked = identifier == nameof(Settings.turrets) ? YakimaTankSetupValidator.TurretField : identifier;
             _revealMarked = true;
             Repaint();

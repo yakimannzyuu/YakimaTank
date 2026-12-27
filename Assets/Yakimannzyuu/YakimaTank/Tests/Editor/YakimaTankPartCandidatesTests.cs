@@ -179,6 +179,22 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 履帯の対象と装甲に使っている部位は割り当て済みと示すが候補からは外さない()
+        {
+            GameObject model = _workspace.CreateModel(withEffectParts: true);
+            Settings settings = _workspace.CreateSettings(model);
+            Transform hull = settings.body;
+            Transform track = model.transform.Find(TestWorkspace.LeftTrackPath);
+            settings.body = null;
+            settings.leftTrackTarget = track.GetComponent<SkinnedMeshRenderer>();
+            settings.armorZones = new[] { new YakimaTankArmorZone { part = hull } };
+
+            Assert.That(YakimaTankPartCandidates.AssignedFields(track, settings), Is.EqualTo(new[] { "leftTrackTarget" }));
+            Assert.That(YakimaTankPartCandidates.AssignedFields(hull, settings), Is.EqualTo(new[] { "armorZones[0].part" }));
+            Assert.That(Paths(new YakimaTankPartCandidates(model, Vector3.zero), nameof(Settings.body), settings), Is.EqualTo(new[] { "Hull" }));
+        }
+
+        [Test]
         public void パスは同名の兄弟と予約文字を含む名前でも元の部位に戻り解けないパスは理由を返す()
         {
             GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root => Add(root, "Odd/Name[0]", Vector3.zero));
@@ -210,7 +226,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             string json = EditorJsonUtility.ToJson(settings);
 
             var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
-            Assert.That(candidates.For(LeftWheels, settings), Has.Count.EqualTo(3));
+            Assert.That(candidates.For(LeftWheels, settings).Count, Is.EqualTo(3));
             foreach (YakimaTankPartInfo info in candidates.Parts)
             {
                 candidates.Explain(info, LeftWheels, settings);

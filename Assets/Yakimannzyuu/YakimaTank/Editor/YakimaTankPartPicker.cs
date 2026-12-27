@@ -27,14 +27,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
         protected override AdvancedDropdownItem BuildRoot()
         {
             var root = new AdvancedDropdownItem("部位を選ぶ");
-            var group = new AdvancedDropdownItem($"候補（{_candidates.Count}）");
-            foreach (YakimaTankPartInfo info in _candidates)
-            {
-                group.AddChild(new PartItem("候補：" + Text(info), info.Part));
-            }
 
-            root.AddChild(group);
-            root.AddSeparator();
+            // 子のない組は、押すと何も起きずに一覧が閉じる行になるので、候補があるときだけ出す。
+            if (_candidates.Count > 0)
+            {
+                var group = new AdvancedDropdownItem($"候補（{_candidates.Count}）");
+                foreach (YakimaTankPartInfo info in _candidates)
+                {
+                    group.AddChild(new PartItem("候補：" + Text(info), info.Part));
+                }
+
+                root.AddChild(group);
+                root.AddSeparator();
+            }
 
             // 全階層は入れ子にせず、パスで 1 列に並べる。AdvancedDropdown の検索は末端の行だけを探すので、入れ子にすると子を持つ部位が見つからない。
             foreach (YakimaTankPartInfo info in _parts)

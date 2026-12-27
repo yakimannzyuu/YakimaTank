@@ -293,6 +293,20 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankMuzzle.Problem(settings), Is.Null, "明示して外せば未指定に戻る");
         }
 
+        [Test]
+        public void 欄の今の参照は並べ替えと空と範囲外を区別できる()
+        {
+            Settings settings = _workspace.CreateSettings(_model);
+            int before = YakimaTankPartFields.CurrentId(settings, "leftWheels[1]");
+            Assert.That(before, Is.EqualTo(settings.leftWheels[1].GetInstanceID()));
+
+            Array.Reverse(settings.leftWheels, 0, 2);
+
+            Assert.That(YakimaTankPartFields.CurrentId(settings, "leftWheels[1]"), Is.Not.EqualTo(before));
+            Assert.That(YakimaTankPartFields.CurrentId(settings, "leftWheels[9]"), Is.EqualTo(0));
+            Assert.That(YakimaTankPartFields.CurrentId(settings, YakimaTankSetupValidator.MuzzleField), Is.EqualTo(0));
+        }
+
         [TestCase("mass", YakimaTankSetupStep.Drive)]
         [TestCase("turrets[0].barrel", YakimaTankSetupStep.Model)]
         [TestCase("turrets[0].muzzle", YakimaTankSetupStep.Model)]
@@ -343,17 +357,29 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 開いて描いただけでは砲塔が0組でも2組でも旧参照があっても設定を変えない()
         {
-            GameObject other = _workspace.CreateModel("OtherTank");
+            GameObject other = AddTip(_workspace.CreateModel("OtherTank"));
             Settings settings = _workspace.CreateSettings(_model);
             YakimaTankTurretEntry entry = settings.FirstTurret;
+            Transform tip = other.transform.Find(TestWorkspace.BarrelPath + "/Tip");
+            Transform[] wheels = { settings.leftWheels[0], other.transform.Find("Right"), tip, null };
+            YakimaTankTurretEntry[] missing = { new YakimaTankTurretEntry { turret = entry.turret, barrel = entry.barrel, muzzle = tip } };
             foreach (YakimaTankTurretEntry[] turrets in new[]
                      {
                          new YakimaTankTurretEntry[0],
-                         new[] { entry, new YakimaTankTurretEntry { turret = other.transform.Find(TestWorkspace.TurretPath) } }
+                         new[] { entry, new YakimaTankTurretEntry { turret = other.transform.Find(TestWorkspace.TurretPath) } },
+                         new[] { new YakimaTankTurretEntry { turret = entry.turret, barrel = entry.barrel, muzzle = other.transform.Find(TestWorkspace.BarrelPath) } },
+                         missing
                      })
             {
                 settings.turrets = turrets;
+                settings.leftWheels = wheels;
                 settings.body = other.transform.Find("Hull");
+                if (turrets == missing)
+                {
+                    TestWorkspace.EditModel(other, root => Object.DestroyImmediate(root.Find(TestWorkspace.BarrelPath + "/Tip").gameObject));
+                    Assert.That(YakimaTankMuzzle.Problem(settings), Does.Contain("見つかりません"), "参照が欠けていない（判定にならない）");
+                }
+
                 string path = TestWorkspace.Save(settings);
                 string before = TestWorkspace.Hash(path);
                 string json = EditorJsonUtility.ToJson(settings);
@@ -379,6 +405,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                     window.SendEvent(new Event { type = EventType.Layout });
                     window.SendEvent(new Event { type = EventType.Repaint });
                     Assert.That(window.HasDrawnParts, Is.True, "描いていない（判定にならない）");
+
+                    window.OpenCheck("leftWheels[0]", settings.leftWheels[0]);
+                    window.SendEvent(new Event { type = EventType.Layout });
+                    window.SendEvent(new Event { type = EventType.Repaint });
                 }
                 finally
                 {

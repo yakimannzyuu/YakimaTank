@@ -126,7 +126,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>部位を割り当てている欄の名前（例：leftWheels[0]）。</summary>
         internal static IReadOnlyList<string> AssignedFields(Transform part, Settings settings)
         {
-            return Assignments(settings).TryGetValue(part, out List<string> fields) ? fields : new List<string>();
+            List<string> fields = Assignments(settings).TryGetValue(part, out List<string> found) ? found : new List<string>();
+
+            // 履帯の対象と装甲は、車体や輪と同じ部位を指してよい。候補から外す割り当てには数えず、見せるだけにする。
+            if (settings.leftTrackTarget != null && settings.leftTrackTarget.transform == part)
+            {
+                fields.Add(nameof(Settings.leftTrackTarget));
+            }
+
+            if (settings.rightTrackTarget != null && settings.rightTrackTarget.transform == part)
+            {
+                fields.Add(nameof(Settings.rightTrackTarget));
+            }
+
+            for (int index = 0; index < (settings.armorZones?.Length ?? 0); index++)
+            {
+                if (settings.armorZones[index]?.part == part)
+                {
+                    fields.Add(YakimaTankSetupValidator.ElementField(nameof(Settings.armorZones), index, nameof(YakimaTankArmorZone.part)));
+                }
+            }
+
+            return fields;
         }
 
         private YakimaTankPartInfo Inspect(Transform part, Transform root)
