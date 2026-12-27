@@ -46,6 +46,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             UpdateParts(model, serialized.FindProperty(nameof(Settings.modelRotation)).vector3Value);
+            DrawBulk(serialized);
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("必須の部位（モデルの階層から選ぶ）", EditorStyles.boldLabel);
             DrawPart(serialized.FindProperty(nameof(Settings.body)), nameof(Settings.body), model);

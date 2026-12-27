@@ -11,7 +11,7 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・TrackClips.cs（手順 6 の履帯）。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -325,6 +325,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             settings = CreateSettingsAsset(path);
+            OpenBulk(settings);
             _checkField = null;
             _messages.Clear();
             SelectStep(YakimaTankSetupStep.Model);
@@ -391,6 +392,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 else
                 {
                     (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
+
+                    // GenerateVehicle は検証より先に設定を保存する。出力先か Controller の置き場所がふさがっていれば、保存の前に止める。
+                    YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
+                    if (plan.Conflicts.Count > 0)
+                    {
+                        _messages.Clear();
+                        _messages.Add($"Error 生成：{string.Join(" / ", plan.Conflicts)}\n設定は保存していません。出力先を確かめてください。");
+                        return;
+                    }
+
                     SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right,
                         confirmation, out List<string> trackMessages);
                     Show(result.Diagnostics, result);
