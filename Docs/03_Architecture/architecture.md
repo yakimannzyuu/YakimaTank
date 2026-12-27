@@ -603,6 +603,10 @@ sequenceDiagram
 | `YakimaTankPlayTuning` | Editor | Play 中の再適用・出し直し・作業値の保存。ウィンドウでは設定の GUID と生成 Prefab のラベルを照合する。作業値だけを受け取る場合も、出力先と車両の複製元を照合する。車両・座席・VR の入力・同期・武器・生存の状態・走行の演出に値を書く。再適用では走行の演出を初期化する（`_ResetDriveDisplay`）。出し直すときは、新しい車両が動き出す前に一覧の同じ番号を差し替え、全車両リセットと発射の番号を引き継ぐ。前の車両を表示していたデバッグ UI もつなぎ直す |
 | `YakimaTankWorkingValues` | Editor | Play 中の作業値。作った元の設定と組にし、設定が替われば作り直す |
 | `YakimaTankRuntimeValues` | Editor | 設定と、値を受ける Udon（車両・座席・VR の入力・同期と接触・武器・生存の状態）で同じ名前の値 |
+| `YakimaTankSetupWindow` | Editor | セットアップウィンドウの枠（上の帯・手順 1〜8・下の帯）と手順ごとの行。どの欄も、操作したときだけ設定に書く。検証・生成・配置は共通の処理を呼ぶ |
+| `YakimaTankFieldLabels` | Editor | 設定の項目の日本語の名前・単位・置く手順と小見出しの、ただ 1 つの表。画面の行はこの表の順に並ぶ。表にない項目は変数名を出す |
+| `YakimaTankSettingsDefaults` | Editor | 新しく作った設定の値と違う数値の数と、手順ごとの「既定に戻す」。参照・出力先・配置は数えず、戻さない |
+| `YakimaTankReferenceChoices` | Editor | 参照の欄の選択肢。今のモデルにない参照や見つからない参照を、「なし」に置き換えずに今の行として残す |
 | `YakimaTankModelPaths` | Editor | モデルの中の階層パス（同じ名前の兄弟は番号つき。名前の中の `\` `/` `[` `]` はエスケープ） |
 | `YakimaTankBounds` | Editor | メッシュの範囲（SkinnedMeshRenderer はルートのボーンの座標）。車体・砲塔自身にメッシュがなければ、子から砲塔・砲身の階層を除いて求める |
 | `YakimaTankSetupMath` | Editor | 転輪の半径・位置、サスペンションの自動の値 |
