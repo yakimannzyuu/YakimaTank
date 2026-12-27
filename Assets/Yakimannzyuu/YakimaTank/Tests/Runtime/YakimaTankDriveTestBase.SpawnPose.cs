@@ -69,9 +69,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
                 foreach (GameObject clone in clones)
                 {
-                    UdonBehaviour vehicle = YakimaTankRuntimeValues.FindVehicle(clone);
-                    vehicle.SetProgramVariable(nameof(YakimaTankVehicle.throttleInput), 1f);
-                    vehicle.SetProgramVariable(nameof(YakimaTankVehicle.steerInput), 0.5f);
+                    SetInputOn(YakimaTankRuntimeValues.FindVehicle(clone), 1f, 0.5f, 0f);
                 }
 
                 yield return PhysicsSeconds(2f);

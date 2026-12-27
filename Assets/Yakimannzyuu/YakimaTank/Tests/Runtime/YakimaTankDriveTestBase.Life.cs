@@ -708,8 +708,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Transform[] wheels = ShownWheels();
             Quaternion[] initial = wheels.Select(wheel => wheel.localRotation).ToArray();
             int resets = Read<int>(effects, nameof(Effects.driveResets));
-            SetInput(1f, 0f, 0f);
-            yield return PollFor(1f, poll);
+            // 武器だけがほかの人の物なので、走行の入力は保留になる。車体の速度を直接入れる。
+            System.Action roll = () =>
+            {
+                poll();
+                Body.velocity = _vehicleRoot.transform.forward * 2f;
+            };
+            yield return PollFor(1f, roll);
             Assert.That(LeftPhase, Is.Not.EqualTo(0f), "位相が進んでいない（判定にならない）");
             Assert.That(LargestTurn(wheels, initial), Is.GreaterThan(1f), "輪が回っていない（判定にならない）");
 
@@ -751,8 +756,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             AssertDestroyedShown(destroyed, effects, false, 1, 1, resets + 2, "健在 → 健在のリセット（入口を 2 回）");
 
             // リセットの後に走り、受けた発射を床に当てる。
-            SetInput(1f, 0f, 0f);
-            yield return PollFor(1f, poll);
+            yield return PollFor(1f, roll);
             Assert.That(LeftPhase, Is.Not.EqualTo(0f), "リセットの後に位相が進まない（判定にならない）");
             yield return ShootReceived(impacts, now + 0.2f, 3, new Vector3(-6f, 5f, 0f), Vector3.down);
             poll();

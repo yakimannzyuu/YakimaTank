@@ -757,9 +757,10 @@ namespace Yakimannzyuu.YakimaTank
             return published;
         }
 
+        /// <summary>所有権を失った通知が届く前は、オーナーの印だけが残っている。送らなかった R は、新しいオーナーが引き継いだときに送る。</summary>
         private void _RequestSend()
         {
-            if (!isOwnerMode)
+            if (!isOwnerMode || !_IsLocalOwner())
             {
                 return;
             }
@@ -776,7 +777,8 @@ namespace Yakimannzyuu.YakimaTank
 
         public override void OnPreSerialization()
         {
-            if (!isOwnerMode)
+            // 送る要求をした後に所有権が移っていることがある。
+            if (!isOwnerMode || !_IsLocalOwner())
             {
                 return;
             }

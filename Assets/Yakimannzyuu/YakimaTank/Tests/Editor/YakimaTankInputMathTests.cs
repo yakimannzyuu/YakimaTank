@@ -315,6 +315,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 var vehicle = vehicleObject.AddComponent<YakimaTankVehicle>();
                 vehicle._SetLocalDriver(true);
                 vehicle.SetDriveInput(1f, 1f, 1f);
+                vehicle._ResolveInput();
+                Assert.That(vehicle.throttleInput, Is.EqualTo(1f), "降りる前（判定にならない）");
 
                 vehicle._SetLocalDriver(false);
 

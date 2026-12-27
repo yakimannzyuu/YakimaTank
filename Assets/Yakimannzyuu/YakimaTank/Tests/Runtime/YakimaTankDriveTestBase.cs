@@ -174,11 +174,17 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Application.targetFrameRate = _targetFrameRate;
         }
 
+        /// <summary>直接の走行の要求を入れる。採用は次の物理の更新。</summary>
         private void SetInput(float throttle, float steer, float brake)
         {
-            _vehicle.SetProgramVariable(nameof(YakimaTankVehicle.throttleInput), throttle);
-            _vehicle.SetProgramVariable(nameof(YakimaTankVehicle.steerInput), steer);
-            _vehicle.SetProgramVariable(nameof(YakimaTankVehicle.brakeInput), brake);
+            SetInputOn(_vehicle, throttle, steer, brake);
+        }
+
+        private static void SetInputOn(UdonBehaviour vehicle, float throttle, float steer, float brake)
+        {
+            vehicle.SetProgramVariable(nameof(YakimaTankVehicle.directThrottle), throttle);
+            vehicle.SetProgramVariable(nameof(YakimaTankVehicle.directSteer), steer);
+            vehicle.SetProgramVariable(nameof(YakimaTankVehicle.directBrake), brake);
         }
 
         private Rigidbody Body => _vehicleRoot.GetComponent<Rigidbody>();

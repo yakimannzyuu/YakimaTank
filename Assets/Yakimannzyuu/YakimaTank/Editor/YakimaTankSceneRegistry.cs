@@ -55,6 +55,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return Find<YakimaTankBotModeButton>(scene);
         }
 
+        internal static List<YakimaTankBotDriver> FindBotDrivers(Scene scene)
+        {
+            return Find<YakimaTankBotDriver>(scene);
+        }
+
         private static List<T> Find<T>(Scene scene) where T : UdonSharpBehaviour
         {
             var found = new List<T>();
@@ -107,7 +112,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         /// <summary>
         /// Bot の設定を操作できるフィールドの、最後の確かめ。<see cref="Check"/> が許す「Bot の構成がない」も、ここでは問題にする。
-        /// 設定の受付とリセットの受付が 1 個ずつ、配置枠の数だけの行、その 3 倍のボタンがあり、行ごとの車両・枠・チームが配置の対応情報と同じ。
+        /// 設定の受付とリセットの受付が 1 個ずつ、配置枠の数だけの行と Bot の部品、その 3 倍のボタンがあり、行ごとの車両・枠・チームが配置の対応情報と同じ。
         /// </summary>
         public static List<string> CheckBotField(Scene scene, IReadOnlyList<YakimaTankFieldVehicleInfo> vehicles)
         {
@@ -117,10 +122,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             int rows = FindBotRows(scene).Count;
             int buttons = FindBotButtons(scene).Count;
             int expectedButtons = vehicles.Count * YakimaTankBotPanelPlacement.ButtonsPerRow;
-            if (vehicles.Count == 0 || settings.Count != 1 || controllers != 1 || rows != vehicles.Count || buttons != expectedButtons)
+            int drivers = FindBotDrivers(scene).Count;
+            if (vehicles.Count == 0 || settings.Count != 1 || controllers != 1 || rows != vehicles.Count || buttons != expectedButtons || drivers != vehicles.Count)
             {
-                problems.Add($"Bot の設定の受付 {settings.Count} 個・全車両リセットの受付 {controllers} 個・行 {rows} 行・ボタン {buttons} 個です" +
-                             $"（1 個・1 個・{vehicles.Count} 行・{expectedButtons} 個のはずです）。");
+                problems.Add($"Bot の設定の受付 {settings.Count} 個・全車両リセットの受付 {controllers} 個・行 {rows} 行・ボタン {buttons} 個・Bot の部品 {drivers} 個です" +
+                             $"（1 個・1 個・{vehicles.Count} 行・{expectedButtons} 個・{vehicles.Count} 個のはずです）。");
                 return problems;
             }
 

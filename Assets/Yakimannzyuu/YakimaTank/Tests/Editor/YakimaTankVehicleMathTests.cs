@@ -11,20 +11,106 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private const float Brake = 60000f;
         private const float IdleBrake = 20000f;
 
+        private static float[] Adopted(YakimaTankVehicle vehicle)
+        {
+            return new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput };
+        }
+
         [Test]
-        public void 入力は前後と旋回をマイナス1から1にブレーキを0から1に丸める()
+        public void 直接の要求は物理の更新まで採用せず採用で前後と旋回をマイナス1から1にブレーキを0から1に丸める()
         {
             var gameObject = new GameObject("Vehicle");
             try
             {
                 var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
                 vehicle.SetDriveInput(2f, -3f, 5f);
-                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 1f, -1f, 1f }));
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(0f), "要求しただけで採用した");
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone));
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.EqualTo(new[] { 1f, -1f, 1f }));
                 vehicle.SetDriveInput(0.5f, 0.25f, -1f);
-                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 0.5f, 0.25f, 0f }));
-                vehicle.SetDriveInput(float.NaN, float.PositiveInfinity, float.NaN);
-                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 0f, 1f, 0f }),
-                    "有限でない値は中立か上限にし、形式3へ壊れた値を流さない");
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.EqualTo(new[] { 0.5f, 0.25f, 0f }));
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.EqualTo(new[] { 0.5f, 0.25f, 0f }), "次の要求まで同じ値を使い続けない");
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        private static readonly float[] NotFinite = { float.NaN, float.PositiveInfinity, float.NegativeInfinity };
+
+        [TestCaseSource(nameof(NotFinite))]
+        public void 有限でない入力は直接でも手動でも全開にせず中立にし有限の成分は残す(float broken)
+        {
+            var gameObject = new GameObject("Vehicle");
+            try
+            {
+                Assert.That(YakimaTankVehicle.FiniteOrZero(broken), Is.EqualTo(0f));
+                Assert.That(YakimaTankVehicle.ControlThrottle(broken, YakimaTankControlState.GearForward), Is.EqualTo(0f));
+                Assert.That(YakimaTankVehicle.ControlThrottle(broken, YakimaTankControlState.GearReverse), Is.EqualTo(0f));
+
+                var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
+                vehicle.SetDriveInput(broken, broken, broken);
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(0f), "直接");
+                vehicle.SetDriveInput(broken, 0.5f, broken);
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.EqualTo(new[] { 0f, 0.5f, 0f }), "直接の有限の成分");
+
+                var control = gameObject.AddComponent<YakimaTankControlState>();
+                vehicle.control = control;
+                vehicle._SetLocalDriver(true);
+                control.throttle = broken;
+                control.steering = broken;
+                control.brake = broken;
+                vehicle._ResolveInput();
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceManual));
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(0f), "手動");
+            }
+            finally
+            {
+                Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [TestCase(0f, 0f)]
+        [TestCase(-0.25f, -0.25f)]
+        [TestCase(float.MaxValue, float.MaxValue)]
+        [TestCase(-float.MaxValue, -float.MaxValue)]
+        public void 有限の値は中立にしない(float value, float expected)
+        {
+            Assert.That(YakimaTankVehicle.FiniteOrZero(value), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void 入力元が変わると前の入力を残さず手動の間に届いた直接の要求を降りた後に使わない()
+        {
+            var gameObject = new GameObject("Vehicle");
+            try
+            {
+                var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
+                var control = gameObject.AddComponent<YakimaTankControlState>();
+                vehicle.control = control;
+                vehicle.SetDriveInput(1f, 1f, 1f);
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(1f), "直接（判定にならない）");
+
+                vehicle._SetLocalDriver(true);
+                control.steering = 0.25f;
+                vehicle._ResolveInput();
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceManual));
+                Assert.That(Adopted(vehicle), Is.EqualTo(new[] { 0f, 0.25f, 0f }), "直接の入力が手動に残った");
+
+                vehicle.SetDriveInput(1f, 1f, 1f);
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.EqualTo(new[] { 0f, 0.25f, 0f }), "手動の間の直接の要求を採用した");
+                vehicle._SetLocalDriver(false);
+                vehicle._ResolveInput();
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceDirect));
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(0f), "手動の間の直接の要求を降りた後に使った");
             }
             finally
             {
@@ -40,12 +126,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
                 vehicle.SetDriveInput(1f, 1f, 1f);
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(1f), "外す前（判定にならない）");
                 vehicle._SetAuthority(false);
-                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 0f, 0f, 0f }), "外したら 0");
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(0f), "外したら 0");
                 vehicle.SetDriveInput(0.5f, 0.5f, 0.5f);
-                Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.EqualTo(new[] { 0f, 0f, 0f }), "オーナーでない間は受けない");
                 vehicle._SetAuthority(true);
+                vehicle._ResolveInput();
+                Assert.That(Adopted(vehicle), Is.All.EqualTo(0f), "オーナーでない間の要求か、外す前の要求を使った");
                 vehicle.SetDriveInput(0.5f, 0.5f, 0.5f);
+                vehicle._ResolveInput();
                 Assert.That(vehicle.throttleInput, Is.EqualTo(0.5f));
             }
             finally
@@ -56,16 +146,20 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         // ---- 採用入力の確定（3A-1・3A-3、RF-06） ----
 
-        [TestCase(true, true, true, YakimaTankVehicle.InputSourceBlocked)]
-        [TestCase(true, false, false, YakimaTankVehicle.InputSourceBlocked)]
-        [TestCase(false, true, true, YakimaTankVehicle.InputSourceManual)]
-        [TestCase(false, true, false, YakimaTankVehicle.InputSourceDirect)]
-        [TestCase(false, false, true, YakimaTankVehicle.InputSourceDirect)]
-        [TestCase(false, false, false, YakimaTankVehicle.InputSourceDirect)]
-        public void 有効な入力元は破壊中を最優先に座席の手動次に直接注入の順で1つだけ選ぶ(
-            bool destroyed, bool seated, bool hasControl, int expected)
+        [TestCase(true, true, true, true, true, YakimaTankVehicle.InputSourceBlocked)]
+        [TestCase(true, false, false, false, false, YakimaTankVehicle.InputSourceBlocked)]
+        [TestCase(false, true, true, false, false, YakimaTankVehicle.InputSourceManual)]
+        [TestCase(false, true, true, true, true, YakimaTankVehicle.InputSourceManual)]
+        [TestCase(false, true, true, true, false, YakimaTankVehicle.InputSourceManual)]
+        [TestCase(false, false, true, true, true, YakimaTankVehicle.InputSourceBot)]
+        [TestCase(false, false, true, true, false, YakimaTankVehicle.InputSourceBlocked)]
+        [TestCase(false, true, false, false, false, YakimaTankVehicle.InputSourceDirect)]
+        [TestCase(false, false, true, false, false, YakimaTankVehicle.InputSourceDirect)]
+        [TestCase(false, false, false, false, false, YakimaTankVehicle.InputSourceDirect)]
+        public void 有効な入力元は停止と保留を最優先に手動とBotと直接の要求の順で1つだけ選び資格のないBotは直接へ戻さず止める(
+            bool blocked, bool seated, bool hasControl, bool botControls, bool botReady, int expected)
         {
-            Assert.That(YakimaTankVehicle.SelectInputSource(destroyed, seated, hasControl), Is.EqualTo(expected));
+            Assert.That(YakimaTankVehicle.SelectInputSource(blocked, seated, hasControl, botControls, botReady), Is.EqualTo(expected));
         }
 
         [Test]
@@ -77,6 +171,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
                 Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone), "最初は入力なし");
                 vehicle.SetDriveInput(0.5f, 0.25f, 0.5f);
+                vehicle._ResolveInput();
                 Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceDirect));
                 vehicle._SetLocalDriver(true);
                 vehicle._SetLocalDriver(false);
@@ -97,9 +192,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 var vehicle = gameObject.AddComponent<YakimaTankVehicle>();
                 vehicle.SetDriveInput(1f, 1f, 1f);
+                vehicle._ResolveInput();
+                Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceDirect), "外す前（判定にならない）");
                 vehicle._SetAuthority(false);
                 Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone));
                 vehicle.SetDriveInput(1f, 1f, 1f);
+                Assert.That(new[] { vehicle.directThrottle, vehicle.directSteer, vehicle.directBrake }, Is.All.EqualTo(0f), "要求を覚えた");
                 Assert.That(vehicle.adoptedInputSource, Is.EqualTo(YakimaTankVehicle.InputSourceNone), "保留中の前の入力を使わない");
                 Assert.That(new[] { vehicle.throttleInput, vehicle.steerInput, vehicle.brakeInput }, Is.All.EqualTo(0f));
             }

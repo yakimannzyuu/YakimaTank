@@ -1091,11 +1091,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Vector3 targetStart = _other.transform.position;
             Quaternion targetRotation = _other.transform.rotation;
 
-            // 撃った車両と当たった車両を、どちらも曲がりながら走らせる。
+            // 撃った車両と当たった車両を、どちらも曲がりながら走らせる。武器がほかの人の物のままだと、走行の入力は保留になる。
+            Session.SetOwner(Networking.LocalPlayer, WeaponObject);
             SetInput(1f, 0.5f, 0f);
-            UdonBehaviour target = YakimaTankRuntimeValues.FindVehicle(_other);
-            target.SetProgramVariable(nameof(YakimaTankVehicle.throttleInput), 1f);
-            target.SetProgramVariable(nameof(YakimaTankVehicle.steerInput), -0.5f);
+            SetInputOn(YakimaTankRuntimeValues.FindVehicle(_other), 1f, -0.5f, 0f);
             yield return PollImpacts(probe, 2f);
 
             Assert.That(Vector3.Distance(_vehicleRoot.transform.position, shooterStart), Is.GreaterThan(0.5f), "撃った車両が動いていない（判定にならない）");
