@@ -66,10 +66,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
         internal const float CanvasScale = 0.001f;
 
         private const string LabelName = "Label";
+        private const string PanelFontGuid = "5057cbf2d5d34fedbf56142c258911d8";
+        internal const string MissingPanelFont = "管理パネルのフォント（AsebiMin-Light.otf）を読み込めません。パッケージを入れ直すか、フォントを指定してください。";
 
         private static readonly string[] MaterialNames ={ "Board", "Bar", "Frame" };
 
-        /// <summary>font を渡すと、パネルの全部の文字をそのフォントにする。省けば今のフォントのまま（新しい文字は Unity の組み込みのフォント）。</summary>
+        /// <summary>font を省いた場合は、新しい文字と Unity 標準フォントの文字に馬酔木明朝を使う。</summary>
         public static ResetPanelResult Ensure(Scene scene, Font font = null)
         {
             var result = new ResetPanelResult();
@@ -105,6 +107,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return result;
             }
 
+            Font panelFont = font != null ? font : LoadPanelFont();
+            if (panelFont == null)
+            {
+                result.Error = MissingPanelFont;
+                return result;
+            }
+
             if (panel == null)
             {
                 if (!YakimaTankScenePlacement.TryGetSpawn(scene, out Vector3 spawn, out Vector3 forward, out string error) || !TryLoadMaterials(MaterialNames, out Material[] materials, out error))
@@ -113,7 +122,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     return result;
                 }
 
-                panel = Build(scene, managed, spawn, forward, materials, font).transform;
+                panel = Build(scene, managed, spawn, forward, materials, panelFont).transform;
                 result.Created = true;
                 result.Changes.Add($"全車両リセットのパネルを置いた: {YakimaTankScenePlacement.RootName}/{PanelName}");
             }
@@ -142,9 +151,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Changes.Add("共通操作欄の表示を日本語にした");
             }
 
-            if (ApplyFont(panel, font))
+            if (ApplyFont(panel, panelFont, onlyDefault: font == null))
             {
-                result.Changes.Add("パネルの文字のフォントを変えた: " + font.name);
+                result.Changes.Add("パネルの文字のフォントを変えた: " + panelFont.name);
             }
 
             result.Panel = panel.gameObject;
@@ -184,20 +193,32 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return true;
         }
 
-        /// <summary>パネルの全部の文字のフォントを変える。font が null か、もう同じなら何もしない。</summary>
-        internal static bool ApplyFont(Transform panel, Font font)
+        internal static Font LoadPanelFont()
         {
+            string path = AssetDatabase.GUIDToAssetPath(PanelFontGuid);
+            return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<Font>(path);
+        }
+
+        internal static bool ApplyFont(Transform panel, Font font, bool onlyDefault)
+        {
+            Font legacyFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             bool changed = false;
-            foreach (Text text in font == null ? new Text[0] : panel.GetComponentsInChildren<Text>(true))
+            foreach (Text text in panel.GetComponentsInChildren<Text>(true))
             {
-                if (text.font != font)
+                if (text.font == font || (onlyDefault && text.font != null && text.font != legacyFont))
                 {
-                    Undo.RecordObject(text, "YakimaTank のパネルのフォント");
-                    text.font = font;
-                    EditorUtility.SetDirty(text);
-                    EditorSceneManager.MarkSceneDirty(panel.gameObject.scene);
-                    changed = true;
+                    continue;
                 }
+
+                Undo.RecordObject(text, "YakimaTank のパネルのフォント");
+                text.font = font;
+                EditorUtility.SetDirty(text);
+                changed = true;
+            }
+
+            if (changed)
+            {
+                EditorSceneManager.MarkSceneDirty(panel.gameObject.scene);
             }
 
             return changed;
@@ -290,7 +311,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// ワールド空間の Canvas の Text（Udon が書き換えられる文字。TextMesh の文字は Udon に公開されていない）。
         /// 操作はしないので、UI の入力の部品と当たり判定は付けない（Interact を邪魔しない）。
-        /// font を省くと Unity の組み込みのフォントにする。組み込みのフォントは日本語の形を持たず、端末のフォントに頼る。
         /// </summary>
         internal static Text Label(Transform parent, string name, Vector3 position, Vector2 size, int fontSize, TextAnchor anchor, string text, Font font)
         {

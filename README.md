@@ -70,4 +70,6 @@ Git に入れるのは、`Assets/` の下では `Assets/Yakimannzyuu/YakimaTank/
 
 ## ライセンス
 
-MIT License です（[LICENSE](LICENSE)）。戦車モデル本体は含みません。
+ギミックと文書には [MIT ライセンス](LICENSE) が適用されます。戦車モデル本体は含みません。
+
+管理パネルに同梱する馬酔木明朝には [IPA フォントライセンス v1.0](Assets/Yakimannzyuu/YakimaTank/Runtime/Fonts/IPA_Font_License_Agreement_v1.0.txt) が適用されます。
