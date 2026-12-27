@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UdonSharpEditor;
@@ -10,52 +11,37 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウ。検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs と YakimaTankSetupWindow.TrackClips.cs。
+    /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
     {
-        private static readonly string[] RuntimeFieldNames = YakimaTankRuntimeValues.Names.ToArray();
-        private static readonly string[] SeatFieldNames = YakimaTankRuntimeValues.SeatNames.ToArray();
-        private static readonly string[] VRInputFieldNames = YakimaTankRuntimeValues.VRInputNames.ToArray();
-        private static readonly string[] SyncFieldNames = YakimaTankRuntimeValues.SyncNames.ToArray();
-        private static readonly string[] ContactFieldNames = YakimaTankRuntimeValues.ContactNames.ToArray();
-        // 1 発のダメージは武器の Udon が受けるが、ウィンドウでは「HP・復活」に並べる（仕様書 0.6.0 の 1.5）。
-        private static readonly string[] WeaponFieldNames = YakimaTankRuntimeValues.WeaponNames.Where(name => name != nameof(YakimaTankSetupSettingsV0_8.damage)).ToArray();
+        /// <summary>これより狭ければ、左の手順を上のポップアップに畳む（セットアップ画面 SPEC の 6.1）。</summary>
+        internal const float NarrowWidth = 480f;
 
-        private static readonly string[] EffectsFieldNames = YakimaTankRuntimeValues.EffectsNames.ToArray();
+        private const float StepListWidth = 190f;
+        private const float MaxMessageHeight = 150f;
+
+        private static readonly YakimaTankSetupStep[] Steps = (YakimaTankSetupStep[])Enum.GetValues(typeof(YakimaTankSetupStep));
+        private static readonly string[] LanguageOptions = { "日本語", "ネイティブ" };
 
         private const string PenginPrefabRoot = "Assets/PENGIN/PENGIN_ParticleFX/Prefabs";
-        private static readonly (string Field, string Label, string PrefabPath)[] CombatEffectFields =
+        private static readonly (string Field, string PrefabPath)[] CombatEffectFields =
         {
-            (nameof(YakimaTankSetupSettingsV0_8.muzzleFlashPrefab), "砲口の閃光", "OrdnanceVFX/FX_TankGunMuzzle.prefab"),
-            (nameof(YakimaTankSetupSettingsV0_8.impactEffectPrefab), "着弾", "OrdnanceVFX/FX_TankShellImpact.prefab"),
-            (nameof(YakimaTankSetupSettingsV0_8.destroyedEffectPrefab), "破壊されている間", "Fire/FX_SmolderingWreck.prefab"),
-            (nameof(YakimaTankSetupSettingsV0_8.destroyedBurstPrefab), "破壊の瞬間", "Explosion/FX_GroundMedium.prefab")
-        };
-
-        private static readonly string[] LifeFieldNames =
-        {
-            nameof(YakimaTankSetupSettingsV0_8.maxHealth),
-            nameof(YakimaTankSetupSettingsV0_8.damage),
-            nameof(YakimaTankSetupSettingsV0_8.respawnDelay)
-        };
-
-        private static readonly string[] SuspensionFieldNames =
-        {
-            nameof(YakimaTankSetupSettingsV0_8.wheelRadius),
-            nameof(YakimaTankSetupSettingsV0_8.wheelMass),
-            nameof(YakimaTankSetupSettingsV0_8.suspensionDistance),
-            nameof(YakimaTankSetupSettingsV0_8.suspensionSpring),
-            nameof(YakimaTankSetupSettingsV0_8.suspensionDamper),
-            nameof(YakimaTankSetupSettingsV0_8.forwardFrictionStiffness),
-            nameof(YakimaTankSetupSettingsV0_8.sidewaysFrictionStiffness)
+            (nameof(YakimaTankSetupSettingsV0_8.muzzleFlashPrefab), "OrdnanceVFX/FX_TankGunMuzzle.prefab"),
+            (nameof(YakimaTankSetupSettingsV0_8.impactEffectPrefab), "OrdnanceVFX/FX_TankShellImpact.prefab"),
+            (nameof(YakimaTankSetupSettingsV0_8.destroyedEffectPrefab), "Fire/FX_SmolderingWreck.prefab"),
+            (nameof(YakimaTankSetupSettingsV0_8.destroyedBurstPrefab), "Explosion/FX_GroundMedium.prefab")
         };
 
         [SerializeField] private YakimaTankSetupSettingsV0_8 settings;
         [SerializeField] private Vector2 scroll;
+        [SerializeField] private YakimaTankSetupStep step = YakimaTankSetupStep.Model;
         private readonly YakimaTankWorkingValues _working = new YakimaTankWorkingValues();
-        private UdonBehaviour _target;
         private readonly List<string> _messages = new List<string>();
+        private UdonBehaviour _target;
+        private Vector2 _messageScroll;
+        private bool _narrow;
 
         [MenuItem("Tools/YakimaTank/Setup")]
         private static void Open()
@@ -63,8 +49,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             GetWindow<YakimaTankSetupWindow>("YakimaTank Setup");
         }
 
+        private void OnEnable()
+        {
+            Undo.undoRedoPerformed += Repaint;
+        }
+
         private void OnDisable()
         {
+            Undo.undoRedoPerformed -= Repaint;
             _working.Discard();
         }
 
@@ -76,29 +68,65 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 _working.Discard();
             }
 
-            scroll = EditorGUILayout.BeginScrollView(scroll);
+            if (Event.current.type == EventType.Layout)
+            {
+                // 幅の判定を Layout だけで変える。イベントの途中で変わると、Layout と描画で行の数が合わなくなる。
+                _narrow = IsNarrow(position.width);
+            }
+
+            if (!DrawTop())
+            {
+                return;
+            }
+
+            var serialized = new SerializedObject(settings);
+            if (_narrow)
+            {
+                DrawStepPopup(serialized);
+                DrawContent(serialized, position.width);
+            }
+            else
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    DrawStepList(serialized);
+                    DrawContent(serialized, position.width - StepListWidth);
+                }
+            }
+
+            serialized.ApplyModifiedProperties();
+            DrawBottom();
+        }
+
+        internal static bool IsNarrow(float width)
+        {
+            return width < NarrowWidth;
+        }
+
+        /// <summary>上の帯。手順を出せる設定が選ばれていれば true。</summary>
+        private bool DrawTop()
+        {
             if (Selection.activeObject is YakimaTankSetupSettings legacy)
             {
                 EditorGUILayout.HelpBox(
                     $"旧設定（設定版 {legacy.schemaVersion}）のため編集・生成はできません。自動変換も行いません。" +
                     "新しい設定（設定版8）を作り、モデル対応と調整値を改めて入力してください。",
                     MessageType.Warning);
-                if (GUILayout.Button("新しい設定アセットを作る"))
+            }
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUIUtility.labelWidth = 90f;
+                settings = (YakimaTankSetupSettingsV0_8)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettingsV0_8), false);
+                if (GUILayout.Button("新しく作る", GUILayout.Width(80f)))
                 {
                     CreateSettings();
                 }
             }
 
-            settings = (YakimaTankSetupSettingsV0_8)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettingsV0_8), false);
             if (settings == null)
             {
-                if (GUILayout.Button("新しい設定アセットを作る"))
-                {
-                    CreateSettings();
-                }
-
-                EditorGUILayout.EndScrollView();
-                return;
+                return false;
             }
 
             // 未知の設定版は、編集・保存・生成・配置の入口を出さない（RF-01）。
@@ -106,33 +134,173 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (unsupported != null)
             {
                 EditorGUILayout.HelpBox(unsupported, MessageType.Error);
-                if (GUILayout.Button("新しい設定アセットを作る"))
+                return false;
+            }
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUILayout.LabelField($"設定の版 {settings.schemaVersion}", GUILayout.Width(90f));
+                GUILayout.FlexibleSpace();
+                GUILayout.Label("表示", GUILayout.ExpandWidth(false));
+                bool native = YakimaTankFieldLabels.Native;
+                bool selected = GUILayout.Toolbar(native ? 1 : 0, LanguageOptions, GUILayout.Width(150f)) == 1;
+                if (selected != native)
                 {
-                    CreateSettings();
+                    YakimaTankFieldLabels.Native = selected;
+                }
+            }
+
+            DrawLine();
+            return true;
+        }
+
+        private static void DrawLine()
+        {
+            EditorGUI.DrawRect(EditorGUILayout.GetControlRect(false, 1f), new Color(0.5f, 0.5f, 0.5f, 0.5f));
+        }
+
+        private void DrawStepList(SerializedObject serialized)
+        {
+            using (new EditorGUILayout.VerticalScope(GUILayout.Width(StepListWidth), GUILayout.ExpandHeight(true)))
+            {
+                string group = null;
+                foreach (YakimaTankSetupStep item in Steps)
+                {
+                    if (StepGroup(item) != group)
+                    {
+                        group = StepGroup(item);
+                        EditorGUILayout.LabelField(group, EditorStyles.miniBoldLabel, GUILayout.Width(StepListWidth - 10f));
+                    }
+
+                    if (GUILayout.Toggle(item == step, StepText(serialized, item), StepStyle, GUILayout.Width(StepListWidth - 10f), GUILayout.Height(24f)) && item != step)
+                    {
+                        SelectStep(item);
+                    }
+                }
+            }
+        }
+
+        private void DrawStepPopup(SerializedObject serialized)
+        {
+            int current = Array.IndexOf(Steps, step);
+            int selected = EditorGUILayout.Popup("手順", current, Steps.Select(item => StepText(serialized, item)).ToArray());
+            if (selected != current)
+            {
+                SelectStep(Steps[selected]);
+            }
+        }
+
+        private static GUIStyle StepStyle => new GUIStyle(EditorStyles.toolbarButton) { alignment = TextAnchor.MiddleLeft, fixedHeight = 0f };
+
+        private static string StepGroup(YakimaTankSetupStep item)
+        {
+            switch (item)
+            {
+                case YakimaTankSetupStep.Model: return "必須";
+                case YakimaTankSetupStep.Sync: return "詳細";
+                case YakimaTankSetupStep.Output: return "仕上げ";
+                default: return "調整";
+            }
+        }
+
+        /// <summary>
+        /// 手順の名前と印。必須と仕上げの手順には、まだ印を出さない。✓ は「診断なし」の意味で、
+        /// 検証の結果を手順へ結び付けていない間に出すと、確かめたように見えるため（診断の件数は U4）。
+        /// </summary>
+        private static string StepText(SerializedObject serialized, YakimaTankSetupStep item)
+        {
+            string text = $"{(int)item} {YakimaTankFieldLabels.StepTitle(item)}";
+            if (!YakimaTankSettingsDefaults.IsAdjustable(item))
+            {
+                return text;
+            }
+
+            int changed = YakimaTankSettingsDefaults.ChangedCount(serialized, item);
+            return text + (changed == 0 ? "（既定）" : $"（変更 {changed}）");
+        }
+
+        private void SelectStep(YakimaTankSetupStep selected)
+        {
+            step = selected;
+            scroll = Vector2.zero;
+
+            // 入力中の欄を離れないと、次の手順の同じ位置の欄に入力の途中の文字が移って見える。
+            GUIUtility.keyboardControl = 0;
+            EditorGUIUtility.editingTextField = false;
+        }
+
+        private void DrawContent(SerializedObject serialized, float width)
+        {
+            using (new EditorGUILayout.VerticalScope())
+            using (var view = new EditorGUILayout.ScrollViewScope(scroll))
+            {
+                scroll = view.scrollPosition;
+                EditorGUIUtility.labelWidth = Mathf.Clamp(width * 0.45f, 120f, 240f);
+                EditorGUIUtility.wideMode = width >= 360f;
+                if (EditorApplication.isPlaying)
+                {
+                    DrawPlayTuning();
+                    DrawLine();
                 }
 
-                EditorGUILayout.EndScrollView();
+                EditorGUILayout.LabelField($"{(int)step} {YakimaTankFieldLabels.StepTitle(step)}", EditorStyles.largeLabel);
+                using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
+                {
+                    DrawStep(serialized);
+                }
+            }
+        }
+
+        /// <summary>下の帯。直前の操作の結果と、検証・生成・配置。</summary>
+        private void DrawBottom()
+        {
+            DrawLine();
+            DrawMessages();
+            using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
+            {
+                if (_narrow)
+                {
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        DrawValidateAndGenerate();
+                    }
+
+                    DrawPlace();
+                }
+                else
+                {
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        DrawValidateAndGenerate();
+                        DrawPlace();
+                    }
+                }
+            }
+
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                EditorGUILayout.LabelField("Play 中は、設定の編集・生成・配置はできません。", EditorStyles.wordWrappedMiniLabel);
+            }
+        }
+
+        private void DrawMessages()
+        {
+            if (_messages.Count == 0)
+            {
                 return;
             }
 
-            using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
+            // 高さを先に決める。手順の中身と自動で分け合うと、結果の欄が潰れるか、長い結果が中身を押し出す。
+            float width = Mathf.Max(position.width - 60f, 60f);
+            float height = _messages.Sum(message => EditorStyles.helpBox.CalcHeight(new GUIContent(message), width) + 6f) + 6f;
+            using (var view = new EditorGUILayout.ScrollViewScope(_messageScroll, GUILayout.Height(Mathf.Clamp(height, 44f, MaxMessageHeight))))
             {
-                DrawSettings();
-                DrawTrackClips();
-                DrawActions();
+                _messageScroll = view.scrollPosition;
+                foreach (string message in _messages)
+                {
+                    EditorGUILayout.HelpBox(message, message.StartsWith("Error") ? MessageType.Error : MessageType.None);
+                }
             }
-
-            if (EditorApplication.isPlaying)
-            {
-                DrawPlayTuning();
-            }
-
-            foreach (string message in _messages)
-            {
-                EditorGUILayout.HelpBox(message, message.StartsWith("Error") ? MessageType.Error : MessageType.None);
-            }
-
-            EditorGUILayout.EndScrollView();
         }
 
         private void CreateSettings()
@@ -144,6 +312,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             settings = CreateSettingsAsset(path);
+            _messages.Clear();
+            SelectStep(YakimaTankSetupStep.Model);
         }
 
         internal static YakimaTankSetupSettingsV0_8 CreateSettingsAsset(string path, string prefabRoot = PenginPrefabRoot)
@@ -181,176 +351,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return filled;
         }
 
-        private void DrawSettings()
+        private void DrawValidateAndGenerate()
         {
-            var serialized = new SerializedObject(settings);
-            serialized.Update();
-            EditorGUILayout.LabelField("モデル", EditorStyles.boldLabel);
-            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.modelPrefab)));
-            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.modelRotation)));
-            serialized.ApplyModifiedProperties();
-
-            if (settings.modelPrefab != null)
-            {
-                EditorGUILayout.LabelField("対応（モデルの階層から選ぶ）", EditorStyles.boldLabel);
-                Transform[] nodes = settings.modelPrefab.GetComponentsInChildren<Transform>(true);
-                string[] paths = nodes.Select(n => n == settings.modelPrefab.transform ? "(ルート)" : YakimaTankModelPaths.GetPath(n, settings.modelPrefab.transform)).ToArray();
-                settings.body = TransformPopup("車体", settings.body, nodes, paths, true);
-                settings.leftWheels = TransformList("左の転輪", settings.leftWheels, nodes, paths);
-                settings.rightWheels = TransformList("右の転輪", settings.rightWheels, nodes, paths);
-
-                // モデルを入れたときには拾わず、押したときだけ拾う。セットアップ画面 SPEC の「候補は押したときだけ入る」
-                // （0.1.0 からの「対応を自動で推測しない」）を守るため。
-                if (GUILayout.Button($"左右の転輪を {YakimaTankWheelPicker.RootName} の階層から拾う"))
-                {
-                    PickWheels();
-                }
-
-                // 今の版の画面は固定 1 組（砲塔のリストの要素 0）だけを編集する。2 組目以降は Inspector で整理する。
-                YakimaTankTurretEntry first = settings.FirstTurret;
-                Transform turret = TransformPopup("砲塔", first?.turret, nodes, paths, true);
-                Transform barrel = TransformPopup("砲身（砲塔の下）", first?.barrel, nodes, paths, true);
-                if (turret != first?.turret || barrel != first?.barrel)
-                {
-                    settings.SetFirstTurret(turret, barrel);
-                }
-            }
-
-            serialized.Update();
-            DrawRuntimeFields(serialized);
-            DrawCombatEffects(serialized);
-
-            EditorGUILayout.LabelField("足回り（生成で反映）", EditorStyles.boldLabel);
-            foreach (string name in SuspensionFieldNames)
-            {
-                EditorGUILayout.PropertyField(serialized.FindProperty(name));
-            }
-
-            EditorGUILayout.LabelField("出力", EditorStyles.boldLabel);
-            EditorGUILayout.PropertyField(serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.outputPrefabPath)));
-            serialized.ApplyModifiedProperties();
-            if (string.IsNullOrEmpty(settings.outputPrefabPath) && settings.modelPrefab != null && GUILayout.Button("出力先を既定にする"))
-            {
-                Undo.RecordObject(settings, "YakimaTank の出力先");
-                settings.outputPrefabPath = $"Assets/YakimaTank Generated/{settings.modelPrefab.name}.prefab";
-                EditorUtility.SetDirty(settings);
-            }
-        }
-
-        private void DrawCombatEffects(SerializedObject serialized)
-        {
-            SerializedProperty fireClip = serialized.FindProperty(nameof(YakimaTankSetupSettingsV0_8.fireClip));
-            EditorGUILayout.PropertyField(fireClip, new GUIContent("発射音", fireClip.tooltip));
-            foreach (var field in CombatEffectFields)
-            {
-                SerializedProperty property = serialized.FindProperty(field.Field);
-                EditorGUILayout.PropertyField(property, new GUIContent(field.Label, property.tooltip));
-            }
-
-            if (GUILayout.Button("PENGIN の既定エフェクトで空欄を埋める"))
-            {
-                int filled = FillCombatEffectDefaults(serialized);
-                if (filled > 0)
-                {
-                    serialized.ApplyModifiedProperties();
-                    AssetDatabase.SaveAssetIfDirty(settings);
-                }
-
-                _messages.Clear();
-                _messages.Add(filled > 0
-                    ? $"PENGIN の既定エフェクトを {filled} 件割り当てました。"
-                    : "PENGIN の既定エフェクトを割り当てられる空欄はありません。");
-            }
-        }
-
-        private void PickWheels()
-        {
-            SettingsWriteResult result = YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), new SettingsRequest { PickWheels = true });
-            _messages.Clear();
-            _messages.AddRange(result.Errors.Select(error => "Error " + error));
-            _messages.AddRange(result.Notes);
-        }
-
-        private static void DrawRuntimeFields(SerializedObject serialized)
-        {
-            void Section(string label, IEnumerable<string> names)
-            {
-                EditorGUILayout.LabelField(label, EditorStyles.boldLabel);
-                foreach (string name in names)
-                {
-                    EditorGUILayout.PropertyField(serialized.FindProperty(name));
-                }
-            }
-
-            Section("走行（Play 中に再適用できる）", RuntimeFieldNames);
-            Section("座席（Play 中に再適用できる）", SeatFieldNames);
-            Section("操作（VR。Play 中に再適用できる）", VRInputFieldNames);
-            Section("同期（Play 中に再適用できる）", SyncFieldNames);
-            Section("接触（Play 中に再適用できる）", ContactFieldNames);
-            Section("砲塔・武器（Play 中に再適用できる）", WeaponFieldNames);
-            Section("HP・復活（Play 中に再適用できる）", LifeFieldNames);
-
-            // 画面の作り直し（セットアップ画面 SPEC）の前なので、演出の 13 項目はここに 1 区分で足す。手順 1・6 への振り分けは作り直しのとき。
-            Section("走行の演出（Play 中に再適用できる）", EffectsFieldNames);
-        }
-
-        private Transform TransformPopup(string label, Transform current, Transform[] nodes, string[] paths, bool allowNone)
-        {
-            string[] options = allowNone ? new[] { "(なし)" }.Concat(paths).ToArray() : paths;
-            int index = System.Array.IndexOf(nodes, current) + (allowNone ? 1 : 0);
-            int selected = EditorGUILayout.Popup(label, Mathf.Max(index, 0), options);
-            Transform result = allowNone ? (selected == 0 ? null : nodes[selected - 1]) : nodes[selected];
-            if (result != current)
-            {
-                Undo.RecordObject(settings, "YakimaTank の対応");
-                EditorUtility.SetDirty(settings);
-            }
-
-            return result;
-        }
-
-        private Transform[] TransformList(string label, Transform[] current, Transform[] nodes, string[] paths)
-        {
-            var list = (current ?? new Transform[0]).ToList();
-            EditorGUILayout.LabelField(label + $"（{list.Count}）");
-            using (new EditorGUI.IndentLevelScope())
-            {
-                for (int index = 0; index < list.Count; index++)
-                {
-                    EditorGUILayout.BeginHorizontal();
-                    list[index] = TransformPopup($"{index}", list[index], nodes, paths, true);
-                    if (GUILayout.Button("×", GUILayout.Width(24)))
-                    {
-                        Undo.RecordObject(settings, "YakimaTank の対応");
-                        list.RemoveAt(index);
-                        EditorUtility.SetDirty(settings);
-                        EditorGUILayout.EndHorizontal();
-                        break;
-                    }
-
-                    EditorGUILayout.EndHorizontal();
-                }
-
-                if (GUILayout.Button("追加"))
-                {
-                    Undo.RecordObject(settings, "YakimaTank の対応");
-                    list.Add(null);
-                    EditorUtility.SetDirty(settings);
-                }
-            }
-
-            return list.ToArray();
-        }
-
-        private void DrawActions()
-        {
-            EditorGUILayout.Space();
-            EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("検証"))
             {
                 // 生成前表示は、Editor 連携の事前確認と同じ共通生成計画を見る（何も書かない）。
-                YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(
-                    settings, _leftTrackSelection, _rightTrackSelection);
+                (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
+                YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
                 Show(plan.Diagnostics, null, plan);
             }
 
@@ -369,13 +376,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
                 else
                 {
-                    SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, _leftTrackSelection,
-                        _rightTrackSelection, confirmation, out List<string> trackMessages);
+                    (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
+                    SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right,
+                        confirmation, out List<string> trackMessages);
                     Show(result.Diagnostics, result);
                     _messages.AddRange(trackMessages);
                 }
             }
+        }
 
+        private void DrawPlace()
+        {
             if (GUILayout.Button("今のシーンに配置・更新"))
             {
                 PlacementResult placement = YakimaTankScenePlacement.Place(settings, EditorSceneManager.GetActiveScene());
@@ -383,9 +394,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 _messages.Add(placement.Succeeded ? "配置：" + string.Join(" / ", placement.Changes) : "Error 配置：" + placement.Error);
                 _messages.AddRange(placement.Conflicts.Select(c => "Error " + c));
             }
-
-            EditorGUILayout.EndHorizontal();
-            DrawRegistry();
         }
 
         /// <summary>シーンの車両の一覧の状態。手で置いた車両を入れるときと、一覧が古いときに更新する。</summary>
@@ -404,14 +412,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 EditorGUILayout.HelpBox("車両の一覧・開始姿勢か、管理パネル（全車両リセット・Bot の行）に、実際の車両と合わない所があります。このままでは同じ人が持つ車両同士が当たる、復活で開始の位置に戻れない、パネルが使えないなどが起き得て、VRChat SDK のビルドも止まります。\n" + string.Join("\n", problems), MessageType.Warning);
             }
 
-            using (new EditorGUI.DisabledScope(EditorApplication.isPlaying))
+            if (GUILayout.Button("シーンの車両一覧を更新"))
             {
-                if (GUILayout.Button("シーンの車両一覧を更新"))
-                {
-                    List<string> changes = YakimaTankSceneRegistry.Update(scene);
-                    _messages.Clear();
-                    _messages.Add(changes.Count > 0 ? string.Join(" / ", changes) + "。シーンを保存してください。" : "シーンの車両の一覧は、もう合っています。");
-                }
+                List<string> changes = YakimaTankSceneRegistry.Update(scene);
+                _messages.Clear();
+                _messages.Add(changes.Count > 0 ? string.Join(" / ", changes) + "。シーンを保存してください。" : "シーンの車両の一覧は、もう合っています。");
             }
         }
 
@@ -419,7 +424,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankGenerationPlan plan = null)
         {
             _messages.Clear();
-            _messages.AddRange(diagnostics.Select(d => $"{d.Severity} {d.Field}: {d.Message}"));
+            _messages.AddRange(diagnostics.Select(d => string.IsNullOrEmpty(d.Field)
+                ? $"{d.Severity} {d.Message}"
+                : $"{d.Severity} {YakimaTankFieldLabels.Label(d.Field)}: {d.Message}"));
             if (result == null)
             {
                 _messages.Add(_messages.Any(m => m.StartsWith("Error")) ? "検証：Error があります。" : "検証：生成できます。");
@@ -452,7 +459,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DrawPlayTuning()
         {
-            EditorGUILayout.Space();
             EditorGUILayout.LabelField("Play 中の調整（作業値。保存するまで設定には書かない）", EditorStyles.boldLabel);
             YakimaTankSetupSettingsV0_8 working = _working.For(settings);
             UdonBehaviour[] vehicles = FindObjectsOfType<UdonBehaviour>()
@@ -464,13 +470,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            int current = Mathf.Max(0, System.Array.IndexOf(vehicles, _target));
+            int current = Mathf.Max(0, Array.IndexOf(vehicles, _target));
             current = EditorGUILayout.Popup("対象の車両", current, vehicles.Select(v => v.gameObject.name).ToArray());
             _target = vehicles[current];
 
             var serialized = new SerializedObject(working);
-            serialized.Update();
-            DrawRuntimeFields(serialized);
+            DrawPlayFields(serialized);
             serialized.ApplyModifiedProperties();
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("再適用"))
