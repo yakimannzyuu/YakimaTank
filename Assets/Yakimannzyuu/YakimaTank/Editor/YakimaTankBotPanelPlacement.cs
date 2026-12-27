@@ -34,7 +34,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// Bot の部品（<see cref="YakimaTankBotDriver"/>）を車両の Prefab に入れないのは、設定の受付と一覧がシーンの物で、Prefab からは指せないため。
     /// 上段の共通操作欄には触れない（<see cref="YakimaTankResetPanelPlacement"/> の担当）。
     /// 行と車両の対応は、配置が渡す対応情報（<see cref="PlacementResult.FieldVehicles"/>）を、車両の参照で一覧の番号に合わせて決める。名前や順番からは推測しない。
-    /// 2 回目以降は置き直さず、車両の一覧・受付・配置枠の情報だけを入れ直す。手で変えた部品は、直さずに理由を出して止める。
+    /// 2 回目以降は置き直さず、車両の一覧・受付・配置枠の情報・Bot の巡回の経路だけを入れ直す。手で変えた部品は、直さずに理由を出して止める。
     /// </summary>
     public static class YakimaTankBotPanelPlacement
     {
@@ -421,9 +421,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             YakimaTankFieldVehicleInfo[] ordered = registry.vehicles.Select(v => vehicles.FirstOrDefault(info => info.VehicleSync == v)).ToArray();
             if (Apply(scene, registry, ordered.Select(v => v?.SlotName ?? "").ToArray(), ordered.Select(v => v?.TeamId ?? BotSettings.TeamUnknown).ToArray(),
-                    ordered.Select(v => v?.DisplayName ?? "").ToArray()))
+                    ordered.Select(v => v?.DisplayName ?? "").ToArray(), ordered.Select(v => v == null ? NoRoute : (v.PatrolRoute, v.PatrolLoopStart)).ToArray()))
             {
-                changes.Add("Bot の行に、車両の一覧・リセットの受付・配置枠の情報を入れた");
+                changes.Add("Bot の行に、車両の一覧・リセットの受付・配置枠の情報・巡回の経路を入れた");
             }
         }
 
@@ -440,8 +440,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             int[] from = registry.vehicles.Select(v => Array.IndexOf(before, v)).ToArray();
+            (Vector3[] Points, int LoopStart)[] routes = Rows(settings).Select(DriverOf).Select(d => d == null ? NoRoute : (d.route, d.routeLoopStart)).ToArray();
             Apply(scene, registry, from.Select(i => At(settings.slotNames, i, "")).ToArray(), from.Select(i => At(settings.teamIds, i, BotSettings.TeamUnknown)).ToArray(),
-                from.Select(i => At(settings.displayNames, i, "")).ToArray());
+                from.Select(i => At(settings.displayNames, i, "")).ToArray(), from.Select(i => At(routes, i, NoRoute)).ToArray());
+        }
+
+        private static (Vector3[] Points, int LoopStart) NoRoute => (new Vector3[0], 0);
+
+        private static YakimaTankBotPanelRow[] Rows(BotSettings settings)
+        {
+            return settings.rows ?? new YakimaTankBotPanelRow[0];
+        }
+
+        internal static YakimaTankBotDriver DriverOf(YakimaTankBotPanelRow row)
+        {
+            return row == null ? null : row.GetComponentInChildren<YakimaTankBotDriver>(true);
+        }
+
+        /// <summary>経路が同じか。計算し直した位置の丸めの違いで、更新のたびに書き換えないように許容差を付ける。</summary>
+        internal static bool SameRoute(YakimaTankBotDriver driver, Vector3[] route, int loopStart)
+        {
+            return driver.route != null && driver.route.Length == route.Length && driver.routeLoopStart == loopStart &&
+                   driver.route.Zip(route, Vector3.Distance).All(d => d <= YakimaTankScenePlacement.PositionTolerance);
         }
 
         private static T At<T>(T[] values, int index, T missing)
@@ -449,7 +469,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return values != null && index >= 0 && index < values.Length ? values[index] : missing;
         }
 
-        private static bool Apply(Scene scene, YakimaTankVehicleRegistry registry, string[] slotNames, int[] teamIds, string[] displayNames)
+        private static bool Apply(Scene scene, YakimaTankVehicleRegistry registry, string[] slotNames, int[] teamIds, string[] displayNames,
+            (Vector3[] Points, int LoopStart)[] routes)
         {
             BotSettings settings = YakimaTankSceneRegistry.FindBotModeSettings(scene).FirstOrDefault();
             if (settings == null)
@@ -474,7 +495,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 changed = true;
             }
 
-            foreach (YakimaTankBotModeButton button in (settings.rows ?? new YakimaTankBotPanelRow[0]).Where(r => r != null && r.buttons != null)
+            foreach (YakimaTankBotDriver driver in Rows(settings).Select(DriverOf).Where(d => d != null))
+            {
+                (Vector3[] points, int loopStart) = At(routes, driver.vehicleIndex, NoRoute);
+                if (!SameRoute(driver, points, loopStart))
+                {
+                    // CopyProxyToUdon は Undo を記録しない。片方だけ戻ると、確かめ（U# の側を見る）が違う経路に気づけない。
+                    Component udon = UdonSharpEditorUtility.GetBackingUdonBehaviour(driver);
+                    Undo.RecordObjects(new[] { driver, udon }, UndoName);
+                    driver.route = points;
+                    driver.routeLoopStart = loopStart;
+                    UdonSharpEditorUtility.CopyProxyToUdon(driver);
+                    EditorUtility.SetDirty(driver);
+                    EditorUtility.SetDirty(udon);
+                    changed = true;
+                }
+            }
+
+            foreach (YakimaTankBotModeButton button in Rows(settings).Where(r => r != null && r.buttons != null)
                      .SelectMany(r => r.buttons).Where(b => b != null && b.row != null))
             {
                 UdonBehaviour udon = UdonSharpEditorUtility.GetBackingUdonBehaviour(button);

@@ -17,7 +17,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 {
     /// <summary>
     /// Bot の操作資格・入力元・採用入力（#6 の B1）。2 行のパネルの中の Bot の部品を、<see cref="PlaceWithPanel"/> の 2 台につないで動かす。
-    /// 自律移動はまだないので、走行の要求は、それが使う入口（<see cref="Driver._SetDriveRequest"/>）へ試験から入れる。攻撃の要求には入口がないので、変数に直接入れる。
+    /// 経路を入れないので巡回は動かず、走行の要求は、それが使う入口（<see cref="Driver._SetDriveRequest"/>）へ試験から入れる。攻撃の要求には入口がないので、変数に直接入れる。
     /// </summary>
     public abstract partial class YakimaTankDriveTestBase
     {

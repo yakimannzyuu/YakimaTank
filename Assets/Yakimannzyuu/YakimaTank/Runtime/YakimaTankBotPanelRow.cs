@@ -112,7 +112,13 @@ namespace Yakimannzyuu.YakimaTank
                 _Write(healthText, health);
             }
 
-            string controlLabel = ControlText(control, displayMode);
+            int driverHold = YakimaTankBotDriver.HoldMisconfigured;
+            if (control == ControlVacant && Utilities.IsValid(sync.vehicle.botDriver))
+            {
+                driverHold = sync.vehicle.botDriver._GetDisplayHold();
+            }
+
+            string controlLabel = ControlText(control, displayMode, driverHold);
             if (controlLabel != shownControl)
             {
                 shownControl = controlLabel;
@@ -210,9 +216,10 @@ namespace Yakimannzyuu.YakimaTank
         }
 
         /// <summary>
-        /// 操縦の欄。空席では、選んだ設定がまだ運転につながっていないことを出す（Bot の運転を作るまでは、動くと読める文字にしない）。
+        /// 操縦の欄。空席で Bot のモードを選んでいれば、走行中か、保留の理由（driverHold、<see cref="YakimaTankBotDriver"/> の Hold…）を出す。
+        /// 攻撃はまだつないでいないので、「攻撃もする」でも攻撃すると読める文字にしない。欄の幅に 1 行で入るのは全角 8 文字まで。
         /// </summary>
-        public static string ControlText(int control, int mode)
+        public static string ControlText(int control, int mode, int driverHold)
         {
             switch (control)
             {
@@ -233,7 +240,34 @@ namespace Yakimannzyuu.YakimaTank
                 return "空席";
             }
 
-            return mode == YakimaTankBotModeSettings.ModeNone ? "停止" : "設定済み・未接続";
+            if (mode == YakimaTankBotModeSettings.ModeNone)
+            {
+                return "停止";
+            }
+
+            switch (driverHold)
+            {
+                case YakimaTankBotDriver.HoldNone:
+                    return mode == YakimaTankBotModeSettings.ModeAttack ? "走行中・攻撃なし" : "走行中";
+                case YakimaTankBotDriver.HoldOccupied:
+                case YakimaTankBotDriver.HoldBoarding:
+                    // 自分が座った直後は、行の見る座席の番号より先に Bot の部品が着席を知る。
+                    return "乗車待ち";
+                case YakimaTankBotDriver.HoldSplitOwnership:
+                    return "保留・所有待ち";
+                case YakimaTankBotDriver.HoldUnconfirmedState:
+                    return "保留・同期待ち";
+                case YakimaTankBotDriver.HoldDestroyed:
+                    return "保留・復活待ち";
+                case YakimaTankBotDriver.HoldSettings:
+                    return "保留・設定待ち";
+                case YakimaTankBotDriver.HoldReset:
+                    return "保留・リセット";
+                case YakimaTankBotDriver.HoldNoRoute:
+                    return "保留・経路なし";
+                default:
+                    return "設定不備";
+            }
         }
 
         /// <summary>設定の変更の欄。変更できない間は理由を出し、できる間は最後に押した要求の行方を出す。</summary>

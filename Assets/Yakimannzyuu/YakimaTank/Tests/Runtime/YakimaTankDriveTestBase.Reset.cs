@@ -1441,14 +1441,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             _reset.SendCustomEvent(InteractEvent);
             Assert.That(RequestNumber, Is.EqualTo(1), "R が進まない（判定にならない）");
             yield return WaitPanel();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, "リセット中 1/2・変更不可", YakimaTankBotModeSettings.ModeAttack, "リセット中");
+            AssertRow(0, "HP 100/100・稼働", "保留・リセット", "リセット中 1/2・変更不可", YakimaTankBotModeSettings.ModeAttack, "リセット中");
             AssertRow(1, "HP 100/100・稼働", "停止", "リセット中 1/2・変更不可", YakimaTankBotModeSettings.ModeNone, "リセット中");
             PressPanel(PanelButton(0, YakimaTankBotModeSettings.ModeNone));
             Assert.That(Read<int>(_bot, nameof(YakimaTankBotModeSettings.sentRequests)), Is.EqualTo(0), "リセット中の押下を送った");
 
             InjectWeapon(otherWeapon, Time.realtimeSinceStartup, 0f, 0f, true, 0, Vector3.zero, Vector3.zero, 1);
             yield return WaitPanel();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, FreeToChange, YakimaTankBotModeSettings.ModeAttack, "全車が終えた後");
+            AssertRow(0, "HP 100/100・稼働", NoRoute, FreeToChange, YakimaTankBotModeSettings.ModeAttack, "全車が終えた後");
             PressPanel(PanelButton(0, YakimaTankBotModeSettings.ModeNone));
             SendBot();
             yield return WaitSettle();

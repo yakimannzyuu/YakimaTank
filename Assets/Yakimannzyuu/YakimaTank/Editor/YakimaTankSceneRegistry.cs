@@ -146,6 +146,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     problems.Add($"Bot の {index + 1} 行目の配置枠・チーム・車両の名前が、配置した車両と違います。");
                 }
+
+                YakimaTankBotDriver driver = YakimaTankBotPanelPlacement.DriverOf(receiver.rows[index]);
+                if (info != null && (info.PatrolRoute.Length == 0 || driver == null || !YakimaTankBotPanelPlacement.SameRoute(driver, info.PatrolRoute, info.PatrolLoopStart)))
+                {
+                    problems.Add($"Bot の {index + 1} 行目の巡回の経路がないか、配置枠の経路と違います。");
+                }
             }
 
             return problems;

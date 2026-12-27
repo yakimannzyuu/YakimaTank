@@ -192,6 +192,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 AssertUdon(driver, "settings", settings, when);
                 AssertUdon(driver, "vehicleIndex", index, when);
 
+                Vector3[] route = YakimaTankFieldPatrol.Plan(layout, slot, out int loopStart).Select(p => field.TransformPoint(YakimaTankFieldLayout.At(p, 0f))).ToArray();
+                Assert.That(route, Is.Not.Empty, when);
+                Assert.That(YakimaTankBotPanelPlacement.SameRoute(driver, route, loopStart), Is.True, $"{when}：{index + 1} 行目の巡回の経路が、車両の枠の経路と違う");
+                AssertUdon(driver, "route", driver.route, when);
+                AssertUdon(driver, "routeLoopStart", loopStart, when);
+
                 for (int mode = 0; mode < 3; mode++)
                 {
                     YakimaTankBotModeButton button = row.buttons[mode];
@@ -511,6 +517,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Stops(() => settings.teamIds[0] = Bot.TeamB, () => settings.teamIds[0] = Bot.TeamA, "違うチーム");
             Stops(() => settings.slotNames[0] = "Other", () => settings.slotNames[0] = slot, "違う枠");
             Stops(() => settings.displayNames[0] = "Other", () => settings.displayNames[0] = display, "違う車両の名前");
+            YakimaTankBotDriver driver = Driver(settings.rows[0]);
+            Vector3[] route = driver.route;
+            int loopStart = driver.routeLoopStart;
+            Stops(() => driver.route = new Vector3[0], () => driver.route = route, "経路の欠け");
+            Stops(() => driver.route = Driver(settings.rows[1]).route, () => driver.route = route, "ほかの枠の経路");
+            Stops(() => driver.routeLoopStart = 0, () => driver.routeLoopStart = loopStart, "違う周回路の始まり");
 
             Transform button = settings.rows[0].buttons[2].transform;
             Transform row = button.parent;

@@ -3,6 +3,7 @@ using NUnit.Framework;
 using UdonSharp;
 using Bot = Yakimannzyuu.YakimaTank.YakimaTankBotModeSettings;
 using Button = Yakimannzyuu.YakimaTank.YakimaTankBotModeButton;
+using Driver = Yakimannzyuu.YakimaTank.YakimaTankBotDriver;
 using Reset = Yakimannzyuu.YakimaTank.YakimaTankResetController;
 using Row = Yakimannzyuu.YakimaTank.YakimaTankBotPanelRow;
 
@@ -57,16 +58,35 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             foreach (int mode in new[] { Bot.Unknown, Bot.ModeNone, Bot.ModeMove, Bot.ModeAttack })
             {
-                Assert.That(Row.ControlText(Row.ControlMisconfigured, mode), Is.EqualTo("設定不備"));
-                Assert.That(Row.ControlText(Row.ControlWaitingSync, mode), Is.EqualTo("同期待ち"));
-                Assert.That(Row.ControlText(Row.ControlManual, mode), Is.EqualTo("手動"));
-                Assert.That(Row.ControlText(Row.ControlBoarding, mode), Is.EqualTo("乗車待ち"));
+                Assert.That(Row.ControlText(Row.ControlMisconfigured, mode, Driver.HoldNone), Is.EqualTo("設定不備"));
+                Assert.That(Row.ControlText(Row.ControlWaitingSync, mode, Driver.HoldNone), Is.EqualTo("同期待ち"));
+                Assert.That(Row.ControlText(Row.ControlManual, mode, Driver.HoldNone), Is.EqualTo("手動"));
+                Assert.That(Row.ControlText(Row.ControlBoarding, mode, Driver.HoldNone), Is.EqualTo("乗車待ち"));
             }
 
-            Assert.That(Row.ControlText(Row.ControlVacant, Bot.Unknown), Is.EqualTo("空席"), "知らない設定を「なし」と同じにした");
-            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeNone), Is.EqualTo("停止"));
-            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeMove), Is.EqualTo("設定済み・未接続"));
-            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeAttack), Is.EqualTo("設定済み・未接続"));
+            Assert.That(Row.ControlText(Row.ControlVacant, Bot.Unknown, Driver.HoldNone), Is.EqualTo("空席"), "知らない設定を「なし」と同じにした");
+            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeNone, Driver.HoldNone), Is.EqualTo("停止"));
+            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeMove, Driver.HoldNone), Is.EqualTo("走行中"));
+            Assert.That(Row.ControlText(Row.ControlVacant, Bot.ModeAttack, Driver.HoldNone), Is.EqualTo("走行中・攻撃なし"), "攻撃すると読める文字にした");
+        }
+
+        [TestCase(Driver.HoldMisconfigured, "設定不備")]
+        [TestCase(Driver.HoldOccupied, "乗車待ち")]
+        [TestCase(Driver.HoldBoarding, "乗車待ち")]
+        [TestCase(Driver.HoldSplitOwnership, "保留・所有待ち")]
+        [TestCase(Driver.HoldUnconfirmedState, "保留・同期待ち")]
+        [TestCase(Driver.HoldDestroyed, "保留・復活待ち")]
+        [TestCase(Driver.HoldSettings, "保留・設定待ち")]
+        [TestCase(Driver.HoldReset, "保留・リセット")]
+        [TestCase(Driver.HoldNoRoute, "保留・経路なし")]
+        public void 空席でモードを選んだ車両が走れない間は保留の理由を欄の幅に入る長さで出す(int hold, string expected)
+        {
+            foreach (int mode in new[] { Bot.ModeMove, Bot.ModeAttack })
+            {
+                string text = Row.ControlText(Row.ControlVacant, mode, hold);
+                Assert.That(text, Is.EqualTo(expected));
+                Assert.That(text.Length, Is.LessThanOrEqualTo(8));
+            }
         }
 
         [TestCase(Bot.HoldMisconfigured, "設定不備・変更不可")]

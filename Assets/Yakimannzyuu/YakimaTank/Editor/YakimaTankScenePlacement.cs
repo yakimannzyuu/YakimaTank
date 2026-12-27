@@ -57,6 +57,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public string DisplayName;
 
         public YakimaTankVehicleSync VehicleSync;
+
+        /// <summary>Bot の巡回の経路（ワールドの位置）と、周回路の始まりの番号（<see cref="YakimaTankFieldPatrol"/>）。</summary>
+        public Vector3[] PatrolRoute = new Vector3[0];
+
+        public int PatrolLoopStart;
     }
 
     /// <summary>
@@ -300,6 +305,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             public string Id;
             public string SlotName;
             public int TeamId;
+            public Vector3[] PatrolRoute;
+            public int PatrolLoopStart;
             public Transform Holder;
             public GameObject Instance;
             public Vector3 Position;
@@ -311,7 +318,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// シーンの保存成功後に結果の CommitFieldSettings を呼ぶ。
         /// 手の変更・追加物・パネルの不整合・非表示・管理外の車両・別 Prefab・枠の重複・対応枠のない入れ物は、
         /// 事前の確かめで見つけて何も変えずに止める。適用後の確かめで問題が出た場合は変更が残るので、
-        /// 呼び出し側は保存しない。巡回ルートの結線は Bot 実装の担当で、ここでは扱わない。
+        /// 呼び出し側は保存しない。Bot の巡回の経路も枠ごとに決めて、結果の対応情報に入れる（部品へ入れるのは Bot の行の担当）。
         /// 開発ワールドの更新（配線はローカル側）は、フィールド（<see cref="YakimaTankFieldPlacement.Ensure(Scene)"/>）→
         /// これ → 全車両リセットのパネル → Bot の行（<see cref="YakimaTankBotPanelPlacement.Ensure"/>。一覧の確かめ <see cref="YakimaTankSceneRegistry.Check"/> と
         /// 最後の確かめ <see cref="YakimaTankSceneRegistry.CheckBotField"/> を含む）の順に呼び、シーンの保存成功後に CommitFieldSettings を呼ぶ。
@@ -478,8 +485,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     continue;
                 }
 
+                Vector2[] patrol = YakimaTankFieldPatrol.Plan(layout, slot, out int patrolLoopStart);
                 var pose = new FieldVehicle
                 {
+                    PatrolRoute = patrol.Select(p => field.TransformPoint(YakimaTankFieldLayout.At(p, 0f))).ToArray(),
+                    PatrolLoopStart = patrolLoopStart,
                     Owner = lead ? source : null,
                     Prefab = prefab,
                     Id = id,
@@ -612,7 +622,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 result.FieldVehicles.Add(new YakimaTankFieldVehicleInfo
                 {
-                    PlacementId = vehicles[i].Id, SlotName = vehicles[i].SlotName, TeamId = vehicles[i].TeamId, DisplayName = vehicles[i].Prefab.name, VehicleSync = expected[i]
+                    PlacementId = vehicles[i].Id, SlotName = vehicles[i].SlotName, TeamId = vehicles[i].TeamId, DisplayName = vehicles[i].Prefab.name, VehicleSync = expected[i],
+                    PatrolRoute = vehicles[i].PatrolRoute, PatrolLoopStart = vehicles[i].PatrolLoopStart
                 });
             }
 

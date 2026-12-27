@@ -24,7 +24,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
     public abstract partial class YakimaTankDriveTestBase
     {
         private const string FreeToChange = "変更できます";
-        private const string NotConnected = "設定済み・未接続";
+
+        /// <summary>試験のパネルには経路を入れないので、資格が成り立っても走らない。走る試験は BotPatrol のファイルにある。</summary>
+        private const string NoRoute = "保留・経路なし";
 
         private GameObject _botPanel;
 
@@ -138,7 +140,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             InjectApplied(clone, a.playerId, Time.realtimeSinceStartup, 0, health: 60);
             yield return WaitPanel();
-            AssertRow(1, "HP 60/100・稼働", NotConnected, FreeToChange, Bot.ModeAttack, "車両の状態も受けた");
+            AssertRow(1, "HP 60/100・稼働", NoRoute, FreeToChange, Bot.ModeAttack, "車両の状態も受けた");
         }
 
         [UnityTest]
@@ -155,7 +157,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             SendBot();
             yield return WaitSettle();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, "反映済み", Bot.ModeMove, "公開した後");
+            AssertRow(0, "HP 100/100・稼働", NoRoute, "反映済み", Bot.ModeMove, "公開した後");
             yield return WaitPanel();
             AssertRow(1, "HP 100/100・稼働", "停止", FreeToChange, Bot.ModeNone, "押していない行");
             Assert.That(PanelWrites(1), Is.EqualTo(otherWrites), "押していない行を書き換えた");
@@ -178,7 +180,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
             ReceiveBot(BotRows((1, Bot.ModeMove), (0, 0)));
             yield return WaitSettle();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, "反映済み", Bot.ModeMove, "未確認の後に届いた");
+            AssertRow(0, "HP 100/100・稼働", NoRoute, "反映済み", Bot.ModeMove, "未確認の後に届いた");
             ReceiveBot(BotRows((2, Bot.ModeNone), (0, 0)));
             yield return WaitSettle();
             AssertRow(0, "HP 100/100・稼働", "停止", "別の変更を反映", Bot.ModeNone, "反映された後にほかの人が変えた");
@@ -187,7 +189,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             PressPanel(PanelButton(0, Bot.ModeMove));
             ReceiveBot(BotRows((3, Bot.ModeAttack), (0, 0)));
             yield return WaitSettle();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, "別の変更を反映", Bot.ModeAttack, "競合");
+            AssertRow(0, "HP 100/100・稼働", NoRoute, "別の変更を反映", Bot.ModeAttack, "競合");
         }
 
         [UnityTest]
@@ -220,7 +222,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             }
 
             yield return WaitPanel();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, "反映済み", Bot.ModeAttack, "通常の復活の後");
+            AssertRow(0, "HP 100/100・稼働", NoRoute, "反映済み", Bot.ModeAttack, "通常の復活の後");
             Assert.That(RequestNumber, Is.EqualTo(0), "通常の復活で R が進んだ");
         }
 
@@ -234,7 +236,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(RequestBot(a.playerId, 1, 0, Bot.ModeAttack), Is.EqualTo(Bot.RequestUse));
             SendBot();
             yield return WaitPanel();
-            AssertRow(1, "HP 100/100・稼働", NotConnected, FreeToChange, Bot.ModeAttack, "空席（判定にならない）");
+            AssertRow(1, "HP 100/100・稼働", NoRoute, FreeToChange, Bot.ModeAttack, "空席（判定にならない）");
 
             UdonBehaviour seat = YakimaTankRuntimeValues.FindBehaviour(_other, typeof(YakimaTankSeat));
             void Refresh(int occupant, int driver)
@@ -283,13 +285,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             _bot.SetProgramVariable(nameof(Bot.syncEntries), BotRows((2, Bot.ModeAttack), (0, 0)));
             yield return GiveBot(Networking.LocalPlayer);
             yield return WaitPanel();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, "引継ぎ確認中・変更不可", Bot.ModeMove, "引継ぎの確認中");
+            AssertRow(0, "HP 100/100・稼働", "保留・設定待ち", "引継ぎ確認中・変更不可", Bot.ModeMove, "引継ぎの確認中");
             PressPanel(PanelButton(0, Bot.ModeNone));
             Assert.That(Read<int>(_bot, nameof(Bot.sentRequests)), Is.EqualTo(0), "引継ぎの確認中の押下を送った");
 
             ReceiveBot(BotRows((2, Bot.ModeAttack), (0, 0)));
             yield return WaitSettle();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, FreeToChange, Bot.ModeAttack, "確かめ直した後");
+            AssertRow(0, "HP 100/100・稼働", NoRoute, FreeToChange, Bot.ModeAttack, "確かめ直した後");
         }
 
         [UnityTest]
@@ -339,8 +341,8 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             PressPanel(PanelButton(1, Bot.ModeAttack));
             SendBot();
             yield return WaitPanel();
-            AssertRow(0, "HP 100/100・稼働", NotConnected, "反映済み", Bot.ModeMove, "移動だけ");
-            AssertRow(1, "HP 100/100・稼働", NotConnected, "反映済み", Bot.ModeAttack, "攻撃もする");
+            AssertRow(0, "HP 100/100・稼働", NoRoute, "反映済み", Bot.ModeMove, "移動だけ");
+            AssertRow(1, "HP 100/100・稼働", NoRoute, "反映済み", Bot.ModeAttack, "攻撃もする");
 
             int sends = BotSends;
             int writes = PanelWrites(0) + PanelWrites(1);
