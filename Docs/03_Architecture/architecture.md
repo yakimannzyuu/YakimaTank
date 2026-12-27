@@ -609,6 +609,7 @@ sequenceDiagram
 | `YakimaTankPartCandidates` | Editor | 部位の欄ごとの候補と、含めた・外した理由。部位自身の名前（輪は転輪と回すだけの輪に分け、ほかは `YakimaTankModelInspector`）、向きを補正したメッシュの範囲の中心で決める左右・中央、メッシュの有無、割り当て済みの欄を見る。階層パスから部位も引く。画面によらない計算だけで、設定には書かない |
 | `YakimaTankPartPicker` | Editor | 検索できる階層の一覧（AdvancedDropdown）。上に候補、下に全階層を並べ、選んだ部位を渡すだけで書かない |
 | `YakimaTankPartFields` | Editor | 部位の欄への書き込み（シリアライズ編集で Undo 1 回）。今のモデルの外の部位・なくなった欄には書かず理由を返す。砲塔のリストの要素 0 は、最初の砲塔を選んだときに作る。今の値を、旧参照と見つからない参照を「なし」と区別して文字にする |
+| `YakimaTankBulkPlan` | Editor | 必須の部位と出力先の一括反映。`YakimaTankPartCandidates` の候補から、空の欄に 1 つに決まる物だけを案にする。決まらない欄・今のモデルにない参照・ふさがった出力先（Prefab・履帯の Controller・ほかの設定の出力先）が 1 つでもあれば、全体を反映しない。案は設定の複製に重ねて共通の検証に通す。書く直前に案を作り直し、見せた案と違えば何も書かない。書き込みはシリアライズ編集で Undo 1 回、アセットの保存・生成・配置はしない |
 | `YakimaTankSettingsDefaults` | Editor | 新しく作った設定の値と違う数値の数と、手順ごとの「既定に戻す」。参照・出力先・配置は数えず、戻さない |
 | `YakimaTankReferenceChoices` | Editor | 履帯の対象の欄の選択肢。今のモデルにない参照や見つからない参照を、「なし」に置き換えずに今の行として残す |
 | `YakimaTankModelPaths` | Editor | モデルの中の階層パス（同じ名前の兄弟は番号つき。名前の中の `\` `/` `[` `]` はエスケープ） |
