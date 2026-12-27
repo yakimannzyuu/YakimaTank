@@ -33,8 +33,10 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
 
         private static string ResetPrefabPath => new TestWorkspace(RegistryWorkspaceName).Folder + "/ResetController.prefab";
 
+        private static string BotModePrefabPath => new TestWorkspace(RegistryWorkspaceName).Folder + "/BotModeSettings.prefab";
+
         /// <summary>
-        /// シーンの車両の一覧と全車両リセットの受付の Prefab を、Play に入る前に作る（Play 中に U# の部品を足すと Udon に値が入らない）。
+        /// シーンの車両の一覧・全車両リセットの受付・Bot の設定の Prefab を、Play に入る前に作る（Play 中に U# の部品を足すと Udon に値が入らない）。
         /// 一覧の中身は、Play 中に置いた車両で埋める。受付の一覧の参照も Play 中に入れる。
         /// </summary>
         public virtual void Setup()
@@ -52,10 +54,17 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             UdonSharpEditorUtility.CopyProxyToUdon(reset);
             UdonSharpEditorUtility.GetBackingUdonBehaviour(reset).SyncMethod = Networking.SyncType.Manual;
             PrefabUtility.SaveAsPrefabAsset(resetRoot, ResetPrefabPath);
+
+            GameObject botRoot = YakimaTankSetupService.CreateInScene(preview, "BotModeSettings");
+            var bot = UdonSharpUndo.AddComponent<YakimaTankBotModeSettings>(botRoot);
+            UdonSharpEditorUtility.CopyProxyToUdon(bot);
+            UdonSharpEditorUtility.GetBackingUdonBehaviour(bot).SyncMethod = Networking.SyncType.Manual;
+            PrefabUtility.SaveAsPrefabAsset(botRoot, BotModePrefabPath);
             YakimaTankSetupService.DeferCleanup(() =>
             {
                 Object.DestroyImmediate(root);
                 Object.DestroyImmediate(resetRoot);
+                Object.DestroyImmediate(botRoot);
                 EditorSceneManager.ClosePreviewScene(preview);
             });
 

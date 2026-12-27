@@ -147,6 +147,12 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             }
 
             _reset = null;
+            if (_bot != null)
+            {
+                _bot.gameObject.SetActive(false);
+            }
+
+            _bot = null;
 
             float start = Time.realtimeSinceStartup;
             while (Time.realtimeSinceStartup - start < 0.2f)
