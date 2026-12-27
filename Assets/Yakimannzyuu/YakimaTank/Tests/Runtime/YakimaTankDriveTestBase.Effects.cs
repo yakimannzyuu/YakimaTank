@@ -120,6 +120,133 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             }
         }
 
+        private static bool IsHitbox(Collider collider)
+        {
+            return collider.GetComponents<UdonBehaviour>().Any(b => UdonSharpEditor.UdonSharpEditorUtility.GetUdonSharpBehaviourType(b) == typeof(YakimaTankHitbox));
+        }
+
+        /// <summary>
+        /// 表示転輪を、演出が動かす量よりずっと大きく動かして見る。演出の Udon は、動かした輪を書き直さないように止めておく。
+        /// </summary>
+        [UnityTest]
+        public IEnumerator 表示転輪を大きく動かしてもゲーム用の部品と物理の形と命中の当たりと車体の姿勢は変わらない()
+        {
+            yield return Place();
+            yield return PhysicsSeconds(2f);
+            UdonBehaviour effects = EffectsUdon;
+            effects.gameObject.SetActive(false);
+            Transform root = _vehicleRoot.transform;
+            Transform[] wheels = ShownWheels()
+                .Concat(Read<Transform[]>(effects, nameof(Effects.leftExtraWheels)))
+                .Concat(Read<Transform[]>(effects, nameof(Effects.rightExtraWheels)))
+                .Where(wheel => wheel != null).ToArray();
+            Assert.That(wheels, Is.Not.Empty, "表示転輪がない（判定にならない）");
+
+            // 砲弾が当たる物（トリガーでないコライダーと、命中の判定）。オーナーの画面では物理の形も有効。
+            Collider[] colliders = _vehicleRoot.GetComponentsInChildren<Collider>()
+                .Where(collider => collider.enabled && (!collider.isTrigger || IsHitbox(collider))).ToArray();
+            Assert.That(colliders.Count(IsHitbox), Is.EqualTo(2), "命中の判定が 2 つない（判定にならない）");
+            Assert.That(colliders.Count(collider => collider is WheelCollider), Is.GreaterThan(0), "物理の輪がない（判定にならない）");
+            UdonBehaviour seat = Part(typeof(YakimaTankSeat));
+            Transform[] parts = new[] { nameof(YakimaTankWeaponSync.turret), nameof(YakimaTankWeaponSync.barrel), nameof(YakimaTankWeaponSync.muzzle) }
+                .Select(name => Read<Transform>(WeaponUdon, name))
+                .Concat(new[] { seat.transform, Read<Transform>(seat, nameof(YakimaTankSeat.seatAnchor)) })
+                .Concat(colliders.Select(collider => collider.transform)).ToArray();
+            foreach (Transform wheel in wheels)
+            {
+                Assert.That(parts.Where(part => part.IsChildOf(wheel)), Is.Empty, wheel.name + " の下にゲーム用の部品がある");
+            }
+
+            Vector3[] starts = wheels.Select(wheel => wheel.position).ToArray();
+            Vector3 Offset(Vector3 start) => root.right * (root.InverseTransformPoint(start).x < 0f ? -3f : 3f) + root.up;
+
+            void MoveWheels(float turn)
+            {
+                for (int index = 0; index < wheels.Length; index++)
+                {
+                    wheels[index].SetPositionAndRotation(starts[index] + Offset(starts[index]), Quaternion.Euler(turn, 2f * turn, 0f));
+                }
+
+                Physics.SyncTransforms();
+            }
+
+            // 元の輪の所と、動かした先の両方を、砲弾と同じくトリガーも含めて横から撃ち抜く。
+            string[] Hits()
+            {
+                return starts.Concat(starts.Select(start => start + Offset(start)))
+                    .SelectMany((point, ray) => Physics.RaycastAll(point - root.right * 20f, root.right, 40f, ~0, QueryTriggerInteraction.Collide)
+                        .Where(hit => colliders.Contains(hit.collider) || wheels.Any(wheel => hit.collider.transform.IsChildOf(wheel) && !hit.collider.isTrigger))
+                        .Select(hit => $"{ray}:{hit.collider.GetInstanceID()}:{hit.distance:F3}").OrderBy(text => text)).ToArray();
+            }
+
+            Physics.SyncTransforms();
+            Vector3[] positions = parts.Select(part => part.position).ToArray();
+            Quaternion[] rotations = parts.Select(part => part.rotation).ToArray();
+            Bounds[] shapes = colliders.Select(collider => collider.bounds).ToArray();
+            string[] hits = Hits();
+            Assert.That(hits, Is.Not.Empty, "車両に当たらない（判定にならない）");
+            Vector3 center = Body.centerOfMass;
+            Vector3 inertia = Body.inertiaTensor;
+
+            MoveWheels(70f);
+            Assert.That(parts.Select(part => part.position), Is.EqualTo(positions), "部品の位置");
+            Assert.That(parts.Select(part => part.rotation), Is.EqualTo(rotations), "部品の向き");
+            Assert.That(colliders.Select(collider => collider.bounds), Is.EqualTo(shapes), "コライダーの範囲");
+            Assert.That(Hits(), Is.EqualTo(hits), "当たる物と距離");
+
+            // 動かし続けても、止まった車体は動かない。
+            Vector3 bodyPosition = Body.position;
+            Quaternion bodyRotation = Body.rotation;
+            double begin = Time.fixedTimeAsDouble;
+            while (!Elapsed(begin, 1f))
+            {
+                MoveWheels((float)(Time.fixedTimeAsDouble - begin) * 720f);
+                yield return new WaitForFixedUpdate();
+            }
+
+            Assert.That(Vector3.Distance(Body.position, bodyPosition), Is.LessThan(0.01f), "車体の位置");
+            Assert.That(Quaternion.Angle(Body.rotation, bodyRotation), Is.LessThan(0.1f), "車体の向き");
+            Assert.That(Body.centerOfMass, Is.EqualTo(center), "重心");
+            Assert.That(Body.inertiaTensor, Is.EqualTo(inertia), "慣性");
+        }
+
+        /// <summary>生成の検証では止まる指定を、生成の後に差し替えた形で作る。準備は最初の 1 回だけなので、済んだ印を戻してやり直させる。</summary>
+        [UnityTest]
+        public IEnumerator 表示転輪が砲塔を指していたらその輪だけを外して砲塔を回さず走行とほかの輪は動く()
+        {
+            yield return Place();
+            UdonBehaviour effects = EffectsUdon;
+            Transform turret = Read<Transform>(WeaponUdon, nameof(YakimaTankWeaponSync.turret));
+            Quaternion facing = turret.localRotation;
+            Vector3 place = turret.localPosition;
+            Assert.That(effects.GetProgramVariableType("_prepared"), Is.EqualTo(typeof(bool)), "準備の印の変数がない");
+            LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("ゲーム用の階層"));
+            effects.SetProgramVariable("_prepared", false);
+            effects.SetProgramVariable(nameof(Effects.leftExtraWheels), new[] { turret });
+            effects.SetProgramVariable(nameof(Effects.leftExtraWheelRadii), new[] { 0.3f });
+            yield return null;
+            yield return null;
+            Assert.That(Read<Transform[]>(effects, nameof(Effects.leftExtraWheels))[0] == null, Is.True, "砲塔を外さない");
+
+            Transform[] wheels = ShownWheels();
+            Assert.That(wheels.All(wheel => wheel != null), Is.True, "正しい輪まで外した");
+            Quaternion[] from = wheels.Select(wheel => wheel.localRotation).ToArray();
+            Vector3 start = _vehicleRoot.transform.position;
+            SetInput(1f, 0f, 0f);
+            float turned = 0f;
+            double begin = Time.fixedTimeAsDouble;
+            while (!Elapsed(begin, 1f))
+            {
+                yield return null;
+                turned = Mathf.Max(turned, LargestTurn(wheels, from));
+                Assert.That(Quaternion.Angle(turret.localRotation, facing), Is.LessThan(0.01f), "砲塔が回った");
+                Assert.That(Vector3.Distance(turret.localPosition, place), Is.LessThan(1e-4f), "砲塔が動いた");
+            }
+
+            Assert.That(turned, Is.GreaterThan(1f), "ほかの輪が回らない");
+            Assert.That(Vector3.Distance(_vehicleRoot.transform.position, start), Is.GreaterThan(0.1f), "走らない");
+        }
+
         [UnityTest]
         public IEnumerator 運転手が乗ると車両の音源のうちエンジンの1本だけが車体の中でアイドルの高さと大きさで鳴る()
         {

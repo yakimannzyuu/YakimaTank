@@ -620,6 +620,12 @@ namespace Yakimannzyuu.YakimaTank
             }
 
             _prepared = true;
+
+            // 基準の姿勢を覚える前に外す。輪を書く処理は必ずここを先に通るので、ゲーム用の階層へは 1 度も書かない。
+            _DropGameWheels(leftRoadWheels);
+            _DropGameWheels(leftExtraWheels);
+            _DropGameWheels(rightRoadWheels);
+            _DropGameWheels(rightExtraWheels);
             _leftWheels = JoinWheels(leftRoadWheels, leftExtraWheels);
             _leftRadii = JoinRadii(leftRoadWheels, leftRoadWheelRadii, leftExtraWheels, leftExtraWheelRadii);
             _leftBases = CaptureRotations(_leftWheels);
@@ -634,6 +640,69 @@ namespace Yakimannzyuu.YakimaTank
             _rightRoadTargets = new float[CountOf(rightRoadWheels)];
             leftRoadWheelOffsets = new float[CountOf(leftRoadWheels)];
             rightRoadWheelOffsets = new float[CountOf(rightRoadWheels)];
+        }
+
+        /// <summary>
+        /// 動かすとゲーム用の物まで動く輪を、並びから外す。その輪の表示だけを止め、車両の操作は止めない。
+        /// 生成の検証でも止めるが、生成の後に参照を差し替えた車両や、検証がなかった版で生成した車両があるため、ここでも見る。
+        /// </summary>
+        private void _DropGameWheels(Transform[] wheels)
+        {
+            for (int index = 0; index < CountOf(wheels); index++)
+            {
+                Transform wheel = wheels[index];
+                if (Utilities.IsValid(wheel) && _MovesGameParts(wheel))
+                {
+                    Debug.LogError("[YakimaTank] 表示転輪にゲーム用の階層が指定されているので、この輪は動かしません: " + wheel.name, this);
+                    wheels[index] = null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 輪の自身か子孫に、車両のルート・砲塔・砲身・砲口・座席・物理のコライダー・命中の判定があるか。
+        /// モデルの車体（見た目）だけの階層は見ない。物理と命中の形は別の Transform にあり、動くのは見た目だけのため。生成の検証では止める。
+        /// </summary>
+        private bool _MovesGameParts(Transform wheel)
+        {
+            if (Carries(wheel, root) || Utilities.IsValid(wheel.GetComponentInChildren<YakimaTankHitbox>(true)))
+            {
+                return true;
+            }
+
+            if (!Utilities.IsValid(vehicleSync))
+            {
+                return false;
+            }
+
+            YakimaTankWeaponSync weapon = vehicleSync.weapon;
+            if (Utilities.IsValid(weapon) && (Carries(wheel, weapon.turret) || Carries(wheel, weapon.barrel) || Carries(wheel, weapon.muzzle)))
+            {
+                return true;
+            }
+
+            YakimaTankSeat seat = vehicleSync.seat;
+            if (Utilities.IsValid(seat) && (Carries(wheel, seat.transform) || Carries(wheel, seat.seatAnchor)))
+            {
+                return true;
+            }
+
+            Collider[] colliders = vehicleSync.physicsColliders;
+            for (int index = 0; colliders != null && index < colliders.Length; index++)
+            {
+                if (Utilities.IsValid(colliders[index]) && Carries(wheel, colliders[index].transform))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>wheel を動かすと part も動くか（part が wheel 自身か、その子孫）。</summary>
+        private static bool Carries(Transform wheel, Transform part)
+        {
+            return Utilities.IsValid(part) && part.IsChildOf(wheel);
         }
 
         /// <summary>
