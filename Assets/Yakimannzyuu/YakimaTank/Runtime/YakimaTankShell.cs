@@ -6,7 +6,7 @@ namespace Yakimannzyuu.YakimaTank
 {
     /// <summary>
     /// 砲弾 1 つ（仕様書 0.5.0 の 1.6）。同期しない。武器の下にあらかじめ作り、使い回す。
-    /// 前の位置から次の位置へ光線で当たりを見る。命中を数えるのは、撃った人のクライアントの砲弾（counting）だけ。
+    /// 前の位置から次の位置へ、そのフレームに描く車両の姿勢に対して光線で当たりを見る。命中を数えるのは、撃った人のクライアントの砲弾（counting）だけ。
     /// 当たりで止まったら、数えるかによらず、撃った車両の演出の Udon へ着弾の点と法線を渡す（#15）。
     /// </summary>
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
@@ -74,7 +74,10 @@ namespace Yakimannzyuu.YakimaTank
             }
         }
 
-        private void Update()
+        /// <summary>
+        /// Update にしない。車両と砲塔の Update より先に走ると、このフレームに描く姿勢でなく、前のフレームの姿勢で当たりを見るため。
+        /// </summary>
+        private void LateUpdate()
         {
             if (!active || !Utilities.IsValid(weapon))
             {
@@ -87,6 +90,8 @@ namespace Yakimannzyuu.YakimaTank
             float length = segment.magnitude;
             if (length > 0f)
             {
+                // 次の物理の更新での反映を待たない。ほかの人の車両と砲塔は Transform で動かすので、待つと、見えている所で当たらず、リセットの前の所で当たる。
+                Physics.SyncTransforms();
                 RaycastHit[] hits = Physics.RaycastAll(_position, segment / length, length, weapon.shellMask, QueryTriggerInteraction.Collide);
                 int count = Mathf.Min(hits.Length, MaxHits);
                 for (int index = 0; index < count; index++)
