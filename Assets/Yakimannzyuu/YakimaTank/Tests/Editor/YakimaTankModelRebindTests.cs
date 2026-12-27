@@ -152,19 +152,15 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             GameObject numbered = _workspace.CreateModel("Numbered");
             Settings same = _workspace.CreateSettings(numbered, "Same");
-            same.modelPrefab = _workspace.CreateModel("NumberedB");
+            same.modelPrefab = TestWorkspace.EditModel(_workspace.CreateModel("NumberedB"), root => root.Find("Left").GetChild(0).SetAsLastSibling());
             YakimaTankModelRebind plan = YakimaTankModelRebind.Create(same);
             AssertReview(plan, "leftWheels[1]", "同じ名前の兄弟");
+            Assert.That(plan.Find("leftWheels[1]").NewCenter, Is.Not.EqualTo(plan.Find("leftWheels[1]").OldCenter), "兄弟の順が替わり、同じ番号が別の輪を指す");
             Assert.That(plan.Find("leftWheels[1]").OldPath, Is.EqualTo("Left/Wheel[1]"));
             plan.SelectMatches();
             Assert.That(plan.Items.Where(item => item.Field.Contains("Wheels")).Any(item => item.Selected), Is.False);
 
-            TestWorkspace.EditModel(_b, root =>
-            {
-                Transform first = root.Find("Left/Wheel1");
-                Transform last = root.Find("Left/Wheel3");
-                (first.localPosition, last.localPosition) = (last.localPosition, first.localPosition);
-            });
+            TestWorkspace.EditModel(_b, SwapLeftEnds);
             Settings swapped = PlainSettings("Swapped");
             SetModel(swapped, _b);
             plan = YakimaTankModelRebind.Create(swapped);
@@ -209,6 +205,35 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             SetModel(settings, _a);
             Assert.That(YakimaTankModelRebind.OldFields(settings), Is.EqualTo(new[] { Body }), "A に戻せば、A のままの参照は旧参照でなくなる");
+        }
+
+        [Test]
+        public void 元のモデルが行ごとに違っても前後が入れ替わった輪と装甲は一致にしない()
+        {
+            GameObject c = TestWorkspace.EditModel(UniqueModel("ModelC"), SwapLeftEnds);
+            Settings settings = PlainSettings();
+            settings.armorZones = new[]
+            {
+                new YakimaTankArmorZone { part = settings.leftWheels[0] },
+                new YakimaTankArmorZone { part = settings.leftWheels[2] }
+            };
+            SetModel(settings, _b);
+            YakimaTankModelRebind plan = YakimaTankModelRebind.Create(settings);
+            plan.Find("leftWheels[0]").Selected = true;
+            plan.Find("armorZones[0].part").Selected = true;
+            Assert.That(YakimaTankModelRebind.Apply(plan), Is.Null);
+
+            SetModel(settings, c);
+            plan = YakimaTankModelRebind.Create(settings);
+
+            Assert.That(plan.Find("leftWheels[0]").OldModel, Is.EqualTo("ModelB"));
+            Assert.That(plan.Find("leftWheels[2]").OldModel, Is.EqualTo("ModelA"));
+            foreach (string field in new[] { "leftWheels[0]", "leftWheels[2]", "armorZones[0].part", "armorZones[1].part" })
+            {
+                AssertReview(plan, field, "前後の並び");
+            }
+
+            Assert.That(plan.Find("rightWheels[0]").State, Is.EqualTo(State.Match), Describe(plan));
         }
 
         [Test]
@@ -291,6 +316,13 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             TestWorkspace.EditModel(_b, root => root.Find("Hull").localPosition += Vector3.up);
             AssertNotWritten(settings, plan);
 
+            // どの行の候補でもない部位が消えても計画は同じなので、選んだ部位そのものを確かめて止める。
+            plan = SelectedPlan(settings);
+            Assert.That(plan.Pick(Body, _b.transform.Find("LeftExtra")), Is.Null);
+            TestWorkspace.EditModel(_b, root => Object.DestroyImmediate(root.Find("LeftExtra").gameObject));
+            Assert.That(plan.IsSameAs(YakimaTankModelRebind.Create(settings)), Is.True, "判定の前提：計画は変わらない");
+            AssertNotWritten(settings, plan);
+
             plan = SelectedPlan(settings);
             Assert.That(plan.Pick(Body, _b.transform.Find("Left/Wheel1")), Is.Null);
             TestWorkspace.EditModel(_b, root => Object.DestroyImmediate(root.Find("Left/Wheel1").gameObject));
@@ -359,6 +391,39 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
         }
 
+        [Test]
+        public void 共通の検証が見ない旧参照だけでも検証はErrorを出し生成は設定を保存せずに止まる()
+        {
+            Settings settings = PlainSettings();
+            string path = TestWorkspace.Save(settings);
+            string file = TestWorkspace.Hash(path);
+            settings.leftExtraWheels = new[] { _b.transform.Find("LeftExtra") };
+            EditorUtility.SetDirty(settings);
+            var window = ScriptableObject.CreateInstance<YakimaTankSetupWindow>();
+            try
+            {
+                var serialized = new SerializedObject(window);
+                serialized.FindProperty("settings").objectReferenceValue = settings;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+
+                window.Validate();
+                Assert.That(window.Messages, Has.Some.Contains("今のモデルにない部位"));
+                Assert.That(window.Messages, Has.None.Contains("書き込めます"));
+                Assert.That(window.Messages, Has.None.Contains("生成できます"));
+
+                window.Generate();
+                Assert.That(window.Messages.Single(), Does.StartWith("Error 生成").And.Contain("今のモデルにない部位"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+            }
+
+            Assert.That(TestWorkspace.Hash(path), Is.EqualTo(file), "設定を保存していない");
+            Assert.That(EditorUtility.IsDirty(settings), Is.True);
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath) == null, Is.True, "Prefab を作っていない");
+        }
+
         private static void Draw(YakimaTankSetupWindow window)
         {
             window.SendEvent(new Event { type = EventType.Layout });
@@ -379,6 +444,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                     }
                 }
             });
+        }
+
+        /// <summary>名前はそのままで、左の後ろの輪と前の輪の位置を入れ替える。</summary>
+        private static void SwapLeftEnds(Transform root)
+        {
+            Transform first = root.Find("Left/Wheel1");
+            Transform last = root.Find("Left/Wheel3");
+            (first.localPosition, last.localPosition) = (last.localPosition, first.localPosition);
         }
 
         private Settings PlainSettings(string name = "Settings")

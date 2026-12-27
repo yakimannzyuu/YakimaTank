@@ -111,7 +111,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    using (new EditorGUI.DisabledScope(item.Target == null))
+                    // 選んだ部位が後で消えた行も、印を外せるようにしておく。外せないと、ほかの行の反映まで止まる。
+                    using (new EditorGUI.DisabledScope(item.Target == null && !item.Selected))
                     {
                         item.Selected = EditorGUILayout.ToggleLeft(new GUIContent($"{Text(item)}　{YakimaTankFieldLabels.Label(item.Field)}", item.Field), item.Selected);
                     }
@@ -124,8 +125,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     }
 
                     if (item.CanClear && GUILayout.Button(item.IsListElement
-                            ? new GUIContent("外す", "この要素を外します。すぐに設定を変え、後ろの番号が 1 つずつ詰まります。Undo で戻せます。")
-                            : new GUIContent("解除", "この任意の割り当てを空にします。すぐに設定を変えます。Undo で戻せます。"), GUILayout.Width(44f)))
+                            ? new GUIContent("外す", "この要素を外します。すぐに設定を変え、後ろの番号が 1 つずつ詰まります。反映していないほかの行の選択は消えます。Undo で戻せます。")
+                            : new GUIContent("解除", "この任意の割り当てを空にします。すぐに設定を変えます。反映していないほかの行の選択は消えます。Undo で戻せます。"), GUILayout.Width(44f)))
                     {
                         EditRebind(serialized, () => YakimaTankModelRebind.Clear(_rebind, item.Field), $"{YakimaTankFieldLabels.Label(item.Field)} を外しました。Undo で戻せます。");
                     }

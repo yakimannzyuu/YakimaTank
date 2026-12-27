@@ -77,7 +77,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     /// </summary>
     internal sealed class YakimaTankModelRebind
     {
-        /// <summary>前後の差がこれ以下（m）の輪は、並びが入れ替わったとみなさない。</summary>
+        /// <summary>前後の差がこれ以下（m）の要素は、並びが入れ替わったとみなさない。</summary>
         private const float OrderTolerance = 1e-3f;
 
         private readonly List<YakimaTankRebindItem> _items = new List<YakimaTankRebindItem>();
@@ -113,7 +113,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             IReadOnlyList<string> old = OldFields(settings);
             return old.Count == 0
                 ? null
-                : $"今のモデルにない部位を指す参照が {old.Count} 件残っています（{string.Join("・", old.Select(YakimaTankFieldLabels.Label))}）。手順 1 の「差し替えで確認する項目」で結び直すか、外してください。";
+                : $"今のモデルにない部位を指す参照が {old.Count} 件残っています（{string.Join("・", old.Select(YakimaTankFieldLabels.Label))}）。手順 1 の「差し替えで確認する項目」で結び直すか、外してください。そこで外せない欄（装甲や 2 組目以降の砲塔など）が要らないときは、設定アセットの Inspector で消してください。";
         }
 
         /// <summary>parts は画面が調べてある今のモデル。渡さなければ調べ直す。</summary>
@@ -194,7 +194,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     reasons.Add("メッシュがなくなった");
                 }
 
-                if (item.IsListElement && plan.IsReordered(item, old, info, oldModel, parts))
+                if (plan.IsReordered(item, old, info, oldModel, parts))
                 {
                     reasons.Add("前後の並びが変わった");
                 }
@@ -390,26 +390,32 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 同じ列のほかの輪との前後が、旧モデルと今のモデルで逆になるか。先に結び直した輪も旧モデルの同じパスと比べる。
+        /// 同じ配列のほかの要素（輪・砲塔の組・装甲）との前後が、この行の旧モデルと今のモデルで逆になるか。
+        /// ほかの要素が結び直し済みか、別の旧モデルを指していても、同じパスで比べる。
         /// 比べないと、入れ替わった 2 輪の片方を直した時点で、残りが「一致」に見えてしまう。
         /// </summary>
         private bool IsReordered(YakimaTankRebindItem item, YakimaTankPartInfo old, YakimaTankPartInfo info, YakimaTankPartCandidates oldModel, YakimaTankPartCandidates parts)
         {
-            SerializedProperty list = new SerializedObject(Target).FindProperty(item.Field.Substring(0, item.Field.LastIndexOf('[')));
+            int open = item.Field.LastIndexOf('[');
+            if (open < 0)
+            {
+                return false;
+            }
+
+            string inElement = item.Field.Substring(item.Field.IndexOf(']', open) + 1).TrimStart('.');
+            SerializedProperty list = new SerializedObject(Target).FindProperty(item.Field.Substring(0, open));
             for (int index = 0; index < list.arraySize; index++)
             {
-                var other = list.GetArrayElementAtIndex(index).objectReferenceValue as Transform;
-                YakimaTankPartInfo otherOld = oldModel.Find(other);
-                YakimaTankPartInfo otherNew = parts.Find(other);
-                if (otherOld != null)
+                SerializedProperty element = list.GetArrayElementAtIndex(index);
+                var other = (inElement.Length == 0 ? element : element.FindPropertyRelative(inElement)).objectReferenceValue as Transform;
+                if (other == null)
                 {
-                    otherNew = YakimaTankModelPaths.TryResolve(_model.transform, otherOld.Path, out Transform resolved, out _) ? parts.Find(resolved) : null;
-                }
-                else if (otherNew != null)
-                {
-                    otherOld = YakimaTankModelPaths.TryResolve(oldModel.Parts[0].Part, otherNew.Path, out Transform resolved, out _) ? oldModel.Find(resolved) : null;
+                    continue;
                 }
 
+                string path = YakimaTankModelPaths.GetPath(other, other.root);
+                YakimaTankPartInfo otherOld = FindSame(oldModel, other, path);
+                YakimaTankPartInfo otherNew = FindSame(parts, other, path);
                 if (otherOld == null || otherNew == null)
                 {
                     continue;
@@ -424,6 +430,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             return false;
+        }
+
+        /// <summary>部位そのものか、別のモデルの部位なら同じパスの部位。なければ null。</summary>
+        private static YakimaTankPartInfo FindSame(YakimaTankPartCandidates model, Transform part, string path)
+        {
+            return model.Find(part) ??
+                   (YakimaTankModelPaths.TryResolve(model.Parts[0].Part, path, out Transform same, out _) ? model.Find(same) : null);
         }
 
         /// <summary>候補を書くと同じ部位を指すことになる、ほかの欄。履帯の対象と装甲は、車体や輪と同じ部位を指してよい。</summary>

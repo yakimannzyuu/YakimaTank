@@ -296,6 +296,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
+        /// <summary>下の帯に出している、直前の操作の結果。</summary>
+        internal IReadOnlyList<string> Messages => _messages;
+
         private void DrawMessages()
         {
             if (_messages.Count == 0)
@@ -370,62 +373,72 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             if (GUILayout.Button("検証"))
             {
-                // 生成前表示は、Editor 連携の事前確認と同じ共通生成計画を見る（何も書かない）。
-                (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
-                YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
-                string old = YakimaTankModelRebind.GenerationProblem(settings);
-                if (old == null)
-                {
-                    Show(plan.Diagnostics, null, plan);
-                }
-                else
-                {
-                    // 計画は旧参照を見ないので「書き込めます」と出し得る。止める理由だけを見せる。
-                    Show(plan.Diagnostics.Append(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = string.Empty, Message = old }), null);
-                }
+                Validate();
             }
 
             if (GUILayout.Button("生成"))
             {
-                // 共通の検証は、任意の欄（回すだけの輪・履帯の対象）と装甲の旧参照を Error にしない。設定を保存する前にここで止める。
-                string old = YakimaTankModelRebind.GenerationProblem(settings);
-                if (old != null)
-                {
-                    _messages.Clear();
-                    _messages.Add($"Error 生成：{old}\n設定は保存していません。");
-                    return;
-                }
-
-                // 旧出力への上書きは、対象と影響を示した今回限りの明示操作だけを許可する（2C-2）。
-                // 取消では前段（設定保存・履帯クリップ適用）も含めて何も書かない。
-                YakimaTankOverwriteConfirmation confirmation =
-                    YakimaTankSetupService.CreateOverwriteConfirmation(settings);
-                if (confirmation != null &&
-                    !EditorUtility.DisplayDialog("旧出力の明示上書き", confirmation.Summary,
-                        "この対象を上書きする", "取消"))
-                {
-                    _messages.Clear();
-                    _messages.Add("旧出力の上書きを取り消しました。何も書いていません。");
-                }
-                else
-                {
-                    (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
-
-                    // GenerateVehicle は検証より先に設定を保存する。出力先か Controller の置き場所がふさがっていれば、保存の前に止める。
-                    YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
-                    if (plan.Conflicts.Count > 0)
-                    {
-                        _messages.Clear();
-                        _messages.Add($"Error 生成：{string.Join(" / ", plan.Conflicts)}\n設定は保存していません。出力先を確かめてください。");
-                        return;
-                    }
-
-                    SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right,
-                        confirmation, out List<string> trackMessages);
-                    Show(result.Diagnostics, result);
-                    _messages.AddRange(trackMessages);
-                }
+                Generate();
             }
+        }
+
+        /// <summary>「検証」のボタンの処理。生成前表示は、Editor 連携の事前確認と同じ共通生成計画を見る（何も書かない）。</summary>
+        internal void Validate()
+        {
+            (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
+            YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
+            string old = YakimaTankModelRebind.GenerationProblem(settings);
+            if (old == null)
+            {
+                Show(plan.Diagnostics, null, plan);
+            }
+            else
+            {
+                // 計画は旧参照を見ないので「書き込めます」と出し得る。止める理由だけを見せる。
+                Show(plan.Diagnostics.Append(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = string.Empty, Message = old }), null);
+            }
+        }
+
+        /// <summary>「生成」のボタンの処理。</summary>
+        internal void Generate()
+        {
+            // 共通の検証は、任意の欄（回すだけの輪・履帯の対象）と装甲の旧参照を Error にしない。設定を保存する前にここで止める。
+            string old = YakimaTankModelRebind.GenerationProblem(settings);
+            if (old != null)
+            {
+                _messages.Clear();
+                _messages.Add($"Error 生成：{old}\n設定は保存していません。");
+                return;
+            }
+
+            // 旧出力への上書きは、対象と影響を示した今回限りの明示操作だけを許可する（2C-2）。
+            // 取消では前段（設定保存・履帯クリップ適用）も含めて何も書かない。
+            YakimaTankOverwriteConfirmation confirmation =
+                YakimaTankSetupService.CreateOverwriteConfirmation(settings);
+            if (confirmation != null &&
+                !EditorUtility.DisplayDialog("旧出力の明示上書き", confirmation.Summary,
+                    "この対象を上書きする", "取消"))
+            {
+                _messages.Clear();
+                _messages.Add("旧出力の上書きを取り消しました。何も書いていません。");
+                return;
+            }
+
+            (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
+
+            // GenerateVehicle は検証より先に設定を保存する。出力先か Controller の置き場所がふさがっていれば、保存の前に止める。
+            YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
+            if (plan.Conflicts.Count > 0)
+            {
+                _messages.Clear();
+                _messages.Add($"Error 生成：{string.Join(" / ", plan.Conflicts)}\n設定は保存していません。出力先を確かめてください。");
+                return;
+            }
+
+            SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right,
+                confirmation, out List<string> trackMessages);
+            Show(result.Diagnostics, result);
+            _messages.AddRange(trackMessages);
         }
 
         private void DrawPlace()
