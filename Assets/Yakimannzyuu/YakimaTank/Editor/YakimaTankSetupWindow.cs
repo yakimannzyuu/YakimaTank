@@ -397,7 +397,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
                     if (plan.Conflicts.Count > 0)
                     {
-                        Show(plan.Diagnostics, null, plan);
+                        _messages.Clear();
+                        _messages.Add($"Error 生成：{string.Join(" / ", plan.Conflicts)}\n設定は保存していません。出力先を確かめてください。");
                         return;
                     }
 

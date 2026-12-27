@@ -145,6 +145,19 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             YakimaTankBulkPlan plan = Create(EmptySettings(model, "PickedSettings"));
 
             Assert.That(plan.Find(LeftWheels).Parts.Select(wheel => wheel.name), Is.EqualTo(new[] { "Wheel1", "Wheel2", "Wheel3" }), Describe(plan));
+
+            // 拾った輪の 1 つが除かれても、WheelsRoot の外の予備輪を転輪に混ぜない。
+            TestWorkspace.EditModel(model, root =>
+            {
+                Transform wheel = root.Find("WheelsRoot/LeftSuspension/Wheel2");
+                Object.Instantiate(wheel, root).name = "SpareWheel";
+                Object.Instantiate(wheel, wheel).name = "WheelTire";
+                root.Find("SpareWheel").position = wheel.position + Vector3.up;
+            });
+            plan = Create(AssetDatabase.LoadAssetAtPath<Settings>(_workspace.Folder + "/PickedSettings.asset"));
+            Assert.That(plan.Find(LeftWheels).State, Is.EqualTo(State.Choose), Describe(plan));
+            Assert.That(plan.Unused.Select(unused => unused.Info.Path), Does.Contain("SpareWheel"));
+            Assert.That(plan.Find(RightWheels).State, Is.EqualTo(State.Assign), Describe(plan));
         }
 
         [Test]

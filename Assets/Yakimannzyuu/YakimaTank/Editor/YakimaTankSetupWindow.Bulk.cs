@@ -32,6 +32,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _bulkJson = null;
         }
 
+        // 出力先をふさぐファイルやほかの設定は、この設定の値を変えずに増減する。
+        private void OnFocus()
+        {
+            _bulkJson = null;
+        }
+
+        private void OnProjectChange()
+        {
+            _bulkJson = null;
+            Repaint();
+        }
+
         /// <summary>案の作り直しは Layout だけで行う。途中で行が増減すると、Layout と描画の数が合わなくなる。</summary>
         private void UpdateBulk()
         {
@@ -87,6 +99,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 EditorGUILayout.LabelField("必須の部位と出力先の候補", EditorStyles.boldLabel);
                 EditorGUILayout.LabelField("反映するまで設定は変わりません。モデルの前が +Z でなければ、先に向きの補正を直してください（左右と並び順が変わります）。", EditorStyles.wordWrappedMiniLabel);
+                foreach (YakimaTankBulkItem item in _bulk.Items)
+                {
+                    EditorGUILayout.LabelField($"{Text(item.State)}　{YakimaTankFieldLabels.Label(item.Field)}：{(item.State == YakimaTankBulkState.Choose ? item.Reason : item.Text)}{UnusedText(item)}",
+                        EditorStyles.wordWrappedMiniLabel);
+                }
+
+                // 出たり消えたりする知らせは、出力先の欄より下に置く。上で行が増減すると、入力中の欄からフォーカスが外れる。
+                DrawBulkOutput();
                 foreach (string problem in _bulk.Problems)
                 {
                     EditorGUILayout.HelpBox(problem, MessageType.Error);
@@ -95,17 +115,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 YakimaTankBulkItem first = _bulk.Items.FirstOrDefault(item => item.State == YakimaTankBulkState.Choose);
                 if (first != null)
                 {
-                    string where = first.Field == nameof(Settings.outputPrefabPath) ? "下の欄で直してください" : "下の部位の欄で選んでください";
+                    string where = first.Field == nameof(Settings.outputPrefabPath) ? "上の「出力先（反映前）」で直してください" : "下の部位の欄で選んでください";
                     EditorGUILayout.HelpBox($"次に決める欄：{YakimaTankFieldLabels.Label(first.Field)}（{where}）\n{first.Reason}", MessageType.Info);
                 }
 
-                foreach (YakimaTankBulkItem item in _bulk.Items)
-                {
-                    EditorGUILayout.LabelField($"{Text(item.State)}　{YakimaTankFieldLabels.Label(item.Field)}：{(item.State == YakimaTankBulkState.Choose ? item.Reason : item.Text)}",
-                        EditorStyles.wordWrappedMiniLabel);
-                }
-
-                DrawBulkOutput();
                 DrawBulkUnused();
                 using (new EditorGUILayout.HorizontalScope())
                 {
@@ -151,6 +164,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _bulkOutput = output;
             _bulkJson = null;
             Repaint();
+        }
+
+        /// <summary>一部の輪だけを入れる列で、残した輪があることを、折り畳みを開かなくても分かるようにする。</summary>
+        private string UnusedText(YakimaTankBulkItem item)
+        {
+            YakimaTankPartSide side = item.Field == nameof(Settings.leftWheels) ? YakimaTankPartSide.Left
+                : item.Field == nameof(Settings.rightWheels) ? YakimaTankPartSide.Right
+                : YakimaTankPartSide.Center;
+            int count = side == YakimaTankPartSide.Center ? 0 : _bulk.Unused.Count(unused => unused.Info.Side == side);
+            return count == 0 ? string.Empty : $"　※使わない候補 {count} 個";
         }
 
         private void DrawBulkUnused()

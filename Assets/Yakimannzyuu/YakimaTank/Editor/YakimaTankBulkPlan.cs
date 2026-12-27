@@ -314,11 +314,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 };
             }
 
-            // WheelsRoot の階層から拾えたときは、その並びを使う。位置と名前の判定に合わない輪が混じるなら、全体を使わない。
+            // WheelsRoot の階層から拾えたときは、その輪と並びだけを使う。拾った輪の一部が除かれたときに残りの候補で列を作ると、
+            // WheelsRoot の外の予備輪などが転輪に混じるので、列ごと人に戻す。
             Transform[] wheels = accepted.Select(info => info.Part).ToArray();
             string order = "前から順";
-            if (picked != null && picked.All(wheels.Contains))
+            if (picked != null)
             {
+                if (!picked.All(wheels.Contains))
+                {
+                    return new YakimaTankBulkItem
+                    {
+                        Field = field,
+                        State = YakimaTankBulkState.Choose,
+                        Reason = $"{YakimaTankWheelPicker.RootName} の階層の輪に、名前か位置の判定と合わない物があります（理由は「使わない転輪の候補」か「部位を確かめる」）。"
+                    };
+                }
+
                 wheels = picked;
                 order = $"{YakimaTankWheelPicker.RootName} の階層の順";
             }
