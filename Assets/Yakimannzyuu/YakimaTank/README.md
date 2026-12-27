@@ -186,4 +186,6 @@ Unity は導入したコミットを `Packages/packages-lock.json` に記録し�
 
 開発ワールドの管理パネルは、Bot 操作行と共通リセット欄に馬酔木明朝を使います。同梱のフォントには [IPA フォントライセンス v1.0](Runtime/Fonts/IPA_Font_License_Agreement_v1.0.txt) が適用されます。配布元と原版への置き換え方法は[同梱の案内](Runtime/Fonts/README.md)に記載しています。
 
+TextMeshPro の文字には、同梱の `AsebiMin-Light SDF` をコンポーネントの `Font Asset` に割り当てます。SDF アトラスは使用する文字を動的に追加します。初めて TextMeshPro を使うプロジェクトでは、Unity の `Window > TextMeshPro > Import TMP Essential Resources` からシェーダーなどの基本リソースを導入してください。原版を TextMeshPro で使う場合は、取り込んだ原版のフォントを選んで `Assets > Create > TextMeshPro > Font Asset` から生成できます。
+
 Unity で原版に置き換えるには、同梱の案内から原版のフォントを取得し、プロジェクトの `Assets` にインポートしてください。開発ワールドの管理パネルを生成した後、共通リセット欄と Bot 操作行の各 `Text` コンポーネントの `Font` に原版を割り当ててシーンを保存します。開発ワールドを更新してもこの割り当ては保持されます。独自の生成処理では、両方の `Ensure` に原版の `Font` を渡せます。
