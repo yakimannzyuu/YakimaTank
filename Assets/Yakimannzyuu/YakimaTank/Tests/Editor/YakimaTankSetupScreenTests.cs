@@ -251,23 +251,17 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [Test]
         public void 手順6で選ばなくても未割当の側だけ初回のクリップを作り割当済みの側は保つ()
         {
-            Mesh mesh = _workspace.CreateShapeMesh("TrackMesh", "toward");
-            GameObject model = TestWorkspace.EditModel(_model, root =>
-            {
-                root.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = mesh;
-                root.Find(TestWorkspace.RightTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = mesh;
-            });
+            GameObject model = AddTrackShapes(_model);
             Settings settings = _workspace.CreateSettings(model);
             AnimationClip handMade = _workspace.CreateTrackClip("HandMade", 1f,
                 TestWorkspace.TrackShape(TestWorkspace.GeneratedRightTrackPath, "toward"));
             settings.rightTrackClip = handMade;
             TestWorkspace.Save(settings);
             string root = _workspace.Folder + "/TrackClips";
-            var candidates = YakimaTankTrackClipSetup.Candidates(model);
+            (YakimaTankTrackClipChoice Left, YakimaTankTrackClipChoice Right) selections = default;
+            WithWindow(settings, (window, _) => selections = window.TrackSelections());
 
-            SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings,
-                YakimaTankSetupWindow.TrackSelection(settings, candidates, null, Sides.Left, null),
-                YakimaTankSetupWindow.TrackSelection(settings, candidates, null, Sides.Right, null), out _, root);
+            SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, selections.Left, selections.Right, out _, root);
 
             Assert.That(result.Succeeded, Is.True, result.Error);
             Assert.That(AssetDatabase.GetAssetPath(settings.leftTrackClip), Is.EqualTo(YakimaTankTrackClipAssets.ClipPathFor(settings, Sides.Left, root)));
@@ -275,12 +269,52 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 履帯で使わないを選んだ側は候補があってもその選択を使う()
+        public void 履帯で使わないを選んだ側は候補があってもその選択を使いモデルを替えると捨てて選び直す()
         {
-            var unused = new YakimaTankTrackClipChoice();
+            Settings settings = _workspace.CreateSettings(AddTrackShapes(_model));
+            GameObject other = AddTrackShapes(_workspace.CreateModel("OtherTank", withEffectParts: true));
+            WithWindow(settings, (window, serialized) =>
+            {
+                Assert.That(window.TrackSelections().Left.shape, Is.EqualTo("toward"), "候補がない（判定にならない）");
 
-            Assert.That(YakimaTankSetupWindow.TrackSelection(_workspace.CreateSettings(_model),
-                new YakimaTankTrackTargetCandidate[0], null, Sides.Left, unused), Is.SameAs(unused));
+                serialized.Update();
+                serialized.FindProperty("leftTrackChoice").managedReferenceValue = new YakimaTankTrackClipChoice();
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                Assert.That(window.TrackSelections().Left.shape, Is.Null.Or.Empty);
+                Assert.That(window.TrackSelections().Right.shape, Is.EqualTo("toward"), "反対側の候補は残る");
+
+                settings.modelPrefab = other;
+                YakimaTankTrackClipChoice left = window.TrackSelections().Left;
+                Assert.That(left.shape, Is.EqualTo("toward"));
+                Assert.That(left.target, Is.SameAs(other.transform.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>()));
+            });
+        }
+
+        private GameObject AddTrackShapes(GameObject model)
+        {
+            Mesh mesh = _workspace.CreateShapeMesh(model.name + "TrackMesh", "toward");
+            return TestWorkspace.EditModel(model, root =>
+            {
+                root.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = mesh;
+                root.Find(TestWorkspace.RightTrackPath).GetComponent<SkinnedMeshRenderer>().sharedMesh = mesh;
+            });
+        }
+
+        /// <summary>設定を選んだウィンドウを、表示せずに使う（描画はしない）。</summary>
+        private static void WithWindow(Settings settings, Action<YakimaTankSetupWindow, SerializedObject> use)
+        {
+            var window = ScriptableObject.CreateInstance<YakimaTankSetupWindow>();
+            try
+            {
+                var serialized = new SerializedObject(window);
+                serialized.FindProperty("settings").objectReferenceValue = settings;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                use(window, serialized);
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+            }
         }
 
         private Settings NewSettings()

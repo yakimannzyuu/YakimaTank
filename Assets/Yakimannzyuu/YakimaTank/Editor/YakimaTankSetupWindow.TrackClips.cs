@@ -21,7 +21,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 検証・生成に渡す左右の選択。手順 6 を描いたときの値を使い回さず、そのつど求める。
         /// 使い回すと、手順 6 を開かずに生成したときに、未割当の側の初回作成が抜ける。
         /// </summary>
-        private (YakimaTankTrackClipChoice Left, YakimaTankTrackClipChoice Right) TrackSelections()
+        internal (YakimaTankTrackClipChoice Left, YakimaTankTrackClipChoice Right) TrackSelections()
         {
             ForgetOldTrackChoices();
             var candidates = YakimaTankTrackClipSetup.Candidates(settings.modelPrefab);

@@ -34,7 +34,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (IsUnresolved)
             {
                 Index = options.Count;
-                options.Add(current != null ? $"今のモデルの候補にない参照：{current.name}" : "見つからない参照");
+                options.Add(current != null ? $"選べる候補にない参照：{current.name}" : "見つからない参照");
             }
 
             Options = options.ToArray();

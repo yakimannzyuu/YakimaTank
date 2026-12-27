@@ -40,6 +40,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private readonly YakimaTankWorkingValues _working = new YakimaTankWorkingValues();
         private readonly List<string> _messages = new List<string>();
         private UdonBehaviour _target;
+        private Vector2 _stepScroll;
         private Vector2 _messageScroll;
         private bool _narrow;
 
@@ -161,18 +162,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DrawStepList(SerializedObject serialized)
         {
-            using (new EditorGUILayout.VerticalScope(GUILayout.Width(StepListWidth), GUILayout.ExpandHeight(true)))
+            using (var view = new EditorGUILayout.ScrollViewScope(_stepScroll, GUILayout.Width(StepListWidth)))
             {
+                _stepScroll = view.scrollPosition;
                 string group = null;
                 foreach (YakimaTankSetupStep item in Steps)
                 {
                     if (StepGroup(item) != group)
                     {
                         group = StepGroup(item);
-                        EditorGUILayout.LabelField(group, EditorStyles.miniBoldLabel, GUILayout.Width(StepListWidth - 10f));
+                        EditorGUILayout.LabelField(group, EditorStyles.miniBoldLabel, GUILayout.Width(StepListWidth - 20f));
                     }
 
-                    if (GUILayout.Toggle(item == step, StepText(serialized, item), StepStyle, GUILayout.Width(StepListWidth - 10f), GUILayout.Height(24f)) && item != step)
+                    if (GUILayout.Toggle(item == step, StepText(serialized, item), StepStyle, GUILayout.Width(StepListWidth - 20f),GUILayout.Height(24f)) && item != step)
                     {
                         SelectStep(item);
                     }

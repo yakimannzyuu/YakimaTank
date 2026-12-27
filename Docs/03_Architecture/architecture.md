@@ -604,7 +604,7 @@ sequenceDiagram
 | `YakimaTankWorkingValues` | Editor | Play 中の作業値。作った元の設定と組にし、設定が替われば作り直す |
 | `YakimaTankRuntimeValues` | Editor | 設定と、値を受ける Udon（車両・座席・VR の入力・同期と接触・武器・生存の状態）で同じ名前の値 |
 | `YakimaTankSetupWindow` | Editor | セットアップウィンドウの枠（上の帯・手順 1〜8・下の帯）と手順ごとの行。どの欄も、操作したときだけ設定に書く。検証・生成・配置は共通の処理を呼ぶ |
-| `YakimaTankFieldLabels` | Editor | 設定の項目の日本語の名前・単位・置く手順と小見出しの、ただ 1 つの表。画面の行はこの表の順に並ぶ。表にない項目は変数名を出す |
+| `YakimaTankFieldLabels` | Editor | 設定の項目の日本語の名前・単位・置く手順と小見出しの、ただ 1 つの表。手順 2 以降の行はこの表の順に並ぶ（手順 1 の部位の行は `YakimaTankSetupWindow` が並べる）。表にない項目は変数名を出す |
 | `YakimaTankSettingsDefaults` | Editor | 新しく作った設定の値と違う数値の数と、手順ごとの「既定に戻す」。参照・出力先・配置は数えず、戻さない |
 | `YakimaTankReferenceChoices` | Editor | 参照の欄の選択肢。今のモデルにない参照や見つからない参照を、「なし」に置き換えずに今の行として残す |
 | `YakimaTankModelPaths` | Editor | モデルの中の階層パス（同じ名前の兄弟は番号つき。名前の中の `\` `/` `[` `]` はエスケープ） |

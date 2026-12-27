@@ -26,6 +26,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     EditorGUILayout.LabelField("走行は Play 中に再適用でき、足回りは生成で反映します。", EditorStyles.wordWrappedMiniLabel);
                     DrawSections(serialized, step);
                     break;
+                case YakimaTankSetupStep.Weapon:
+                    EditorGUILayout.LabelField("Play 中に再適用できます。砲弾の寿命と装填の時間から決まる砲弾の数は、生成で反映します。", EditorStyles.wordWrappedMiniLabel);
+                    DrawSections(serialized, step);
+                    break;
                 case YakimaTankSetupStep.Effects:
                     DrawEffectsStep(serialized);
                     break;

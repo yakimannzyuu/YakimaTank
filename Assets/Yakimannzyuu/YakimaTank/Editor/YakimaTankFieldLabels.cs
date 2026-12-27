@@ -35,7 +35,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     }
 
     /// <summary>
-    /// 設定の項目の名前・単位・置く手順の、ただ 1 つの表（セットアップ画面 SPEC の 1.3）。画面の行はこの表の順に並べる。
+    /// 設定の項目の名前・単位・置く手順の、ただ 1 つの表（セットアップ画面 SPEC の 1.3）。手順 2 以降の行はこの表の順に並べる。
     /// 表にない項目は、どちらの表示でも変数名を出す。
     /// </summary>
     internal static class YakimaTankFieldLabels
