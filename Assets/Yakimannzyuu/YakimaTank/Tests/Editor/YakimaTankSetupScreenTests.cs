@@ -192,15 +192,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Transform barrel = _model.transform.Find(TestWorkspace.BarrelPath);
             Transform hull = _model.transform.Find("Hull");
             settings.turrets = new YakimaTankTurretEntry[0];
-            var serialized = new SerializedObject(settings);
-            SerializedProperty turrets = serialized.FindProperty(nameof(Settings.turrets));
 
-            YakimaTankSetupWindow.SetFirstTurret(turrets, nameof(YakimaTankTurretEntry.turret), null);
-            Assert.That(turrets.arraySize, Is.EqualTo(0));
+            Assert.That(YakimaTankPartFields.Assign(settings, YakimaTankSetupValidator.BarrelField, barrel), Is.Not.Null, "砲塔より先に砲身は選べない");
+            Assert.That(settings.turrets, Is.Empty);
 
-            YakimaTankSetupWindow.SetFirstTurret(turrets, nameof(YakimaTankTurretEntry.turret), turret);
-            YakimaTankSetupWindow.SetFirstTurret(turrets, nameof(YakimaTankTurretEntry.barrel), barrel);
-            serialized.ApplyModifiedProperties();
+            Assert.That(YakimaTankPartFields.Assign(settings, YakimaTankSetupValidator.TurretField, turret), Is.Null);
+            Assert.That(YakimaTankPartFields.Assign(settings, YakimaTankSetupValidator.BarrelField, barrel), Is.Null);
             Assert.That(settings.turrets, Has.Length.EqualTo(1));
             Assert.That(settings.turrets[0].turret, Is.SameAs(turret));
             Assert.That(settings.turrets[0].barrel, Is.SameAs(barrel));
@@ -211,9 +208,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 new YakimaTankTurretEntry { turret = turret, barrel = barrel, muzzle = barrel },
                 new YakimaTankTurretEntry { turret = hull, barrel = turret }
             };
-            serialized.Update();
-            YakimaTankSetupWindow.SetFirstTurret(turrets, nameof(YakimaTankTurretEntry.barrel), hull);
-            serialized.ApplyModifiedProperties();
+            Assert.That(YakimaTankPartFields.Assign(settings, YakimaTankSetupValidator.BarrelField, hull), Is.Null);
             Assert.That(settings.turrets, Has.Length.EqualTo(2));
             Assert.That(settings.turrets[0].turret, Is.SameAs(turret));
             Assert.That(settings.turrets[0].barrel, Is.SameAs(hull));
@@ -223,22 +218,208 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 輪の一覧は空の行を足し真ん中の行を外してもほかの行の順番を保つ()
+        public void 輪の一覧は末尾に足し真ん中の行を外しても置き換えてもほかの行の順番を保つ()
         {
             Settings settings = _workspace.CreateSettings(_model);
             Transform[] wheels = settings.leftWheels.ToArray();
+            Transform added = _model.transform.Find("LeftExtra").GetChild(0);
+            Transform replaced = _model.transform.Find("LeftExtra").GetChild(1);
+
+            Assert.That(YakimaTankPartFields.Assign(settings, nameof(Settings.leftWheels), added), Is.Null);
             var serialized = new SerializedObject(settings);
             SerializedProperty list = serialized.FindProperty(nameof(Settings.leftWheels));
-
-            Assert.That(YakimaTankSetupWindow.ReferenceName(list.GetArrayElementAtIndex(1)), Is.EqualTo("leftWheels[1]"));
-            YakimaTankSetupWindow.AddElement(list);
+            Assert.That(YakimaTankPartFields.NameOf(list.GetArrayElementAtIndex(1)), Is.EqualTo("leftWheels[1]"));
             YakimaTankSetupWindow.RemoveElement(list, 1);
             serialized.ApplyModifiedProperties();
+            Assert.That(settings.leftWheels, Is.EqualTo(new[] { wheels[0], wheels[2], added }));
 
-            Assert.That(settings.leftWheels, Has.Length.EqualTo(3));
-            Assert.That(settings.leftWheels[0], Is.SameAs(wheels[0]));
-            Assert.That(settings.leftWheels[1], Is.SameAs(wheels[2]));
-            Assert.That(settings.leftWheels[2] == null, Is.True);
+            Assert.That(YakimaTankPartFields.Assign(settings, "leftWheels[1]", replaced), Is.Null);
+            Assert.That(settings.leftWheels, Is.EqualTo(new[] { wheels[0], replaced, added }));
+        }
+
+        [Test]
+        public void 候補をまとめて入れるとUndo1回で元に戻る()
+        {
+            Settings settings = _workspace.CreateSettings(_model);
+            Transform[] wheels = settings.leftWheels.ToArray();
+            settings.leftWheels = new[] { wheels[1] };
+            var candidates = new YakimaTankPartCandidates(_model, Vector3.zero);
+
+            Assert.That(YakimaTankPartFields.Assign(settings, nameof(Settings.leftWheels),
+                candidates.For(nameof(Settings.leftWheels), settings).Select(info => info.Part).ToArray()), Is.Null);
+            Assert.That(settings.leftWheels.Take(1), Is.EqualTo(new[] { wheels[1] }), "先に入っていた輪は動かさない");
+            Assert.That(settings.leftWheels.Skip(1), Is.SupersetOf(new[] { wheels[2], wheels[0] }));
+
+            Undo.PerformUndo();
+            Assert.That(settings.leftWheels, Is.EqualTo(new[] { wheels[1] }));
+        }
+
+        [Test]
+        public void 今のモデルにない部位となくなった欄へは書かず理由を返す()
+        {
+            Settings settings = _workspace.CreateSettings(_model);
+            Transform other = _workspace.CreateModel("OtherTank").transform.Find("Hull");
+            Transform hull = _model.transform.Find("Hull");
+            string before = EditorJsonUtility.ToJson(settings);
+
+            Assert.That(YakimaTankPartFields.Assign(settings, nameof(Settings.body), other), Is.Not.Null);
+            Assert.That(YakimaTankPartFields.Assign(settings, "leftWheels[3]", hull), Is.Not.Null);
+            Assert.That(YakimaTankPartFields.Assign(settings, "turrets[1].turret", hull), Is.Not.Null);
+
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void 旧モデルの参照と消えた部位への参照はなしと区別し見せるだけでは書かない()
+        {
+            GameObject other = _workspace.CreateModel("OtherTank");
+            Settings settings = _workspace.CreateSettings(_model);
+            settings.body = other.transform.Find("Hull");
+            settings.FirstTurret.muzzle = AddTip(other).transform.Find(TestWorkspace.BarrelPath + "/Tip");
+            Assert.That(settings.FirstTurret.muzzle != null, Is.True, "砲口がない（判定にならない）");
+            TestWorkspace.EditModel(other, root => Object.DestroyImmediate(root.Find(TestWorkspace.BarrelPath + "/Tip").gameObject));
+            var serialized = new SerializedObject(settings);
+            SerializedProperty muzzle = serialized.FindProperty("turrets.Array.data[0].muzzle");
+
+            (string text, bool unresolved) = YakimaTankPartFields.Describe(serialized.FindProperty(nameof(Settings.body)), _model);
+            Assert.That(unresolved, Is.True);
+            Assert.That(text, Does.Contain("OtherTank").And.Contain("Hull"));
+            Assert.That(YakimaTankPartFields.Describe(muzzle, _model).IsUnresolved, Is.True);
+            Assert.That(YakimaTankPartFields.Describe(serialized.FindProperty("leftWheels.Array.data[1]"), _model), Is.EqualTo(("Left/Wheel[1]", false)));
+            Assert.That(serialized.hasModifiedProperties, Is.False);
+
+            muzzle.objectReferenceInstanceIDValue = 0;
+            serialized.ApplyModifiedProperties();
+            Assert.That(YakimaTankMuzzle.Problem(settings), Is.Null, "明示して外せば未指定に戻る");
+        }
+
+        [Test]
+        public void 欄の今の参照は並べ替えと空と範囲外を区別できる()
+        {
+            Settings settings = _workspace.CreateSettings(_model);
+            int before = YakimaTankPartFields.CurrentId(settings, "leftWheels[1]");
+            Assert.That(before, Is.EqualTo(settings.leftWheels[1].GetInstanceID()));
+
+            Array.Reverse(settings.leftWheels, 0, 2);
+
+            Assert.That(YakimaTankPartFields.CurrentId(settings, "leftWheels[1]"), Is.Not.EqualTo(before));
+            Assert.That(YakimaTankPartFields.CurrentId(settings, "leftWheels[9]"), Is.EqualTo(0));
+            Assert.That(YakimaTankPartFields.CurrentId(settings, YakimaTankSetupValidator.MuzzleField), Is.EqualTo(0));
+        }
+
+        [TestCase("mass", YakimaTankSetupStep.Drive)]
+        [TestCase("turrets[0].barrel", YakimaTankSetupStep.Model)]
+        [TestCase("turrets[0].muzzle", YakimaTankSetupStep.Model)]
+        [TestCase("leftWheels[2]", YakimaTankSetupStep.Model)]
+        [TestCase("leftWheels", YakimaTankSetupStep.Model)]
+        [TestCase("rightTrackClip", YakimaTankSetupStep.Effects)]
+        public void 識別子から行のある手順へ移り設定は変えない(string identifier, object step)
+        {
+            Settings settings = _workspace.CreateSettings(_model);
+            settings.turrets = new YakimaTankTurretEntry[0];
+            string before = EditorJsonUtility.ToJson(settings);
+
+            WithWindow(settings, (window, serialized) =>
+            {
+                Assert.That(window.GoTo(identifier), Is.True);
+                serialized.Update();
+                Assert.That((YakimaTankSetupStep)serialized.FindProperty("step").intValue, Is.EqualTo(step));
+            });
+
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before));
+        }
+
+        [TestCase("")]
+        [TestCase("unknownField")]
+        [TestCase("Left/Wheel[0]")]
+        [TestCase("leftWheels[3]")]
+        [TestCase("leftWheels[0].turret")]
+        [TestCase("mass[0]")]
+        [TestCase("turrets[0]")]
+        [TestCase("turrets[0].unknown")]
+        [TestCase("turrets[1].turret")]
+        [TestCase("seatRoles")]
+        public void ない識別子と範囲外の番号と編集欄のない項目では手順を変えず理由を返す(string identifier)
+        {
+            Settings settings = _workspace.CreateSettings(_model);
+            Assert.That(YakimaTankFieldLabels.TryLocate(new SerializedObject(settings), identifier, out _, out string error), Is.False);
+            Assert.That(error, Is.Not.Empty);
+
+            WithWindow(settings, (window, serialized) =>
+            {
+                window.GoTo("mass");
+                Assert.That(window.GoTo(identifier), Is.False);
+                serialized.Update();
+                Assert.That((YakimaTankSetupStep)serialized.FindProperty("step").intValue, Is.EqualTo(YakimaTankSetupStep.Drive));
+            });
+        }
+
+        [Test]
+        public void 開いて描いただけでは砲塔が0組でも2組でも旧参照があっても設定を変えない()
+        {
+            GameObject other = AddTip(_workspace.CreateModel("OtherTank"));
+            Settings settings = _workspace.CreateSettings(_model);
+            YakimaTankTurretEntry entry = settings.FirstTurret;
+            Transform tip = other.transform.Find(TestWorkspace.BarrelPath + "/Tip");
+            Transform[] wheels = { settings.leftWheels[0], other.transform.Find("Right"), tip, null };
+            YakimaTankTurretEntry[] missing = { new YakimaTankTurretEntry { turret = entry.turret, barrel = entry.barrel, muzzle = tip } };
+            foreach (YakimaTankTurretEntry[] turrets in new[]
+                     {
+                         new YakimaTankTurretEntry[0],
+                         new[] { entry, new YakimaTankTurretEntry { turret = other.transform.Find(TestWorkspace.TurretPath) } },
+                         new[] { new YakimaTankTurretEntry { turret = entry.turret, barrel = entry.barrel, muzzle = other.transform.Find(TestWorkspace.BarrelPath) } },
+                         missing
+                     })
+            {
+                settings.turrets = turrets;
+                settings.leftWheels = wheels;
+                settings.body = other.transform.Find("Hull");
+                if (turrets == missing)
+                {
+                    TestWorkspace.EditModel(other, root => Object.DestroyImmediate(root.Find(TestWorkspace.BarrelPath + "/Tip").gameObject));
+                    Assert.That(YakimaTankMuzzle.Problem(settings), Does.Contain("見つかりません"), "参照が欠けていない（判定にならない）");
+                }
+
+                string path = TestWorkspace.Save(settings);
+                string before = TestWorkspace.Hash(path);
+                string json = EditorJsonUtility.ToJson(settings);
+
+                Draw(settings);
+
+                Assert.That(settings.turrets, Has.Length.EqualTo(turrets.Length));
+                Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(json));
+                Assert.That(EditorUtility.IsDirty(settings), Is.False);
+                Assert.That(TestWorkspace.Hash(path), Is.EqualTo(before));
+            }
+        }
+
+        /// <summary>ウィンドウを実際に出して、手順 1 を 1 回描く。描画の中の例外もここで失敗にする。</summary>
+        private static void Draw(Settings settings)
+        {
+            WithWindow(settings, (window, _) =>
+            {
+                window.ShowPopup();
+                try
+                {
+                    window.position = new Rect(0f, 0f, 700f, 700f);
+                    window.SendEvent(new Event { type = EventType.Layout });
+                    window.SendEvent(new Event { type = EventType.Repaint });
+                    Assert.That(window.HasDrawnParts, Is.True, "描いていない（判定にならない）");
+
+                    window.OpenCheck("leftWheels[0]", settings.leftWheels[0]);
+                    window.SendEvent(new Event { type = EventType.Layout });
+                    window.SendEvent(new Event { type = EventType.Repaint });
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        private static GameObject AddTip(GameObject model)
+        {
+            return TestWorkspace.EditModel(model, root => new GameObject("Tip").transform.SetParent(root.Find(TestWorkspace.BarrelPath), false));
         }
 
         [TestCase(479f, true)]
@@ -300,7 +481,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             });
         }
 
-        /// <summary>設定を選んだウィンドウを、表示せずに使う（描画はしない）。</summary>
+        /// <summary>設定を選んだウィンドウを使う。use が出さなければ、表示も描画もしない。</summary>
         private static void WithWindow(Settings settings, Action<YakimaTankSetupWindow, SerializedObject> use)
         {
             var window = ScriptableObject.CreateInstance<YakimaTankSetupWindow>();
@@ -313,7 +494,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
             finally
             {
-                Object.DestroyImmediate(window);
+                if (window != null)
+                {
+                    Object.DestroyImmediate(window);
+                }
             }
         }
 

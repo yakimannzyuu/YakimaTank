@@ -11,7 +11,7 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs と YakimaTankSetupWindow.TrackClips.cs。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・TrackClips.cs（手順 6 の履帯）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -53,11 +53,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void OnEnable()
         {
             Undo.undoRedoPerformed += Repaint;
+            EditorApplication.contextualPropertyMenu += AddCopyIdentifier;
         }
 
         private void OnDisable()
         {
             Undo.undoRedoPerformed -= Repaint;
+            EditorApplication.contextualPropertyMenu -= AddCopyIdentifier;
             _working.Discard();
         }
 
@@ -118,7 +120,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             using (new EditorGUILayout.HorizontalScope())
             {
                 EditorGUIUtility.labelWidth = 90f;
-                settings = (YakimaTankSetupSettingsV0_8)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettingsV0_8), false);
+                var selected = (YakimaTankSetupSettingsV0_8)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettingsV0_8), false);
+                if (selected != settings)
+                {
+                    settings = selected;
+                    _checkField = null;
+                }
+
                 if (GUILayout.Button("新しく作る", GUILayout.Width(80f)))
                 {
                     CreateSettings();
@@ -151,6 +159,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
+            DrawIdentifierSearch();
             DrawLine();
             return true;
         }
@@ -225,6 +234,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             step = selected;
             scroll = Vector2.zero;
+            _marked = null;
+            _revealMarked = false;
 
             // 入力中の欄を離れないと、次の手順の同じ位置の欄に入力の途中の文字が移って見える。
             GUIUtility.keyboardControl = 0;
@@ -314,6 +325,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             settings = CreateSettingsAsset(path);
+            _checkField = null;
             _messages.Clear();
             SelectStep(YakimaTankSetupStep.Model);
         }

@@ -263,10 +263,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         [Tooltip("左右に回す。座席はこの上に付いて行く")]
         public Transform turret;
 
-        [Tooltip("上下に回す。砲塔の下（子孫）にあること。前の端が砲口")]
+        [Tooltip("上下に回す。砲塔の下（子孫）にあること")]
         public Transform barrel;
 
-        [Tooltip("砲口（任意。砲身の下）。今の版の生成では使わず、砲身の下の名前に Muzzle を含む GameObject か、砲身のメッシュの前の端を砲口にする")]
+        [Tooltip("砲口（任意。砲身の下（子孫）にあること）。空なら、砲身の下の名前に Muzzle を含む GameObject か、砲身のメッシュの前の端を砲口にする")]
         public Transform muzzle;
     }
 

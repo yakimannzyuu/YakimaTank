@@ -64,7 +64,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void DrawSections(SerializedObject serialized, YakimaTankSetupStep target)
+        private void DrawSections(SerializedObject serialized, YakimaTankSetupStep target)
         {
             foreach (IGrouping<string, YakimaTankFieldInfo> section in YakimaTankFieldLabels.In(target).GroupBy(field => field.Section))
             {
@@ -72,7 +72,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void DrawSection(SerializedObject serialized, string title, IEnumerable<YakimaTankFieldInfo> fields, bool compare = true)
+        private void DrawSection(SerializedObject serialized, string title, IEnumerable<YakimaTankFieldInfo> fields, bool compare = true)
         {
             EditorGUILayout.Space();
             EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
@@ -83,7 +83,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>Play 中に再適用できる値。設定ではなく作業値の複製を描くので、既定との差の印は付けない。</summary>
-        private static void DrawPlayFields(SerializedObject working)
+        private void DrawPlayFields(SerializedObject working)
         {
             foreach (var section in YakimaTankFieldLabels.Fields
                 .Where(field => PlayFields.Contains(field.Name))
@@ -97,11 +97,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 1 項目の行。PropertyField を使わないのは、設定クラスの [Header] まで描き、画面の見出しと二重になるため。
         /// 新しい設定の値から変えた数値には、左に青い線を引き、既定の値を添える。
         /// </summary>
-        private static void DrawField(SerializedProperty property, bool compare = true)
+        private void DrawField(SerializedProperty property, bool compare = true)
         {
             bool changed = compare && YakimaTankSettingsDefaults.IsChanged(property);
             using (var row = new EditorGUILayout.HorizontalScope())
             {
+                if (compare)
+                {
+                    MarkRow(property.propertyPath, row.rect);
+                }
+
                 GUIContent label = YakimaTankFieldLabels.Content(property.propertyPath, property.tooltip);
                 Rect rect = EditorGUILayout.GetControlRect(true, EditorGUI.GetPropertyHeight(property.propertyType, label));
                 label = EditorGUI.BeginProperty(rect, label, property);
@@ -149,164 +154,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 property.boxedValue = value;
             }
-        }
-
-        private void DrawModelStep(SerializedObject serialized)
-        {
-            DrawSection(serialized, "モデル", YakimaTankFieldLabels.In(YakimaTankSetupStep.Model).Where(field => field.Section == "モデル"));
-
-            var model = serialized.FindProperty(nameof(Settings.modelPrefab)).objectReferenceValue as GameObject;
-            if (model == null)
-            {
-                EditorGUILayout.HelpBox("元のモデルを選ぶと、部位を選べます。", MessageType.Info);
-                return;
-            }
-
-            Transform[] nodes = model.GetComponentsInChildren<Transform>(true);
-            string[] paths = nodes.Select(node => node == model.transform ? "(ルート)" : YakimaTankModelPaths.GetPath(node, model.transform)).ToArray();
-
-            EditorGUILayout.Space();
-            EditorGUILayout.LabelField("必須の部位（モデルの階層から選ぶ）", EditorStyles.boldLabel);
-            DrawReference(serialized.FindProperty(nameof(Settings.body)), nodes, paths);
-
-            // 今の版の画面は固定 1 組（砲塔のリストの要素 0）だけを編集する。2 組目以降は Inspector で整理する。
-            SerializedProperty turrets = serialized.FindProperty(nameof(Settings.turrets));
-            DrawTurretReference(turrets, nameof(YakimaTankTurretEntry.turret), nodes, paths);
-            DrawTurretReference(turrets, nameof(YakimaTankTurretEntry.barrel), nodes, paths);
-            if (turrets.arraySize > 1)
-            {
-                EditorGUILayout.HelpBox($"砲塔が {turrets.arraySize} 組あります。ここで編集するのは 1 組目だけです。残す組は、設定アセットの Inspector で整理してください（自動では消しません）。", MessageType.Warning);
-            }
-
-            DrawReferenceList(serialized.FindProperty(nameof(Settings.leftWheels)), nodes, paths);
-            DrawReferenceList(serialized.FindProperty(nameof(Settings.rightWheels)), nodes, paths);
-
-            // モデルを入れたときには拾わず、押したときだけ拾う。セットアップ画面 SPEC の「候補は押したときだけ入る」
-            // （0.1.0 からの「対応を自動で推測しない」）を守るため。
-            if (GUILayout.Button($"左右の転輪を {YakimaTankWheelPicker.RootName} の階層から拾う"))
-            {
-                serialized.ApplyModifiedProperties();
-                PickWheels();
-                serialized.Update();
-            }
-
-            EditorGUILayout.Space();
-            EditorGUILayout.LabelField("見た目の部位（任意）", EditorStyles.boldLabel);
-            DrawReferenceList(serialized.FindProperty(nameof(Settings.leftExtraWheels)), nodes, paths);
-            DrawReferenceList(serialized.FindProperty(nameof(Settings.rightExtraWheels)), nodes, paths);
-
-            YakimaTankTrackTargetCandidate[] tracks = YakimaTankTrackClipSetup.Candidates(model);
-            Object[] renderers = tracks.Select(track => (Object)track.Renderer).ToArray();
-            string[] trackPaths = tracks.Select(track => track.BindingPath).ToArray();
-            DrawReference(serialized.FindProperty(nameof(Settings.leftTrackTarget)), renderers, trackPaths, TrackTargetNone);
-            DrawReference(serialized.FindProperty(nameof(Settings.rightTrackTarget)), renderers, trackPaths, TrackTargetNone);
-        }
-
-        private static bool DrawReference(SerializedProperty property, IReadOnlyList<Object> choices, IReadOnlyList<string> labels, string none = "(なし)")
-        {
-            var options = new YakimaTankReferenceChoices(property, choices, labels, none);
-            return options.Assign(property, DrawChoices(YakimaTankFieldLabels.Content(ReferenceName(property), property.tooltip), options));
-        }
-
-        private static int DrawChoices(GUIContent label, YakimaTankReferenceChoices options)
-        {
-            Color before = GUI.color;
-            if (options.IsUnresolved)
-            {
-                GUI.color = new Color(1f, 0.6f, 0.6f);
-            }
-
-            int selected = EditorGUILayout.Popup(label, options.Index, options.Options.Select(option => new GUIContent(option)).ToArray());
-            GUI.color = before;
-            return selected;
-        }
-
-        /// <summary>SerializedProperty の「leftWheels.Array.data[1]」を、診断や AI の連携と同じ「leftWheels[1]」にする。</summary>
-        internal static string ReferenceName(SerializedProperty property)
-        {
-            return property.propertyPath.Replace(".Array.data[", "[");
-        }
-
-        /// <summary>砲塔のリストの要素 0 の欄。要素がなければ、選んだときに初めて作る。</summary>
-        private static void DrawTurretReference(SerializedProperty turrets, string member, Transform[] nodes, string[] paths)
-        {
-            if (turrets.arraySize > 0)
-            {
-                DrawReference(turrets.GetArrayElementAtIndex(0).FindPropertyRelative(member), nodes, paths);
-                return;
-            }
-
-            var options = new YakimaTankReferenceChoices(null, nodes, paths);
-            string name = YakimaTankSetupValidator.ElementField(nameof(Settings.turrets), 0, member);
-            SetFirstTurret(turrets, member, options.At(DrawChoices(YakimaTankFieldLabels.Content(name), options)));
-        }
-
-        internal static void SetFirstTurret(SerializedProperty turrets, string member, Object value)
-        {
-            if (turrets.arraySize == 0)
-            {
-                if (value == null)
-                {
-                    return;
-                }
-
-                turrets.arraySize = 1;
-            }
-
-            turrets.GetArrayElementAtIndex(0).FindPropertyRelative(member).objectReferenceValue = value;
-        }
-
-        private static void DrawReferenceList(SerializedProperty list, Transform[] nodes, string[] paths)
-        {
-            GUIContent title = YakimaTankFieldLabels.Content(list.propertyPath, list.tooltip);
-            title.text += $"（{list.arraySize}）";
-            EditorGUILayout.LabelField(title);
-            using (new EditorGUI.IndentLevelScope())
-            {
-                for (int index = 0; index < list.arraySize; index++)
-                {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        DrawReference(list.GetArrayElementAtIndex(index), nodes, paths);
-                        if (GUILayout.Button("×", GUILayout.Width(24f)))
-                        {
-                            RemoveElement(list, index);
-                            break;
-                        }
-                    }
-                }
-
-                if (GUILayout.Button("追加"))
-                {
-                    AddElement(list);
-                }
-            }
-        }
-
-        internal static void AddElement(SerializedProperty list)
-        {
-            // 増やした要素には最後の要素の写しが入るので、空にする。
-            list.arraySize++;
-            list.GetArrayElementAtIndex(list.arraySize - 1).objectReferenceValue = null;
-        }
-
-        internal static void RemoveElement(SerializedProperty list, int index)
-        {
-            // 参照の入った要素は、1 回目の削除で空になるだけで残ることがある。
-            int size = list.arraySize;
-            list.DeleteArrayElementAtIndex(index);
-            if (list.arraySize == size)
-            {
-                list.DeleteArrayElementAtIndex(index);
-            }
-        }
-
-        private void PickWheels()
-        {
-            SettingsWriteResult result = YakimaTankSettingsWriter.Write(AssetDatabase.GetAssetPath(settings), new SettingsRequest { PickWheels = true });
-            _messages.Clear();
-            _messages.AddRange(result.Errors.Select(error => "Error " + error));
-            _messages.AddRange(result.Notes);
         }
 
         private void DrawEffectsStep(SerializedObject serialized)

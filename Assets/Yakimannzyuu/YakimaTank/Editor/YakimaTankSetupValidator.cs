@@ -78,6 +78,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         public static readonly string BarrelField = ElementField(nameof(YakimaTankSetupSettingsV0_8.turrets), 0, nameof(YakimaTankTurretEntry.barrel));
 
+        /// <summary>要素 0 の明示砲口（任意）の項目名。</summary>
+        public static readonly string MuzzleField = ElementField(nameof(YakimaTankSetupSettingsV0_8.turrets), 0, nameof(YakimaTankTurretEntry.muzzle));
+
         /// <summary>
         /// この版で変更してよい設定かの共通判定（型と設定版、RF-01）。変更できなければ理由を返す。
         /// 設定の保存・生成・配置・Play 保存・履帯クリップの適用は、ほかの判定や書き込みより先にこれを呼び、
@@ -295,6 +298,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
+            string muzzleProblem = YakimaTankMuzzle.Problem(settings);
             if (barrel == null)
             {
                 error(BarrelField, "砲身がありません。砲身を上下に回し、前の端から撃ちます。");
@@ -307,10 +311,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 error(BarrelField, "砲身が、砲塔の下（子孫）にありません。砲身は砲塔と一緒に左右に回します。");
             }
-            else if (!YakimaTankBounds.HasMesh(barrel) && YakimaTankSetupService.FindMuzzleMarker(barrel) == null)
+            else if (first.muzzle == null && muzzleProblem == null &&
+                     !YakimaTankMuzzle.TryLocate(barrel, null, Matrix4x4.identity, out _, out _))
             {
                 error(BarrelField,
-                    $"砲身の下に、メッシュも砲口の印もありません。ボーンで砲身を回すモデルは、砲身の下の砲口の位置に、名前に「{YakimaTankSetupService.MuzzleMarker}」を含む GameObject を置いてください。");
+                    $"砲身の下に、メッシュも砲口の印もありません。ボーンで砲身を回すモデルは、砲口を選ぶか、砲身の下の砲口の位置に、名前に「{YakimaTankSetupService.MuzzleMarker}」を含む GameObject を置いてください。");
+            }
+
+            if (muzzleProblem != null)
+            {
+                error(MuzzleField, muzzleProblem);
             }
         }
 

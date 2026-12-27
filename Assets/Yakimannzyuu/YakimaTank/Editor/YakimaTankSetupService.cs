@@ -271,6 +271,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Build(settings, plan, root, exists, result);
                 Inspect(settings, root);
                 SavedWheelExpectation[] expectedWheels = ExpectSavedWheels(root);
+                SavedMuzzleExpectation expectedMuzzle = ExpectSavedMuzzle(settings, root);
                 BeforeSaveForTests?.Invoke(root);
                 EnsureFolder(Path.GetDirectoryName(path)?.Replace('\\', '/'));
                 PrefabUtility.SaveAsPrefabAsset(root, path, out bool success);
@@ -281,6 +282,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
                 AfterSaveForTests?.Invoke(path);
                 InspectSaved(settings, path, expectedWheels);
+                InspectSavedMuzzle(path, expectedMuzzle);
                 InspectPreserved(path, outputGuid, preserved);
                 // 再検査が通って初めて、設定と出力の対応を確定する（RF-11）。
                 YakimaTankGenerationPlan.RecordAdoption(path, settings);
@@ -1137,7 +1139,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankSeat seat = context.Seat;
             YakimaTankControlState control = context.Control;
 
-            YakimaTankWeaponSync weapon = BuildWeapon(settings, root.transform, turret, barrel, sync, seat, control, Record, out YakimaTankShell[] shells);
+            Transform assignedMuzzle = context.ResolveOptional(settings.FirstTurret.muzzle);
+            YakimaTankWeaponSync weapon = BuildWeapon(settings, root.transform, turret, barrel, assignedMuzzle, sync, seat, control, Record, out YakimaTankShell[] shells);
             seat.weapon = weapon;
             sync.weapon = weapon;
             YakimaTankHitbox[] hitboxes = BuildHitboxes(root.transform, turret, barrel, box, modelBounds, sync, Record);
@@ -1585,7 +1588,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 武器の領域（ルートの子の Weapon）。所有権を車体と分けるため、ルートとは別の GameObject に置く（仕様書 0.5.0 の 1.1）。
         /// 砲塔の左右の軸と砲身の上下の軸は、車体の上と右の向きを、それぞれの親から見た向きにして解く（元のモデルは変えない）。
         /// </summary>
-        private static YakimaTankWeaponSync BuildWeapon(YakimaTankSetupSettingsV0_8 settings, Transform root, Transform turret, Transform barrel,
+        private static YakimaTankWeaponSync BuildWeapon(YakimaTankSetupSettingsV0_8 settings, Transform root, Transform turret, Transform barrel, Transform assignedMuzzle,
             YakimaTankVehicleSync sync, YakimaTankSeat seat, YakimaTankControlState control, Action<string, bool> record, out YakimaTankShell[] shells)
         {
             Transform weaponTransform = EnsureChild(root, WeaponName, out bool weaponObjectCreated);
@@ -1596,7 +1599,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             record(WeaponName, weaponObjectCreated || weaponCreated);
 
             Transform muzzle = EnsureChild(barrel, MuzzleName, out bool muzzleCreated);
-            muzzle.position = MuzzlePosition(barrel, root);
+            muzzle.position = root.TransformPoint(MuzzlePosition(barrel, assignedMuzzle, root));
             muzzle.rotation = root.rotation;
             muzzle.localScale = Vector3.one;
             record(MuzzleName, muzzleCreated);
@@ -1676,26 +1679,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// 前の生成が砲身の子に置いた砲口（下に演出の複製がある）。元のモデルではないので、範囲・砲口の印・コライダーの扱いから除く。なければ null。
         /// </summary>
-        private static Transform GeneratedMuzzle(Transform barrel)
+        internal static Transform GeneratedMuzzle(Transform barrel)
         {
             return barrel == null ? null : barrel.Cast<Transform>().FirstOrDefault(t => t.name == MuzzleName && !PrefabUtility.IsPartOfPrefabInstance(t));
         }
 
-        /// <summary>砲口の位置。砲口の印があればその位置、なければ砲身のメッシュの範囲の前の端（車体の前の向き）。どちらもなければ失敗。</summary>
-        private static Vector3 MuzzlePosition(Transform barrel, Transform root)
+        /// <summary>砲口の位置（ルートの座標）。assigned は、生成したモデルの中の明示砲口（なければ null）。どこからも決められなければ失敗。</summary>
+        private static Vector3 MuzzlePosition(Transform barrel, Transform assigned, Transform root)
         {
-            Transform marker = FindMuzzleMarker(barrel);
-            if (marker != null)
-            {
-                return marker.position;
-            }
-
-            if (!YakimaTankBounds.TryGetBounds(barrel, root.worldToLocalMatrix, out Bounds bounds, GeneratedMuzzle(barrel)))
-            {
-                throw new InvalidOperationException("砲身にメッシュも砲口の印もないので、砲口の位置を決められません。");
-            }
-
-            return root.TransformPoint(new Vector3(bounds.center.x, bounds.center.y, bounds.max.z));
+            Require(YakimaTankMuzzle.TryLocate(barrel, assigned, root.worldToLocalMatrix, out Vector3 position, out _),
+                "砲口の指定も、砲身のメッシュも砲口の印もないので、砲口の位置を決められません。");
+            return position;
         }
 
         /// <summary>
@@ -2625,6 +2619,48 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Row(nameof(YakimaTankVehicleEffects.leftExtraWheels), nameof(YakimaTankVehicleEffects.leftExtraWheelRadii), effects.leftExtraWheels, effects.leftExtraWheelRadii),
                 Row(nameof(YakimaTankVehicleEffects.rightExtraWheels), nameof(YakimaTankVehicleEffects.rightExtraWheelRadii), effects.rightExtraWheels, effects.rightExtraWheelRadii)
             };
+        }
+
+        /// <summary>保存後に比べる砲口。砲身は兄弟の順番の道筋、位置はルートの座標で持つ。</summary>
+        private sealed class SavedMuzzleExpectation
+        {
+            public string BarrelPath;
+            public Vector3 Position;
+        }
+
+        /// <summary>
+        /// 砲口の期待値を、設定から求め直す。生成が置いた砲口の位置を写すと、置き方の誤りごと正しいことになるため。
+        /// 保存前の砲口が合わなければ、ここで止める。
+        /// </summary>
+        private static SavedMuzzleExpectation ExpectSavedMuzzle(YakimaTankSetupSettingsV0_8 settings, GameObject root)
+        {
+            YakimaTankWeaponSync weapon = FindProxy<YakimaTankWeaponSync>(root, true);
+            Transform mapped = settings.FirstTurret.muzzle;
+            string modelPath = AssetDatabase.GetAssetPath(settings.modelPrefab);
+            Transform assigned = mapped == null
+                ? null
+                : weapon.barrel.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => PrefabUtility.GetCorrespondingObjectFromSourceAtPath(t, modelPath) == mapped);
+            Require(mapped == null || assigned != null, "指定した砲口が、生成した砲身の下にありません。");
+
+            Vector3 position = MuzzlePosition(weapon.barrel, assigned, root.transform);
+            Require(IsMuzzleAt(weapon.muzzle, root.transform, position), "砲口の位置が、設定から求めた位置と違います。");
+            return new SavedMuzzleExpectation { BarrelPath = SiblingPath(weapon.barrel, root.transform), Position = position };
+        }
+
+        private static void InspectSavedMuzzle(string path, SavedMuzzleExpectation expected)
+        {
+            Transform root = AssetDatabase.LoadAssetAtPath<GameObject>(path).transform;
+            UdonBehaviour weapon = SavedUdon(root.gameObject, typeof(YakimaTankWeaponSync));
+            var barrel = SavedValue<Transform>(weapon, nameof(YakimaTankWeaponSync.barrel), null);
+            var muzzle = SavedValue<Transform>(weapon, nameof(YakimaTankWeaponSync.muzzle), null);
+            Require(barrel != null && SiblingPath(barrel, root) == expected.BarrelPath && muzzle != null && muzzle.parent == barrel &&
+                    IsMuzzleAt(muzzle, root, expected.Position),
+                $"保存した Prefab の武器の同期の Udon の {nameof(YakimaTankWeaponSync.muzzle)} が、砲身の子の、設定から求めた砲口の位置にありません。");
+        }
+
+        private static bool IsMuzzleAt(Transform muzzle, Transform root, Vector3 position)
+        {
+            return Vector3.Distance(root.InverseTransformPoint(muzzle.position), position) <= 1e-3f;
         }
 
         /// <summary>ルートから target までの兄弟の順番の道筋。ルートの外なら null。</summary>
