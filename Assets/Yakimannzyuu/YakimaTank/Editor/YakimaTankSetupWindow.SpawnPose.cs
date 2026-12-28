@@ -43,6 +43,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>車両を置いた・消した・シーンを替えたとき。実行中は何度も起きるので描き直さない。</summary>
         private void RepaintForScene()
         {
+            targets.MarkStale();
             if (!EditorApplication.isPlaying)
             {
                 Repaint();

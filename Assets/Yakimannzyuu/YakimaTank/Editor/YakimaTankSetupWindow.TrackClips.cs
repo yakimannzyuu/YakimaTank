@@ -111,8 +111,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             var target = new YakimaTankReferenceChoices(serialized.FindProperty(targetName),
                 candidates.Select(candidate => candidate.Renderer).ToArray(),
                 candidates.Select(candidate => candidate.BindingPath).ToArray(), TrackTargetNone);
-            using (new EditorGUILayout.HorizontalScope())
+            using (var row = new EditorGUILayout.HorizontalScope())
             {
+                RecordRow(targetName, row.rect);
                 EditorGUILayout.LabelField(YakimaTankFieldLabels.Content(targetName), new GUIContent(target.Options[target.Index]));
                 if (GUILayout.Button(new GUIContent("手順 1 で選ぶ", targetName), GUILayout.Width(100f)))
                 {

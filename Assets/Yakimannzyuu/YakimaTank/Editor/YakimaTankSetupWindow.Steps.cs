@@ -106,6 +106,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     MarkRow(property.propertyPath, row.rect);
                 }
+                else
+                {
+                    RecordRow(property.propertyPath, row.rect);
+                }
 
                 GUIContent label = YakimaTankFieldLabels.Content(property.propertyPath, property.tooltip);
                 Rect rect = EditorGUILayout.GetControlRect(true, EditorGUI.GetPropertyHeight(property.propertyType, label));
@@ -128,6 +132,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static void DrawValue(Rect rect, GUIContent label, SerializedProperty property)
         {
+            // Vector3 は、名前を付けると先頭の部品にしか付かないので、x・y・z の欄に分けて付ける。
+            if (property.propertyType != SerializedPropertyType.Vector3)
+            {
+                GUI.SetNextControlName(property.propertyPath);
+            }
+
             if (property.propertyType == SerializedPropertyType.ObjectReference)
             {
                 EditorGUI.ObjectField(rect, property, label);
@@ -145,7 +155,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     value = EditorGUI.Toggle(rect, label, property.boolValue);
                     break;
                 case SerializedPropertyType.Vector3:
-                    value = EditorGUI.Vector3Field(rect, label, property.vector3Value);
+                    value = DrawVector3(rect, label, property.vector3Value, property.propertyPath);
                     break;
                 case SerializedPropertyType.String:
                     value = EditorGUI.TextField(rect, label, property.stringValue);
@@ -160,6 +170,33 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 property.boxedValue = value;
             }
+        }
+
+        /// <summary>Vector3Field と同じ並びの x・y・z の欄。どの欄に入力しているかが分かるよう、それぞれに行の名前を付ける。</summary>
+        private static Vector3 DrawVector3(Rect rect, GUIContent label, Vector3 value, string name)
+        {
+            const float gap = 4f;
+            var line = new Rect(rect.x, rect.y, rect.width, EditorGUIUtility.singleLineHeight);
+            Rect fields = EditorGUI.PrefixLabel(line, label);
+            if (!EditorGUIUtility.wideMode)
+            {
+                fields = EditorGUI.IndentedRect(new Rect(rect.x, rect.yMax - line.height, rect.width, line.height));
+            }
+
+            float labelWidth = EditorGUIUtility.labelWidth;
+            int indent = EditorGUI.indentLevel;
+            EditorGUIUtility.labelWidth = 13f;
+            EditorGUI.indentLevel = 0;
+            float width = (fields.width - gap * 2f) / 3f;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                GUI.SetNextControlName(name);
+                value[axis] = EditorGUI.FloatField(new Rect(fields.x + (width + gap) * axis, fields.y, width, fields.height), "XYZ".Substring(axis, 1), value[axis]);
+            }
+
+            EditorGUIUtility.labelWidth = labelWidth;
+            EditorGUI.indentLevel = indent;
+            return value;
         }
 
         private void DrawEffectsStep(SerializedObject serialized)

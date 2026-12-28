@@ -32,7 +32,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private bool _revealMarked;
 
         /// <summary>手順 1 の部位の欄を描いたことがある（テストが、描かずに通っていないことを確かめる）。</summary>
-        internal bool HasDrawnParts => _parts != null;
+        internal bool HasDrawnParts { get; private set; }
 
         private void DrawModelStep(SerializedObject serialized)
         {
@@ -46,6 +46,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             UpdateParts(model, serialized.FindProperty(nameof(Settings.modelRotation)).vector3Value);
+            HasDrawnParts = true;
             DrawRebind(serialized, model);
             DrawBulk(serialized);
             EditorGUILayout.Space();
@@ -171,6 +172,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Rect rect = EditorGUI.PrefixLabel(EditorGUILayout.GetControlRect(), label);
                 Color before = GUI.color;
                 GUI.color = unresolved ? UnresolvedColor : before;
+                GUI.SetNextControlName(field);
                 if (EditorGUI.DropdownButton(rect, new GUIContent(text, text), FocusType.Keyboard))
                 {
                     OpenPicker(rect, field, AssignTo(field));
@@ -253,7 +255,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     tracks.Select(track => track.BindingPath).ToArray(), TrackTargetNone);
                 Color before = GUI.color;
                 GUI.color = options.IsUnresolved ? UnresolvedColor : before;
-                options.Assign(property, EditorGUILayout.Popup(YakimaTankFieldLabels.Content(field, property.tooltip), options.Index,
+                GUI.SetNextControlName(field);
+                options.Assign(property,EditorGUILayout.Popup(YakimaTankFieldLabels.Content(field, property.tooltip), options.Index,
                     options.Options.Select(option => new GUIContent(option)).ToArray()));
                 GUI.color = before;
                 if (GUILayout.Button("…", GUILayout.Width(24f)))
@@ -488,6 +491,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void Mark(string row)
         {
             _marked = row;
+            _selectedRow = row;
             _revealMarked = true;
             Repaint();
         }
@@ -498,6 +502,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>識別子で探した行に色を付け、初めて描くときにその位置まで送る。行の部品より先に呼ぶ。</summary>
         private void MarkRow(string field, Rect row)
         {
+            RecordRow(field, row);
             if (field != _marked || Event.current.type != EventType.Repaint)
             {
                 return;
