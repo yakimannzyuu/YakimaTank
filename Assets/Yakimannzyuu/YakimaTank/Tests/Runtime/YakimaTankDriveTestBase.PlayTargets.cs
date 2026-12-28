@@ -30,6 +30,19 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 Assert.That(window.Targets.All.Count, Is.EqualTo(2), "同じ名前の 2 台が一覧にない（判定にならない）");
                 Assert.That(window.Targets.Current.Vehicle, Is.SameAs(_vehicle));
 
+                // Play 中のスクリプトの再読込では、シリアライズされた値だけが残る。
+                UdonBehaviour other = YakimaTankRuntimeValues.FindVehicle(_other);
+                foreach (UdonBehaviour selected in new[] { other, null, _vehicle })
+                {
+                    window.SelectTarget(selected);
+                    DrawWindow(window);
+                    window.Targets.Remember();
+                    var reloaded = JsonUtility.FromJson<YakimaTankPlayTargets>(JsonUtility.ToJson(window.Targets));
+                    reloaded.Refresh(_settings, 0);
+                    Assert.That(reloaded.All.Count, Is.EqualTo(2));
+                    Assert.That(reloaded.Current?.Vehicle, Is.SameAs(selected), "再読込の後の選択");
+                }
+
                 UdonBehaviour before = _vehicle;
                 window.Respawn();
                 Assert.That(window.Messages, Has.Some.StartsWith("出し直しました"), string.Join("\n", window.Messages));
@@ -61,6 +74,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         {
             yield return Place();
             Vector3 saved = _settings.seatOffset;
+            float suspension = _settings.suspensionDistance;
             var window = ScriptableObject.CreateInstance<YakimaTankSetupWindow>();
             try
             {
@@ -92,9 +106,14 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 DrawWindow(window);
                 Assert.That(window.Output.State, Is.EqualTo(YakimaTankOutputState.Outdated));
                 Assert.That(window.SceneLines.Basis, Is.EqualTo(YakimaTankSceneBasis.Vehicle), window.SceneStatus);
+
+                _settings.suspensionDistance = suspension + 0.05f;
+                DrawWindow(window);
+                Assert.That(window.SceneLines.Basis, Is.EqualTo(YakimaTankSceneBasis.Preview), "Play で動かせない値も変わったら、車両に重ねない");
             }
             finally
             {
+                _settings.suspensionDistance = suspension;
                 _settings.seatOffset = saved;
                 window.Close();
             }

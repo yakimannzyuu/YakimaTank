@@ -33,8 +33,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         [SerializeField] private string editKey = string.Empty;
         // 未選択にしたことも控える。パスだけを控えると、消えた車両の番号を継いだ別の車両を、Play の開始や再読込で選び直す。
         [SerializeField] private bool editUnselected;
-        [NonSerialized] private string _playKey;
-        [NonSerialized] private bool? _playUnselected;
+
+        // Play 中の選択。Play 中の再読込（スクリプトの変更）で編集中の選択に戻ると、別の車両に値を書いてしまうので、これも残す。
+        [SerializeField] private string playKey = string.Empty;
+        [SerializeField] private bool playDecided;
+        [SerializeField] private bool playUnselected;
         [NonSerialized] private UdonBehaviour _vehicle;
         [NonSerialized] private bool _stale = true;
         [NonSerialized] private object _input;
@@ -65,12 +68,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private string Key
         {
-            get => EditorApplication.isPlaying && _playKey != null ? _playKey : editKey;
+            get => EditorApplication.isPlaying && !string.IsNullOrEmpty(playKey) ? playKey : editKey;
             set
             {
                 if (EditorApplication.isPlaying)
                 {
-                    _playKey = value;
+                    playKey = value;
                 }
                 else
                 {
@@ -81,12 +84,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private bool Unselected
         {
-            get => EditorApplication.isPlaying && _playUnselected != null ? _playUnselected.Value : editUnselected;
+            get => EditorApplication.isPlaying && playDecided ? playUnselected : editUnselected;
             set
             {
                 if (EditorApplication.isPlaying)
                 {
-                    _playUnselected = value;
+                    playDecided = true;
+                    playUnselected = value;
                 }
                 else
                 {
@@ -122,8 +126,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>Play の開始と終了でオブジェクトが作り直された後に、控えたパスから同じ車両を選び直す。</summary>
         internal void Reconnect()
         {
-            _playKey = null;
-            _playUnselected = null;
+            playKey = string.Empty;
+            playDecided = false;
             _vehicle = null;
             _stale = true;
         }

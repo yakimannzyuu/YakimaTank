@@ -347,7 +347,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             // 高さを固定する。マウスの下の行の理由が出入りするたびに中身がずれると、行がマウスから外れて出没を繰り返す。
-            string status = _sceneStatus + (_shownSceneProblem == null ? string.Empty : "\n" + _shownSceneProblem);
+            // 収まらない分は切れるので、欄を選ぶたびに変わる理由を先に出す（全文はツールチップ）。
+            string status = (_shownSceneProblem == null ? string.Empty : _shownSceneProblem + "\n") + _sceneStatus;
             GUIStyle style = EditorStyles.wordWrappedMiniLabel;
             EditorGUILayout.LabelField(new GUIContent(status, status), style, GUILayout.Height(style.lineHeight * (_narrow ? 4 : 3) + style.padding.vertical));
             DrawLine();

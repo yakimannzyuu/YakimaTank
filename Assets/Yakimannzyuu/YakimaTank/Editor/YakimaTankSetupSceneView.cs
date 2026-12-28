@@ -172,7 +172,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             // 1 台が塞ぐのは長さ step の 2 倍までなので、1 台につき 3 回ずらせば必ず空く。
             float step = vehicles.Max(Distance);
-            Vector3 right = vehicles[first].Rotation * Vector3.right;
+            Vector3 right = Vector3.ProjectOnPlane(vehicles[first].Rotation * Vector3.right, Vector3.up).normalized;
+            if (right == Vector3.zero)
+            {
+                right = Vector3.right;
+            }
+
             for (int count = 1; count <= vehicles.Count * 3 + 1; count++)
             {
                 position = vehicles[first].Position + right * step * count;

@@ -163,10 +163,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 仮表示は配置予定の位置に出しシーンのどの車両とも重ねない()
+        public void 仮表示は配置予定の位置に出しシーンのどの車両とも重ねない([Values(0f, 80f, 90f)] float roll)
         {
             const float Size = 4f;
-            (Vector3, Quaternion, float) At(float x, float z) => (new Vector3(x, 0f, z), Quaternion.identity, 6f);
+            (Vector3, Quaternion, float) At(float x, float z) => (new Vector3(x, 0f, z), Quaternion.Euler(0f, 0f, roll), 6f);
             Vector3 planned = _settings.placementPosition;
             (Vector3 position, Quaternion rotation) = YakimaTankSetupSceneView.PreviewPose(_settings, Vector3.zero, Size, new[] { At(100f, 0f) });
             Near(position, planned, "重ならなければ配置予定の位置");
