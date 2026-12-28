@@ -289,6 +289,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 result.Succeeded = true;
                 result.RequiresExplicitOverwrite = false;
                 transaction.Complete();
+                YakimaTankOutputRecord.Record(settings);
             }
             catch (Exception exception)
             {
@@ -423,12 +424,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static string FileHash(string assetPath)
+        /// <summary><see cref="FileHash"/> が、ファイルがないときに返す値。</summary>
+        internal const string MissingFile = "missing";
+
+        internal static string FileHash(string assetPath)
         {
             string fullPath = Path.GetFullPath(assetPath);
             if (!File.Exists(fullPath))
             {
-                return "missing";
+                return MissingFile;
             }
 
             // Unity がメタ情報などを書く最中でも妨げないよう、書き込みと削除を共有して読む。
@@ -698,7 +702,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>出力先のフォルダに作る単色材質3種のパス。</summary>
-        private static string[] MaterialPaths(string outputPrefabPath)
+        internal static string[] MaterialPaths(string outputPrefabPath)
         {
             string folder = Path.GetDirectoryName(outputPrefabPath)?.Replace(Path.DirectorySeparatorChar, '/');
             return new[] { ShellMaterialName, HealthBackMaterialName, HealthFillMaterialName }

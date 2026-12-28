@@ -26,7 +26,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void UpdateDiagnostics()
         {
             string json = EditorJsonUtility.ToJson(settings);
-            if (_diagnosticsSettings == settings && _diagnosticsJson == json)
+            if (_diagnosticsSettings == settings && _diagnosticsJson == json && _outputVersion == YakimaTankOutputRecord.Version)
             {
                 return;
             }
@@ -34,13 +34,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _diagnosticsSettings = settings;
             _diagnosticsJson = json;
             _diagnostics = YakimaTankDiagnosticNavigation.Collect(settings);
+            _outputVersion = YakimaTankOutputRecord.Version;
+            _output = YakimaTankOutputRecord.Evaluate(settings);
         }
 
         /// <summary>Inspector などでの変更は、このウィンドウを描き直さない。変わったときだけ描き直して検証に回す。</summary>
         private void OnInspectorUpdate()
         {
             int count = settings == null ? 0 : EditorUtility.GetDirtyCount(settings);
-            if (count != _dirtyCount)
+            if (count != _dirtyCount || (settings != null && _outputVersion != YakimaTankOutputRecord.Version))
             {
                 _dirtyCount = count;
                 Repaint();

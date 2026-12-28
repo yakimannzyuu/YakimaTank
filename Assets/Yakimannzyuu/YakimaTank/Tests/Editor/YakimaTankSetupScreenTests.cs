@@ -471,6 +471,36 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             });
         }
 
+        [Test]
+        public void 生成の前に設定の保存と作る側の履帯クリップを示し選択と割当に合わせて変わる()
+        {
+            Settings settings = _workspace.CreateSettings(AddTrackShapes(_model));
+            string left = System.IO.Path.GetFileName(YakimaTankTrackClipAssets.ClipPathFor(settings, Sides.Left));
+            string right = System.IO.Path.GetFileName(YakimaTankTrackClipAssets.ClipPathFor(settings, Sides.Right));
+            WithWindow(settings, (window, serialized) =>
+            {
+                window.ShowPopup();
+                window.SendEvent(new Event { type = EventType.Layout });
+                Assert.That(window.GenerateNote, Does.Contain("設定アセットも保存").And.Contain(left).And.Contain(right));
+
+                settings.rightTrackClip = _workspace.CreateTrackClip("HandMade", 1f,
+                    TestWorkspace.TrackShape(TestWorkspace.GeneratedRightTrackPath, "toward"));
+                window.SendEvent(new Event { type = EventType.Layout });
+                Assert.That(window.GenerateNote, Does.Contain(left).And.Not.Contain(right), "割当済みの側は作らない");
+
+                serialized.Update();
+                serialized.FindProperty("leftTrackChoice").managedReferenceValue = new YakimaTankTrackClipChoice();
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                window.SendEvent(new Event { type = EventType.Layout });
+                Assert.That(window.GenerateNote, Does.Contain("新しく作りません"));
+
+                settings.body = null;
+                window.SendEvent(new Event { type = EventType.Layout });
+                Assert.That(window.CanGenerate, Is.False);
+                Assert.That(window.GenerateNote, Is.Null);
+            });
+        }
+
         private GameObject AddTrackShapes(GameObject model)
         {
             Mesh mesh = _workspace.CreateShapeMesh(model.name + "TrackMesh", "toward");
