@@ -11,7 +11,7 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）・Output.cs（出力の状態と配置）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -85,6 +85,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (Event.current.type == EventType.Layout)
             {
                 UpdateDiagnostics();
+                UpdateGenerateNote();
+                UpdateUnsaved();
             }
 
             var serialized = new SerializedObject(settings);
@@ -266,6 +268,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             DrawLine();
             DrawMessages();
             DrawDiagnosticSummary();
+            DrawOutputSummary();
             using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
             {
                 using (new EditorGUILayout.HorizontalScope())
@@ -429,21 +432,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
+            bool dirty = EditorUtility.IsDirty(settings);
+            var clips = (settings.leftTrackClip, settings.rightTrackClip);
+            string path = settings.outputPrefabPath;
+            Dictionary<string, string> before = YakimaTankSetupService.MaterialPaths(path)
+                .Prepend(YakimaTankTrackDisplay.ControllerPath(path)).Prepend(path)
+                .ToDictionary(item => item, YakimaTankSetupService.FileHash);
             SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right,
                 confirmation, out List<string> trackMessages);
-            Show(result);
-            _messages.AddRange(trackMessages);
-        }
-
-        private void DrawPlace()
-        {
-            if (GUILayout.Button("今のシーンに配置・更新"))
-            {
-                PlacementResult placement = YakimaTankScenePlacement.Place(settings, EditorSceneManager.GetActiveScene());
-                _messages.Clear();
-                _messages.Add(placement.Succeeded ? "配置：" + string.Join(" / ", placement.Changes) : "Error 配置：" + placement.Error);
-                _messages.AddRange(placement.Conflicts.Select(c => "Error " + c));
-            }
+            bool wroteFirst = dirty && !EditorUtility.IsDirty(settings) || clips != (settings.leftTrackClip, settings.rightTrackClip);
+            ShowGenerated(result, trackMessages, wroteFirst, before);
         }
 
         /// <summary>シーンの車両の一覧の状態。手で置いた車両を入れるときと、一覧が古いときに更新する。</summary>
@@ -475,19 +473,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _messages.AddRange(diagnostics.Select(d => string.IsNullOrEmpty(d.Field)
                 ? $"{d.Severity} {d.Message}"
                 : $"{d.Severity} {YakimaTankFieldLabels.Label(d.Field)}: {d.Message}"));
-        }
-
-        private void Show(SetupResult result)
-        {
-            _messages.Clear();
-            AddDiagnosticMessages(result.Diagnostics);
-            if (!result.Succeeded)
-            {
-                _messages.Add("Error 生成：" + result.Error + (result.RestoredPrevious ? "（前の成果物に戻しました）" : string.Empty));
-                return;
-            }
-
-            _messages.Add($"生成：{result.OutputPath}\n作った：{string.Join(", ", result.Created)}\n更新した：{string.Join(", ", result.Updated)}\n消した：{string.Join(", ", result.Removed)}");
         }
 
         private void DrawPlayTuning()

@@ -529,6 +529,15 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         /// </summary>
         public void Dispose()
         {
+            // 生成の記録は Library にあり、設定アセットを消しても残る。
+            foreach (string guid in AssetDatabase.FindAssets("t:" + nameof(YakimaTankSetupSettingsV0_8), new[] { Folder }))
+            {
+                if (File.Exists(YakimaTankOutputRecord.PathFor(guid)))
+                {
+                    File.Delete(YakimaTankOutputRecord.PathFor(guid));
+                }
+            }
+
             AssetDatabase.DeleteAsset(Folder);
         }
 

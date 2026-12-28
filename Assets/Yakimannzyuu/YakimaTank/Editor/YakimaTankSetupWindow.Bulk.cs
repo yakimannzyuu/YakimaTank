@@ -38,6 +38,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _bulkJson = null;
             _rebindJson = null;
             _diagnosticsJson = null;
+            _generateNoteInput = null;
         }
 
         internal void OnProjectChange()

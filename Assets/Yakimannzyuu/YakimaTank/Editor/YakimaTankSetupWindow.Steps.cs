@@ -206,12 +206,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             // 一覧は入力欄より下に置く。上で件数が変わると、入力中の出力先からフォーカスが外れる。
             DrawDiagnosticList();
+            DrawOutputState();
             if (GUILayout.Button(new GUIContent("生成の予定を見る", "「生成」で作る・更新する・消すファイルを、何も書かずに下の帯へ出します。")))
             {
                 serialized.ApplyModifiedProperties();
                 ShowPlan();
             }
 
+            DrawPlacementState();
             DrawRegistry();
         }
     }
