@@ -604,6 +604,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Scene scene = TestWorkspace.OpenEmptyScene();
             PlacementResult placed = YakimaTankScenePlacement.Place(_settings, scene);
             Assert.That(placed.Succeeded, Is.True, placed.Error);
+
+            // 確定を Unity に任せると、配置の Undo の記録が保存の後に確定し、描画がシーンを変えたように見えることがある。
+            Undo.FlushUndoRecordObjects();
             Assert.That(EditorSceneManager.SaveScene(scene, _workspace.Folder + "/SceneView.unity"), Is.True);
             return scene;
         }
