@@ -67,6 +67,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>
         /// 生成の前に、左右のクリップが使えるかを元のモデルのまま調べる。使えない側だけを、生成と同じ文の Warning にする。
         /// 生成と同じ解決を使い、生成車両の `Model` に当たる所だけを元のモデルのルートに読み替える（検証のたびに車両を組み立てないため）。
+        /// そのため `Model` の外を動かすクリップだけは、外の部位を見分けられず「パスを 1 つに決められない」の文になる。
         /// </summary>
         internal static List<SetupDiagnostic> Diagnose(YakimaTankSetupSettingsV0_8 settings)
         {

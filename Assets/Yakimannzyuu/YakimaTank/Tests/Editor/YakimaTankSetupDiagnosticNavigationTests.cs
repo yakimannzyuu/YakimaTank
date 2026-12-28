@@ -323,6 +323,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 window.ShowPopup();
                 window.position = new Rect(0f, 0f, 479f, 700f);
+                Assert.That(YakimaTankSetupWindow.IsNarrow(window.position.width), Is.True, "手順をポップアップに畳む幅");
                 Draw(window);
                 IReadOnlyList<YakimaTankDiagnosticEntry> first = window.Diagnostics;
                 Assert.That(first.Select(entry => entry.Diagnostic.Field), Is.EqualTo(new[] { "mass" }));
@@ -357,6 +358,32 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Select(window, other);
                 Draw(window);
                 Assert.That(window.Diagnostics, Is.Empty, "設定を選び直した");
+            });
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void 設定の値が同じでもウィンドウに戻るかアセットが変わると検証し直す(bool focus)
+        {
+            WithWindow(_settings, window =>
+            {
+                window.ShowPopup();
+                Draw(window);
+                Assert.That(window.CanGenerate, Is.True);
+
+                YakimaTankSetupValidator.LayerLookupForTests = name => -1;
+                if (focus)
+                {
+                    window.OnFocus();
+                }
+                else
+                {
+                    window.OnProjectChange();
+                }
+
+                Draw(window);
+                Assert.That(window.Diagnostics.Count, Is.EqualTo(1));
+                Assert.That(window.CanGenerate, Is.False);
             });
         }
 

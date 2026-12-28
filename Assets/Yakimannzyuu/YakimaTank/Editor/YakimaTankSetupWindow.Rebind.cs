@@ -59,7 +59,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 EditorGUILayout.LabelField($"差し替えで確認する項目（{_rebind.Items.Count}）", EditorStyles.boldLabel);
                 EditorGUILayout.LabelField($"今のモデル「{model.name}」の外を指す参照です。個別に選ぶ {others.Length} 件 ／ 一致候補 {matches.Length} 件。反映するまで設定は変わりません。" +
-                    "数値・配列の順・履帯のクリップ・音・演出の Prefab・出力先・配置はそのまま残します。履帯のクリップが今のモデルで使えるかは、生成のときに確かめます。", EditorStyles.wordWrappedMiniLabel);
+                    "数値・配列の順・履帯のクリップ・音・演出の Prefab・出力先・配置はそのまま残します。今のモデルで使えない履帯のクリップは、手順 6 に Warning が出ます。", EditorStyles.wordWrappedMiniLabel);
                 foreach (YakimaTankRebindItem item in others)
                 {
                     DrawRebindItem(serialized, item);
