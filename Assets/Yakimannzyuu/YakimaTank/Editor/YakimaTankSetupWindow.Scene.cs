@@ -75,6 +75,21 @@ namespace Yakimannzyuu.YakimaTank.Editor
             TakeScene();
             SceneView.duringSceneGui += OnSceneGui;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
+
+            // 再読込の途中では、シーンと U# の部品がまだ揃っていないことがある。
+            EditorApplication.delayCall += ResolveTarget;
+        }
+
+        /// <summary>
+        /// 控えたパスから、対象の車両を選び直す。次に描くときまで待つと、画面が隠れている間に選んだ車両が消えたとき、
+        /// 番号を継いだ別の車両を選んでしまう。
+        /// </summary>
+        private void ResolveTarget()
+        {
+            if (this != null && settings != null)
+            {
+                targets.Refresh(settings, _outputVersion);
+            }
         }
 
         private void DisconnectScene()
@@ -82,6 +97,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             targets.Remember();
             SceneView.duringSceneGui -= OnSceneGui;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+            EditorApplication.delayCall -= ResolveTarget;
             if (s_sceneOwner == this)
             {
                 s_sceneOwner = null;
@@ -113,7 +129,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             SceneView.RepaintAll();
         }
 
-        private void OnPlayModeChanged(PlayModeStateChange change)
+        internal void OnPlayModeChanged(PlayModeStateChange change)
         {
             if (change == PlayModeStateChange.ExitingEditMode)
             {
@@ -122,6 +138,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             else if (change == PlayModeStateChange.EnteredPlayMode || change == PlayModeStateChange.EnteredEditMode)
             {
                 targets.Reconnect();
+                ResolveTarget();
             }
 
             _shapeInput = null;

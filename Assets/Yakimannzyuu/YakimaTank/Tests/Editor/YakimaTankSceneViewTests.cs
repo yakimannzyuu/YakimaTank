@@ -330,6 +330,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                     Near(matrix.MultiplyPoint3x4(line.Center), vehicle.TransformPoint(line.Center), line.Label);
                 }
 
+                // 描画が誤って Undo に記録しても、確定するまではシーンの変更に出ない。
+                Undo.FlushUndoRecordObjects();
                 Assert.That(scene.isDirty, Is.False);
                 Assert.That(EditorUtility.GetDirtyCount(_settings), Is.EqualTo(dirty));
                 Assert.That(files.Select(TestWorkspace.Hash), Is.EqualTo(hashes));
@@ -505,6 +507,26 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Draw(window);
                 Assert.That(window.Targets.Current, Is.Null);
                 Assert.That(window.SceneLines.Basis, Is.EqualTo(Basis.Preview));
+            });
+        }
+
+        [Test]
+        public void Playを抜けた後に画面を描く前に選んだ車両が消えても番号を継いだ車両へ移さない()
+        {
+            Scene scene = GenerateAndPlace();
+            UdonBehaviour[] same = Enumerable.Range(0, 3)
+                .Select(_ => YakimaTankRuntimeValues.FindVehicle((GameObject)PrefabUtility.InstantiatePrefab(Prefab(), scene))).ToArray();
+            WithWindow(YakimaTankSetupStep.Model, Tall, window =>
+            {
+                Draw(window);
+                window.SelectTarget(same[0]);
+                Draw(window);
+                string key = window.Targets.Current.Key;
+                window.OnPlayModeChanged(PlayModeStateChange.EnteredEditMode);
+                Object.DestroyImmediate(same[0].gameObject);
+                Draw(window);
+                Assert.That(window.Targets.All.Single(target => target.Vehicle == same[1]).Key, Is.EqualTo(key), "前提：消えた車両のパスを、残った車両が継ぐ");
+                Assert.That(window.Targets.Current, Is.Null);
             });
         }
 
