@@ -198,10 +198,21 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 .Where(path => !string.IsNullOrEmpty(path))
                 .Distinct()
                 .ToArray();
+
+            // 出力は別に控える。素材に自分の出力を割り当てた設定で、同じパスを二重に入れない。
             return AssetDatabase.GetDependencies(assigned, true)
-                .Where(path => ReadTypes.Contains(AssetDatabase.GetMainAssetTypeAtPath(path)))
+                .Where(IsRead)
                 .Union(assigned)
+                .Except(new[] { settings.outputPrefabPath, YakimaTankTrackDisplay.ControllerPath(settings.outputPrefabPath) })
                 .OrderBy(path => path, StringComparer.Ordinal);
+        }
+
+        private static bool IsRead(string path)
+        {
+            Type type = AssetDatabase.GetMainAssetTypeAtPath(path);
+            return ReadTypes.Contains(type) ||
+                   // メッシュをまとめるツールは、自分のデータのアセットの中にメッシュを入れることがある。
+                   (typeof(ScriptableObject).IsAssignableFrom(type) && AssetDatabase.LoadAllAssetsAtPath(path).Any(asset => asset is Mesh));
         }
 
         /// <summary>素材のファイルと、取り込みの設定（.meta。大きさの倍率などで形が変わる）の中身。</summary>

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
+using UnityEditorInternal;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -17,6 +18,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private int _outputVersion;
         private string _generateNote;
         private object _generateNoteInput;
+        private string[] _unsaved = new string[0];
+        private object _unsavedInput;
 
         /// <summary>今見せている、出力 Prefab の状態。</summary>
         internal YakimaTankOutputStatus Output => _output;
@@ -48,19 +51,62 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 case YakimaTankOutputState.Current: return "現設定で生成済み";
                 case YakimaTankOutputState.NotGenerated: return "未生成";
                 case YakimaTankOutputState.Unverified: return "照合未確認";
-                default:
-                    // 名前の表の順（モデルが先頭）に並べる。モデルを替えると部位も全部変わるので、元の原因を先に見せる。
-                    List<string> order = YakimaTankFieldLabels.Fields.Select(field => field.Name).ToList();
-                    string[] names = output.Changes
-                        .OrderBy(name => order.Contains(name) ? order.IndexOf(name) : int.MaxValue)
-                        .Select(YakimaTankFieldLabels.Label).ToArray();
-                    string rest = names.Length > MaxShownChanges ? $" ほか {names.Length - MaxShownChanges} 件" : string.Empty;
-                    return $"変更後・再生成が必要（変わったもの：{string.Join("、", names.Take(MaxShownChanges))}{rest}）";
+                default: return $"変更後・再生成が必要（変わったもの：{Names(output.Changes)}）";
             }
         }
 
+        private static string Names(IEnumerable<string> changes)
+        {
+            // 名前の表の順（モデルが先頭）に並べる。モデルを替えると部位も全部変わるので、元の原因を先に見せる。
+            List<string> order = YakimaTankFieldLabels.Fields.Select(field => field.Name).ToList();
+            string[] names = changes
+                .OrderBy(name => order.Contains(name) ? order.IndexOf(name) : int.MaxValue)
+                .Select(YakimaTankFieldLabels.Label).ToArray();
+            string rest = names.Length > MaxShownChanges ? $" ほか {names.Length - MaxShownChanges} 件" : string.Empty;
+            return string.Join("、", names.Take(MaxShownChanges)) + rest;
+        }
+
         /// <summary>「生成」を押す前に見せる、一緒に保存・作成するもの。Error で生成できないときは null。</summary>
-        internal string GenerateNote => _generateNote;
+        internal string GenerateNote => _generateNote == null ? null
+            : $"生成すると、設定アセットも保存します（未保存の変更：{(_unsaved.Length == 0 ? "なし" : Names(_unsaved))}）。{_generateNote}";
+
+        /// <summary>「生成」が一緒に保存する、まだファイルに入っていない項目を調べる。</summary>
+        private void UpdateUnsaved()
+        {
+            var input = (settings, EditorUtility.IsDirty(settings), EditorUtility.GetDirtyCount(settings));
+            if (input.Equals(_unsavedInput))
+            {
+                return;
+            }
+
+            _unsavedInput = input;
+            _unsaved = EditorUtility.IsDirty(settings) ? UnsavedFields(settings) : new string[0];
+        }
+
+        private static string[] UnsavedFields(YakimaTankSetupSettingsV0_8 settings)
+        {
+            // AssetDatabase から読むとメモリの設定が返るので、ファイルの中身を別に読む。
+            Object[] loaded = InternalEditorUtility.LoadSerializedFileAndForget(AssetDatabase.GetAssetPath(settings));
+            try
+            {
+                YakimaTankSetupSettingsV0_8 stored = loaded.OfType<YakimaTankSetupSettingsV0_8>().FirstOrDefault();
+                if (stored == null)
+                {
+                    return new string[0];
+                }
+
+                IReadOnlyDictionary<string, string> before = YakimaTankSetupService.SettingsFingerprint(stored);
+                return YakimaTankSetupService.SettingsFingerprint(settings)
+                    .Where(pair => before[pair.Key] != pair.Value).Select(pair => pair.Key).ToArray();
+            }
+            finally
+            {
+                foreach (Object item in loaded)
+                {
+                    DestroyImmediate(item);
+                }
+            }
+        }
 
         /// <summary>計画は検証を何度も流す。数値をドラッグする間に作り直さないよう、履帯に関わる入力が変わったときだけ求める。</summary>
         private void UpdateGenerateNote()
@@ -82,7 +128,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
             string[] created = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right).FrontStageWrites
                 .Where(change => change.Target == YakimaTankGenerationTargetKind.TrackClip).Select(change => change.Path).ToArray();
-            _generateNote = "生成すると、設定アセットも保存します。履帯のクリップ：" +
+            _generateNote = "履帯のクリップ：" +
                             (created.Length == 0 ? "新しく作りません。" : $"作って割り当てます（{string.Join("、", created.Select(System.IO.Path.GetFileName))}）。");
         }
 
@@ -95,16 +141,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
                                        (problem == null ? string.Empty : "。配置・更新できません。" + problem), EditorStyles.wordWrappedLabel);
             if (_generateNote != null)
             {
-                EditorGUILayout.LabelField(_generateNote, EditorStyles.wordWrappedMiniLabel);
+                EditorGUILayout.LabelField(GenerateNote, EditorStyles.wordWrappedMiniLabel);
             }
         }
 
-        private string PlacementText(Scene scene)
+        internal string PlacementText(Scene scene)
         {
             string place = $"シーン「{SceneName(scene)}」に";
             return FindContainer(scene) == null ? place + "未配置"
+                : !HasPlacedOutput(scene) ? place + "配置の入れ物はあるが、今の出力 Prefab の車両はない"
                 : _output.State == YakimaTankOutputState.Current ? place + "配置済み"
                 : place + "配置済み（今の設定の結果とは限りません）";
+        }
+
+        /// <summary>入れ物の中の車両が、今の出力 Prefab から置いたものか。出力先を変えた後は、前の Prefab の車両が残る。</summary>
+        private bool HasPlacedOutput(Scene scene)
+        {
+            Transform container = FindContainer(scene);
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(settings.outputPrefabPath);
+            return container != null && prefab != null && YakimaTankScenePlacement.FindVehicleInstance(container, prefab) != null;
         }
 
         private static string SceneName(Scene scene)
@@ -195,10 +250,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Transform container = FindContainer(scene);
             string where = container == null ? string.Empty : $"{YakimaTankScenePlacement.RootName}/{container.name}：";
             _messages.AddRange(placement.Conflicts.Select(conflict => $"Error 競合：{where}{conflict}"));
+            if (placement.Changes.Count > 0)
+            {
+                // 初回の位置と配置 ID は、置く前に設定へ保存している。
+                _messages.Add("失敗の前に済んだこと（戻していません）：" + string.Join(" / ", placement.Changes));
+            }
         }
 
         /// <summary>生成の結果を、素材・車両・配置に分けて出す。before は生成の前の出力の中身。</summary>
-        private void ShowGenerated(SetupResult result, IEnumerable<string> trackMessages, bool savedSettings, IReadOnlyDictionary<string, string> before)
+        private void ShowGenerated(SetupResult result, IEnumerable<string> trackMessages, bool wroteFirst, IReadOnlyDictionary<string, string> before)
         {
             _messages.Clear();
             AddDiagnosticMessages(result.Diagnostics);
@@ -207,7 +267,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (result.Succeeded)
             {
                 _messages.Add($"車両：生成しました（{result.OutputPath}）\n作った：{string.Join(", ", result.Created)}\n更新した：{string.Join(", ", result.Updated)}\n消した：{string.Join(", ", result.Removed)}");
-                _messages.Add("配置：この操作では置いていません。前に置いた車両には、Prefab の変更が自動で入ります。");
+                _messages.Add("配置：この操作では置いていません。" +
+                              (HasPlacedOutput(EditorSceneManager.GetActiveScene()) ? "今のシーンに置いてある車両には、Prefab の変更が自動で入ります。" : string.Empty));
                 return;
             }
 
@@ -222,7 +283,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 _messages.Add("Error 前の状態に戻っていない出力：" + string.Join(", ", different));
             }
 
-            if (savedSettings || tracks.Length > 0)
+            if (wroteFirst)
             {
                 _messages.Add("設定の保存と履帯のクリップの結果は、車両の生成に失敗しても戻しません。");
             }

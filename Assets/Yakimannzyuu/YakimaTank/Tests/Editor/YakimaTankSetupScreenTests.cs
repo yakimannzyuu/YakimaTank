@@ -481,7 +481,16 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             {
                 window.ShowPopup();
                 window.SendEvent(new Event { type = EventType.Layout });
-                Assert.That(window.GenerateNote, Does.Contain("設定アセットも保存").And.Contain(left).And.Contain(right));
+                Assert.That(window.GenerateNote, Does.Contain("設定アセットも保存").And.Contain("未保存の変更：なし").And.Contain(left).And.Contain(right));
+
+                Undo.RecordObject(settings, "質量");
+                settings.mass += 1f;
+                EditorUtility.SetDirty(settings);
+                window.SendEvent(new Event { type = EventType.Layout });
+                Assert.That(window.GenerateNote, Does.Contain($"未保存の変更：{YakimaTankFieldLabels.Label("mass")}）"));
+                TestWorkspace.Save(settings);
+                window.SendEvent(new Event { type = EventType.Layout });
+                Assert.That(window.GenerateNote, Does.Contain("未保存の変更：なし"));
 
                 settings.rightTrackClip = _workspace.CreateTrackClip("HandMade", 1f,
                     TestWorkspace.TrackShape(TestWorkspace.GeneratedRightTrackPath, "toward"));

@@ -86,6 +86,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 UpdateDiagnostics();
                 UpdateGenerateNote();
+                UpdateUnsaved();
             }
 
             var serialized = new SerializedObject(settings);
@@ -432,13 +433,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             bool dirty = EditorUtility.IsDirty(settings);
+            var clips = (settings.leftTrackClip, settings.rightTrackClip);
             string path = settings.outputPrefabPath;
             Dictionary<string, string> before = YakimaTankSetupService.MaterialPaths(path)
                 .Prepend(YakimaTankTrackDisplay.ControllerPath(path)).Prepend(path)
                 .ToDictionary(item => item, YakimaTankSetupService.FileHash);
             SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right,
                 confirmation, out List<string> trackMessages);
-            ShowGenerated(result, trackMessages, dirty && !EditorUtility.IsDirty(settings), before);
+            bool wroteFirst = dirty && !EditorUtility.IsDirty(settings) || clips != (settings.leftTrackClip, settings.rightTrackClip);
+            ShowGenerated(result, trackMessages, wroteFirst, before);
         }
 
         /// <summary>シーンの車両の一覧の状態。手で置いた車両を入れるときと、一覧が古いときに更新する。</summary>

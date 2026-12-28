@@ -3,6 +3,7 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using UdonSharpEditor;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
@@ -240,6 +241,70 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 中身が同じでも出力の対応の記録がほかの設定のものなら照合未確認にする()
+        {
+            Generate();
+            Settings other = _workspace.CreateSettings(_model, "Other");
+
+            YakimaTankGenerationPlan.RecordAdoption(_settings.outputPrefabPath, other);
+
+            Assert.That(StateNow(), Is.EqualTo(State.Unverified));
+        }
+
+        [Test]
+        public void 出力先を変えて生成すると前の出力の車両を今の出力の配置済みとして示さない()
+        {
+            Generate();
+            YakimaTankScenePlacement.Place(_settings, _scene);
+            WithWindow(window =>
+            {
+                Draw(window);
+                Assert.That(window.PlacementText(_scene), Does.EndWith("配置済み"));
+
+                _settings.outputPrefabPath = _workspace.Folder + "/Moved.prefab";
+                window.Generate();
+                Draw(window);
+
+                Assert.That(window.Output.State, Is.EqualTo(State.Current));
+                Assert.That(window.Messages, Has.None.Contains("自動で入ります"));
+                Assert.That(window.PlacementText(_scene), Does.Contain("今の出力 Prefab の車両はない"));
+            });
+        }
+
+        [Test]
+        public void 描いた後に素材だけが変わっても押した時点で気づいて配置しない()
+        {
+            Generate();
+            WithWindow(window =>
+            {
+                Draw(window);
+                Assert.That(window.CanPlace, Is.True);
+                TestWorkspace.EditModel(_model, root => root.Find("Hull").localScale *= 1.1f);
+
+                window.Place();
+
+                Assert.That(window.Messages.Single(), Does.StartWith("Error 配置"));
+                Assert.That(YakimaTankSceneRegistry.FindVehicles(_scene), Is.Empty);
+            });
+        }
+
+        [Test]
+        public void 初回の配置が一覧の確かめで失敗しても設定に保存した位置を示す()
+        {
+            Generate();
+            UdonSharpUndo.AddComponent<YakimaTankVehicleRegistry>(new GameObject("Registry"));
+            UdonSharpUndo.AddComponent<YakimaTankVehicleRegistry>(new GameObject("ExtraRegistry"));
+            WithWindow(window =>
+            {
+                window.Place();
+
+                Assert.That(window.Messages[0], Does.StartWith("Error 配置"));
+                Assert.That(_settings.hasPlacement, Is.True, "前提：失敗の前に設定へ保存した");
+                Assert.That(window.Messages, Has.Some.StartsWith("失敗の前に済んだこと").And.Some.Contains("初回の位置を決めて設定に保存した"));
+            });
+        }
+
+        [Test]
         public void 保存後に失敗すると前の出力と配置を保ち前の出力のまま残ったものを示して配置を止める()
         {
             Generate();
@@ -292,7 +357,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
                 Assert.That(window.Messages.Single(message => message.StartsWith("Error 前の状態に戻っていない出力：")), Does.EndWith(output));
                 Assert.That(window.Messages.Single(message => message.StartsWith("前のまま残っている出力：")), Does.Not.Contain(output));
+
+                // 設定を生成のときの値に戻しても、変わった出力だけで止まること。
+                _settings.mass -= 1f;
                 Draw(window);
+                Assert.That(window.Output.Changes, Does.Contain(output).And.Not.Contain("mass"));
                 Assert.That(window.CanPlace, Is.False);
             });
         }
