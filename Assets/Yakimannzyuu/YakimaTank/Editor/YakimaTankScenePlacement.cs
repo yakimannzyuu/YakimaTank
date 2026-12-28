@@ -839,18 +839,61 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
             else
             {
-                if (Vector3.Distance(container.position, position) > PositionTolerance)
+                if (IsPositionMoved(container, position))
                 {
                     conflicts.Add($"入れ物の位置 {container.position} が、設定の位置 {position} と違います。");
                 }
 
-                if (Quaternion.Angle(container.rotation, Quaternion.Euler(rotation)) > AngleTolerance)
+                if (IsRotationMoved(container, rotation))
                 {
                     conflicts.Add($"入れ物の向き {container.eulerAngles} が、設定の向き {rotation} と違います。");
                 }
             }
 
             CheckContainer(container, prefab, conflicts);
+        }
+
+        private static bool IsPositionMoved(Transform container, Vector3 position)
+        {
+            return Vector3.Distance(container.position, position) > PositionTolerance;
+        }
+
+        private static bool IsRotationMoved(Transform container, Vector3 rotation)
+        {
+            return Quaternion.Angle(container.rotation, Quaternion.Euler(rotation)) > AngleTolerance;
+        }
+
+        /// <summary>入れ物の位置か向きが、設定の配置の位置と違うか（設定に位置がないときも）。true の間は <see cref="Place"/> が競合で止まる。</summary>
+        internal static bool IsContainerMoved(YakimaTankSetupSettingsV0_8 settings, Transform container)
+        {
+            return !settings.hasPlacement || IsPositionMoved(container, settings.placementPosition) || IsRotationMoved(container, settings.placementRotation);
+        }
+
+        /// <summary>
+        /// 利用者が動かした入れ物の今の位置と向きを、設定の配置の位置にする。できなければ理由を返す。シーンと配置 ID は変えない。
+        /// <see cref="Place"/> の中で自動ではしない。うっかり動かした車両の位置まで、意図した配置として残してしまうため。
+        /// </summary>
+        internal static string AdoptContainerPose(YakimaTankSetupSettingsV0_8 settings, Transform container)
+        {
+            string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(settings);
+            if (unsupported != null)
+            {
+                return unsupported;
+            }
+
+            // 設定に未保存の編集があるときは保存しない。頼まれていない編集まで一緒にファイルへ入るため。
+            bool hadUnsaved = EditorUtility.IsDirty(settings);
+            Undo.RecordObject(settings, "YakimaTank の配置の位置");
+            settings.hasPlacement = true;
+            settings.placementPosition = container.position;
+            settings.placementRotation = container.eulerAngles;
+            EditorUtility.SetDirty(settings);
+            if (!hadUnsaved)
+            {
+                AssetDatabase.SaveAssetIfDirty(settings);
+            }
+
+            return null;
         }
 
         /// <summary>

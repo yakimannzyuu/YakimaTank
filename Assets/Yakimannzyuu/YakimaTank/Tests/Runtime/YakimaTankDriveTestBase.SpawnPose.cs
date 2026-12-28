@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -34,6 +35,21 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             clone.transform.SetParent(null, true);
             Object.Destroy(holder);
             return clone;
+        }
+
+        [UnityTest]
+        public IEnumerator 実行中は車両が動いていても開始姿勢を記録せずずれとしても数えない()
+        {
+            yield return Place();
+            YakimaTankVehicle vehicle = YakimaTankSceneRegistry.FindVehicles(_vehicleRoot.scene).Single().vehicle;
+            object udonBefore = _vehicle.GetProgramVariable(nameof(YakimaTankVehicle.spawnPosition));
+            var before = (vehicle.hasSpawnPose, vehicle.spawnPosition, vehicle.spawnRotation);
+            _vehicleRoot.transform.position += new Vector3(5f, 0f, 5f);
+
+            Assert.That(YakimaTankSceneRegistry.RecordSpawnPoses(_vehicleRoot.scene), Is.Empty);
+            Assert.That((vehicle.hasSpawnPose, vehicle.spawnPosition, vehicle.spawnRotation), Is.EqualTo(before));
+            Assert.That(_vehicle.GetProgramVariable(nameof(YakimaTankVehicle.spawnPosition)), Is.EqualTo(udonBefore));
+            Assert.That(YakimaTankSceneRegistry.SpawnPoses(_vehicleRoot.scene).Single().State, Is.Not.EqualTo(YakimaTankSpawnPoseState.Moved));
         }
 
         [UnityTest]

@@ -38,11 +38,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _output = YakimaTankOutputRecord.Evaluate(settings);
         }
 
-        /// <summary>Inspector などでの変更は、このウィンドウを描き直さない。変わったときだけ描き直して検証に回す。</summary>
+        /// <summary>Inspector などでの変更と、Scene で車両を動かしたことは、このウィンドウを描き直さない。変わったときだけ描き直して検証に回す。</summary>
         private void OnInspectorUpdate()
         {
             int count = settings == null ? 0 : EditorUtility.GetDirtyCount(settings);
-            if (count != _dirtyCount || (settings != null && _outputVersion != YakimaTankOutputRecord.Version))
+            if (count != _dirtyCount || (settings != null && _outputVersion != YakimaTankOutputRecord.Version) || HasShownVehicleMoved())
             {
                 _dirtyCount = count;
                 Repaint();
