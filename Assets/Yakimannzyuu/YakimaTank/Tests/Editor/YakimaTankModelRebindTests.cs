@@ -111,7 +111,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankModelRebind.Apply(plan), Is.Null);
 
             Assert.That(settings.rightWheels[2], Is.SameAs(old));
-            Assert.That(YakimaTankModelRebind.GenerationProblem(settings), Is.Not.Null);
+            Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.True);
 
             YakimaTankModelRebind rest = YakimaTankModelRebind.Create(settings);
             Transform chosen = TestWorkspace.Children(_b.transform.Find("Right")).Last();
@@ -119,7 +119,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(rest.Pick("rightWheels[2]", chosen), Is.Null);
             Assert.That(YakimaTankModelRebind.Apply(rest), Is.Null);
             Assert.That(settings.rightWheels[2], Is.SameAs(chosen));
-            Assert.That(YakimaTankModelRebind.GenerationProblem(settings), Is.Null);
+            Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False);
 
             Undo.PerformUndo();
             Assert.That(settings.rightWheels[2], Is.SameAs(old), "2 回目の確定だけが戻る");
@@ -329,21 +329,6 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             AssertNotWritten(settings, plan);
         }
 
-        [TestCase("leftExtraWheels")]
-        [TestCase("rightTrackTarget")]
-        [TestCase("armorZones")]
-        public void 共通の検証が見ない任意の欄の旧参照も生成を止める理由になる(string field)
-        {
-            Settings settings = PlainSettings();
-            Assert.That(YakimaTankModelRebind.GenerationProblem(settings), Is.Null);
-            settings.leftExtraWheels = field == "leftExtraWheels" ? new[] { _b.transform.Find("LeftExtra") } : new Transform[0];
-            settings.rightTrackTarget = field == "rightTrackTarget" ? _b.transform.Find(TestWorkspace.RightTrackPath).GetComponent<SkinnedMeshRenderer>() : null;
-            settings.armorZones = field == "armorZones" ? new[] { new YakimaTankArmorZone { part = _b.transform.Find("Hull") } } : new YakimaTankArmorZone[0];
-
-            Assert.That(YakimaTankModelRebind.OldFields(settings).Single(), Does.StartWith(field));
-            Assert.That(YakimaTankModelRebind.GenerationProblem(settings), Is.Not.Null);
-        }
-
         [Test]
         public void 画面は描いただけでは書かず数値の変更では選択を残しモデルが変われば選択を捨てる()
         {
@@ -392,7 +377,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 共通の検証が見ない旧参照だけでも検証はErrorを出し生成は設定を保存せずに止まる()
+        public void 任意の欄の旧参照だけでも生成の予定はErrorを出し生成は設定を保存せずに止まる()
         {
             Settings settings = PlainSettings();
             string path = TestWorkspace.Save(settings);
@@ -406,10 +391,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 serialized.FindProperty("settings").objectReferenceValue = settings;
                 serialized.ApplyModifiedPropertiesWithoutUndo();
 
-                window.Validate();
+                window.ShowPlan();
                 Assert.That(window.Messages, Has.Some.Contains("今のモデルにない部位"));
                 Assert.That(window.Messages, Has.None.Contains("書き込めます"));
-                Assert.That(window.Messages, Has.None.Contains("生成できます"));
 
                 window.Generate();
                 Assert.That(window.Messages.Single(), Does.StartWith("Error 生成").And.Contain("今のモデルにない部位"));

@@ -121,22 +121,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>砲口をどこから採るかと、その位置。使えない指定のときは、代わりの位置を見せない（生成もしないため）。</summary>
         private void DrawMuzzleSource()
         {
-            string problem = YakimaTankMuzzle.Problem(settings);
-            if (problem != null)
-            {
-                EditorGUILayout.HelpBox(problem + "このままでは生成しません。", MessageType.Error);
-                return;
-            }
-
+            // 使えない理由は、共通の検証の結果を砲身・砲口の行の下に出している。
             Transform barrel = settings.FirstTurret?.barrel;
-            if (_parts.Find(barrel) == null)
+            if (YakimaTankMuzzle.Problem(settings) != null || _parts.Find(barrel) == null ||
+                !YakimaTankMuzzle.TryLocate(barrel, settings.FirstTurret.muzzle, _parts.ToVehicle, out Vector3 position, out YakimaTankMuzzleSource source))
             {
-                return;
-            }
-
-            if (!YakimaTankMuzzle.TryLocate(barrel, settings.FirstTurret.muzzle, _parts.ToVehicle, out Vector3 position, out YakimaTankMuzzleSource source))
-            {
-                EditorGUILayout.HelpBox("砲身の下にメッシュも砲口の印もないので、砲口の位置が決まりません。砲口を選んでください。", MessageType.Error);
                 return;
             }
 
@@ -166,6 +155,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 property.objectReferenceInstanceIDValue = 0;
             }
 
+            DrawRowDiagnostics(field);
             DrawCheck(field, model);
         }
 
@@ -223,6 +213,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
+            DrawRowDiagnostics(field);
             DrawCheck(field, model);
             using (new EditorGUI.IndentLevelScope())
             {
@@ -237,6 +228,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                         break;
                     }
 
+                    DrawRowDiagnostics(element);
                     DrawCheck(element, model);
                 }
             }
@@ -270,6 +262,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     ShowPartMenu(field, renderer == null ? null : renderer.transform, false);
                 }
             }
+
+            DrawRowDiagnostics(field);
         }
 
         private void ShowPartMenu(string field, Transform part, bool canCheck)
@@ -486,11 +480,20 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return true;
             }
 
-            _marked = identifier == nameof(Settings.turrets) ? YakimaTankSetupValidator.TurretField : identifier;
-            _revealMarked = true;
-            Repaint();
+            Mark(identifier == nameof(Settings.turrets) ? YakimaTankSetupValidator.TurretField : identifier);
             return true;
         }
+
+        /// <summary>今の手順の行に印を付け、次に描くときにその位置まで送る。</summary>
+        private void Mark(string row)
+        {
+            _marked = row;
+            _revealMarked = true;
+            Repaint();
+        }
+
+        /// <summary>今の行の印。</summary>
+        internal string Marked => _marked;
 
         /// <summary>識別子で探した行に色を付け、初めて描くときにその位置まで送る。行の部品より先に呼ぶ。</summary>
         private void MarkRow(string field, Rect row)

@@ -11,7 +11,7 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -80,6 +80,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (!DrawTop())
             {
                 return;
+            }
+
+            if (Event.current.type == EventType.Layout)
+            {
+                UpdateDiagnostics();
             }
 
             var serialized = new SerializedObject(settings);
@@ -214,20 +219,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        /// <summary>
-        /// 手順の名前と印。必須と仕上げの手順には、まだ印を出さない。✓ は「診断なし」の意味で、
-        /// 検証の結果を手順へ結び付けていない間に出すと、確かめたように見えるため（診断の件数は U4）。
-        /// </summary>
-        private static string StepText(SerializedObject serialized, YakimaTankSetupStep item)
+        /// <summary>手順の名前と印。✓ は「設定の診断なし」だけの意味で、生成や配置が済んだことは表さない。</summary>
+        private string StepText(SerializedObject serialized, YakimaTankSetupStep item)
         {
-            string text = $"{(int)item} {YakimaTankFieldLabels.StepTitle(item)}";
-            if (!YakimaTankSettingsDefaults.IsAdjustable(item))
-            {
-                return text;
-            }
-
-            int changed = YakimaTankSettingsDefaults.ChangedCount(serialized, item);
-            return text + (changed == 0 ? "（既定）" : $"（変更 {changed}）");
+            int? changed = YakimaTankSettingsDefaults.IsAdjustable(item) ? YakimaTankSettingsDefaults.ChangedCount(serialized, item) : (int?)null;
+            return $"{(int)item} {YakimaTankFieldLabels.StepTitle(item)}{YakimaTankDiagnosticNavigation.Mark(_diagnostics, item, changed)}";
         }
 
         private void SelectStep(YakimaTankSetupStep selected)
@@ -264,29 +260,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        /// <summary>下の帯。直前の操作の結果と、検証・生成・配置。</summary>
+        /// <summary>下の帯。直前の操作の結果・設定の診断・生成・配置。</summary>
         private void DrawBottom()
         {
             DrawLine();
             DrawMessages();
+            DrawDiagnosticSummary();
             using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
             {
-                if (_narrow)
+                using (new EditorGUILayout.HorizontalScope())
                 {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        DrawValidateAndGenerate();
-                    }
-
+                    DrawGenerate();
                     DrawPlace();
-                }
-                else
-                {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        DrawValidateAndGenerate();
-                        DrawPlace();
-                    }
                 }
             }
 
@@ -369,45 +354,54 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return filled;
         }
 
-        private void DrawValidateAndGenerate()
+        private void DrawGenerate()
         {
-            if (GUILayout.Button("検証"))
+            using (new EditorGUI.DisabledScope(!CanGenerate))
             {
-                Validate();
-            }
-
-            if (GUILayout.Button("生成"))
-            {
-                Generate();
+                if (GUILayout.Button("生成"))
+                {
+                    Generate();
+                }
             }
         }
 
-        /// <summary>「検証」のボタンの処理。生成前表示は、Editor 連携の事前確認と同じ共通生成計画を見る（何も書かない）。</summary>
-        internal void Validate()
+        /// <summary>「生成の予定を見る」のボタンの処理。Editor 連携の事前確認と同じ共通生成計画を見る（何も書かない）。</summary>
+        internal void ShowPlan()
         {
             (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
             YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
-            string old = YakimaTankModelRebind.GenerationProblem(settings);
-            if (old == null)
+            _messages.Clear();
+            AddDiagnosticMessages(plan.Diagnostics);
+            if (YakimaTankSetupValidator.HasErrors(plan.Diagnostics))
             {
-                Show(plan.Diagnostics, null, plan);
+                _messages.Add("予定：Error があるので生成できません。");
+                return;
             }
-            else
-            {
-                // 計画は旧参照を見ないので「書き込めます」と出し得る。止める理由だけを見せる。
-                Show(plan.Diagnostics.Append(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = string.Empty, Message = old }), null);
-            }
+
+            _messages.Add(plan.RequiresExplicitOverwrite
+                ? $"予定：旧出力（対応未記録）のため明示上書きが要ります（出力先 {plan.OutputPath}）。" +
+                  $"参照する配置：{string.Join(", ", plan.PlacementReferences)}。" +
+                  $"未確認の範囲：{string.Join("。", plan.UnconfirmedScopes)}。"
+                : plan.CanWrite
+                ? $"予定：書き込めます（出力先 {plan.OutputPath}、既存 {(plan.OutputExists ? "あり" : "なし")}）。" +
+                  $"前段で書く：{string.Join(", ", plan.FrontStageWrites)}。" +
+                  $"作る：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Create).Select(c => c.Path))}。" +
+                  $"更新する：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Update).Select(c => c.Path))}。" +
+                  $"消す：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Remove).Select(c => c.Path))}。"
+                : $"予定：書き込み不可（競合 {string.Join(", ", plan.Conflicts)}）。");
         }
 
         /// <summary>「生成」のボタンの処理。</summary>
         internal void Generate()
         {
-            // 共通の検証は、任意の欄（回すだけの輪・履帯の対象）と装甲の旧参照を Error にしない。設定を保存する前にここで止める。
-            string old = YakimaTankModelRebind.GenerationProblem(settings);
-            if (old != null)
+            // GenerateVehicle は検証より先に設定を保存する。描いた後に外から変わった設定でも、Error なら保存の前に止める。
+            _diagnosticsJson = null;
+            IReadOnlyList<YakimaTankDiagnosticEntry> current = YakimaTankDiagnosticNavigation.Collect(settings);
+            if (current.Any(entry => entry.IsError))
             {
                 _messages.Clear();
-                _messages.Add($"Error 生成：{old}\n設定は保存していません。");
+                _messages.Add($"Error 生成：{FirstError(current)}\n設定は保存していません。");
+                Repaint();
                 return;
             }
 
@@ -437,7 +431,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             SetupResult result = YakimaTankTrackClipSetup.GenerateVehicle(settings, left, right,
                 confirmation, out List<string> trackMessages);
-            Show(result.Diagnostics, result);
+            Show(result);
             _messages.AddRange(trackMessages);
         }
 
@@ -476,34 +470,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private void Show(IEnumerable<SetupDiagnostic> diagnostics, SetupResult result,
-            YakimaTankGenerationPlan plan = null)
+        private void AddDiagnosticMessages(IEnumerable<SetupDiagnostic> diagnostics)
         {
-            _messages.Clear();
             _messages.AddRange(diagnostics.Select(d => string.IsNullOrEmpty(d.Field)
                 ? $"{d.Severity} {d.Message}"
                 : $"{d.Severity} {YakimaTankFieldLabels.Label(d.Field)}: {d.Message}"));
-            if (result == null)
-            {
-                _messages.Add(_messages.Any(m => m.StartsWith("Error")) ? "検証：Error があります。" : "検証：生成できます。");
-                if (plan != null)
-                {
-                    _messages.Add(plan.RequiresExplicitOverwrite
-                        ? $"計画：旧出力（対応未記録）のため明示上書きが要ります（出力先 {plan.OutputPath}）。" +
-                          $"参照する配置：{string.Join(", ", plan.PlacementReferences)}。" +
-                          $"未確認の範囲：{string.Join("。", plan.UnconfirmedScopes)}。"
-                        : plan.CanWrite
-                        ? $"計画：書き込めます（出力先 {plan.OutputPath}、既存 {(plan.OutputExists ? "あり" : "なし")}）。" +
-                          $"前段で書く：{string.Join(", ", plan.FrontStageWrites)}。" +
-                          $"作る：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Create).Select(c => c.Path))}。" +
-                          $"更新する：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Update).Select(c => c.Path))}。" +
-                          $"消す：{string.Join(", ", plan.Changes.Where(c => c.Kind == YakimaTankGenerationChangeKind.Remove).Select(c => c.Path))}。"
-                        : $"計画：書き込み不可（競合 {string.Join(", ", plan.Conflicts)}）。");
-                }
+        }
 
-                return;
-            }
-
+        private void Show(SetupResult result)
+        {
+            _messages.Clear();
+            AddDiagnosticMessages(result.Diagnostics);
             if (!result.Succeeded)
             {
                 _messages.Add("Error 生成：" + result.Error + (result.RestoredPrevious ? "（前の成果物に戻しました）" : string.Empty));

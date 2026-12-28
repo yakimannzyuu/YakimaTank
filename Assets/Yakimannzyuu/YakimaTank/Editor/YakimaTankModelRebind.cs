@@ -107,15 +107,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return OldReferences(settings).Select(YakimaTankPartFields.NameOf).ToArray();
         }
 
-        /// <summary>旧参照が残っていて、生成してはいけない理由。なければ null。</summary>
-        internal static string GenerationProblem(Settings settings)
-        {
-            IReadOnlyList<string> old = OldFields(settings);
-            return old.Count == 0
-                ? null
-                : $"今のモデルにない部位を指す参照が {old.Count} 件残っています（{string.Join("・", old.Select(YakimaTankFieldLabels.Label))}）。手順 1 の「差し替えで確認する項目」で結び直すか、外してください。そこで外せない欄（装甲や 2 組目以降の砲塔など）が要らないときは、設定アセットの Inspector で消してください。";
-        }
-
         /// <summary>parts は画面が調べてある今のモデル。渡さなければ調べ直す。</summary>
         internal static YakimaTankModelRebind Create(Settings settings, YakimaTankPartCandidates parts = null)
         {

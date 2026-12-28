@@ -18,7 +18,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         [SerializeField] private bool showTrackCreation;
 
         /// <summary>
-        /// 検証・生成に渡す左右の選択。手順 6 を描いたときの値を使い回さず、そのつど求める。
+        /// 生成とその予定に渡す左右の選択。手順 6 を描いたときの値を使い回さず、そのつど求める。
         /// 使い回すと、手順 6 を開かずに生成したときに、未割当の側の初回作成が抜ける。
         /// </summary>
         internal (YakimaTankTrackClipChoice Left, YakimaTankTrackClipChoice Right) TrackSelections()
@@ -73,11 +73,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             EditorGUILayout.LabelField(YakimaTankFieldLabels.TrackSection, EditorStyles.boldLabel);
             DrawTrackAssignment(serialized, candidates, recipe?.left, Sides.Left, leftTrackChoice);
             DrawTrackAssignment(serialized, candidates, recipe?.right, Sides.Right, rightTrackChoice);
-            if (GUILayout.Button("履帯の対象を手順 1 で選ぶ"))
-            {
-                SelectStep(YakimaTankSetupStep.Model);
-            }
-
             showTrackCreation = EditorGUILayout.Foldout(showTrackCreation, "クリップ作成", true);
             if (!showTrackCreation)
             {
@@ -116,7 +111,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             var target = new YakimaTankReferenceChoices(serialized.FindProperty(targetName),
                 candidates.Select(candidate => candidate.Renderer).ToArray(),
                 candidates.Select(candidate => candidate.BindingPath).ToArray(), TrackTargetNone);
-            EditorGUILayout.LabelField(YakimaTankFieldLabels.Content(targetName), new GUIContent(target.Options[target.Index]));
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUILayout.LabelField(YakimaTankFieldLabels.Content(targetName), new GUIContent(target.Options[target.Index]));
+                if (GUILayout.Button(new GUIContent("手順 1 で選ぶ", targetName), GUILayout.Width(100f)))
+                {
+                    GoTo(targetName);
+                }
+            }
 
             if (YakimaTankTrackClipGenerator.Clip(settings, side) != null)
             {

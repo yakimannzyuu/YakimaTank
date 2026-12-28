@@ -118,6 +118,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     EditorGUI.DrawRect(new Rect(row.rect.x, row.rect.y, 2f, row.rect.height), ChangedColor);
                 }
             }
+
+            // Play 中の作業値の行には出さない。診断は設定の値のもので、作業値の検証は Play の画面が受け持つ。
+            if (compare)
+            {
+                DrawRowDiagnostics(property.propertyPath);
+            }
         }
 
         private static void DrawValue(Rect rect, GUIContent label, SerializedProperty property)
@@ -196,6 +202,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (string.IsNullOrEmpty(output.stringValue) && model != null && GUILayout.Button("出力先を既定にする"))
             {
                 output.stringValue = YakimaTankBulkPlan.DefaultOutput(model);
+            }
+
+            // 一覧は入力欄より下に置く。上で件数が変わると、入力中の出力先からフォーカスが外れる。
+            DrawDiagnosticList();
+            if (GUILayout.Button(new GUIContent("生成の予定を見る", "「生成」で作る・更新する・消すファイルを、何も書かずに下の帯へ出します。")))
+            {
+                serialized.ApplyModifiedProperties();
+                ShowPlan();
             }
 
             DrawRegistry();

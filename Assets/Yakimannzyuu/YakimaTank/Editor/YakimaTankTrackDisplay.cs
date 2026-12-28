@@ -61,17 +61,72 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// </summary>
         public static Side Resolve(AnimationClip clip, SkinnedMeshRenderer target, bool targetUnmapped, Transform root, Transform model)
         {
+            return Resolve(clip, target, targetUnmapped, path => FindUnique(root, path), model);
+        }
+
+        /// <summary>
+        /// 生成の前に、左右のクリップが使えるかを元のモデルのまま調べる。使えない側だけを、生成と同じ文の Warning にする。
+        /// 生成と同じ解決を使い、生成車両の `Model` に当たる所だけを元のモデルのルートに読み替える（検証のたびに車両を組み立てないため）。
+        /// そのため `Model` の外を動かすクリップだけは、外の部位を見分けられず「パスを 1 つに決められない」の文になる。
+        /// </summary>
+        internal static List<SetupDiagnostic> Diagnose(YakimaTankSetupSettingsV0_8 settings)
+        {
+            var diagnostics = new List<SetupDiagnostic>();
+            if (settings == null || settings.modelPrefab == null)
+            {
+                return diagnostics;
+            }
+
+            Transform model = settings.modelPrefab.transform;
+            Side ResolveInModel(AnimationClip clip, SkinnedMeshRenderer target) =>
+                Resolve(clip, target, target != null && target.transform.root != model, path => FindInModel(model, path), model);
+
+            Side left = ResolveInModel(settings.leftTrackClip, settings.leftTrackTarget);
+            Side right = ResolveInModel(settings.rightTrackClip, settings.rightTrackTarget);
+            RejectShared(left, right);
+            foreach ((string field, string targetField, string name, Side side) in new[]
+                     {
+                         (nameof(settings.leftTrackClip), nameof(settings.leftTrackTarget), "左", left),
+                         (nameof(settings.rightTrackClip), nameof(settings.rightTrackTarget), "右", right)
+                     })
+            {
+                if (side.Clip != null && !side.Usable)
+                {
+                    diagnostics.Add(new SetupDiagnostic
+                    {
+                        Severity = SetupSeverity.Warning,
+                        Field = field,
+                        Message = $"{name}の履帯のクリップを使えないので、{name}の履帯は動かしません。{side.Problem}",
+                        Places = new[] { YakimaTankDiagnosticPlace.Of(field), YakimaTankDiagnosticPlace.Of(targetField) }
+                    });
+                }
+            }
+
+            return diagnostics;
+        }
+
+        /// <summary>生成車両のルートからのパス（`Model`・`Model/…`）を、元のモデルの中で解く。1 つに決まらないか、モデルの外なら null。</summary>
+        private static Transform FindInModel(Transform model, string path)
+        {
+            const string prefix = YakimaTankSetupService.ModelName + "/";
+            return path == YakimaTankSetupService.ModelName ? model
+                : path.StartsWith(prefix, StringComparison.Ordinal) ? FindUnique(model, path.Substring(prefix.Length))
+                : null;
+        }
+
+        private static Side Resolve(AnimationClip clip, SkinnedMeshRenderer target, bool targetUnmapped, Func<string, Transform> find, Transform model)
+        {
             var side = new Side { Clip = clip };
             if (clip == null)
             {
                 return side;
             }
 
-            side.Problem = FindProblem(side, clip, target, targetUnmapped, root, model);
+            side.Problem = FindProblem(side, clip, target, targetUnmapped, find, model);
             return side;
         }
 
-        private static string FindProblem(Side side, AnimationClip clip, SkinnedMeshRenderer target, bool targetUnmapped, Transform root, Transform model)
+        private static string FindProblem(Side side, AnimationClip clip, SkinnedMeshRenderer target, bool targetUnmapped, Func<string, Transform> find, Transform model)
         {
             if (targetUnmapped)
             {
@@ -104,7 +159,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     return "SkinnedMeshRenderer のシェイプキー以外を動かします" + at;
                 }
 
-                Transform found = FindUnique(root, binding.path);
+                Transform found = find(binding.path);
                 if (found == null)
                 {
                     return "パスを、生成した車両の中で 1 つに決められません" + at;
