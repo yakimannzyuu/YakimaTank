@@ -42,7 +42,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void OnInspectorUpdate()
         {
             int count = settings == null ? 0 : EditorUtility.GetDirtyCount(settings);
-            if (count != _dirtyCount || (settings != null && _outputVersion != YakimaTankOutputRecord.Version) || HasShownVehicleMoved())
+            if (count != _dirtyCount || (settings != null && _outputVersion != YakimaTankOutputRecord.Version) || HasShownVehicleMoved() || targets.HasMissing)
             {
                 _dirtyCount = count;
                 Repaint();

@@ -230,7 +230,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             holder.SetActive(false);
             GameObject clone = Object.Instantiate(prefab, position, rotation, holder.transform);
             clone.name = prefab.name;
-            SpawnedFrom.Add(clone, prefab);
+            RememberSource(clone, prefab);
             RegisterAll(clone);
             UdonBehaviour vehicle = YakimaTankRuntimeValues.FindVehicle(clone);
             WriteAll(values, clone);
@@ -358,9 +358,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             RequirePlaying();
             GameObject clone = Object.Instantiate(prefab, position, rotation);
             clone.name = prefab.name;
-            SpawnedFrom.Add(clone, prefab);
+            RememberSource(clone, prefab);
             RegisterAll(clone);
             return clone;
+        }
+
+        /// <summary>複製した車両の元の Prefab を控える。</summary>
+        internal static void RememberSource(GameObject clone, GameObject prefab)
+        {
+            SpawnedFrom.Add(clone, prefab);
         }
 
         private static void RegisterAll(GameObject root)

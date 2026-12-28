@@ -42,9 +42,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// </summary>
         public static bool TryGetOwnBounds(Transform target, Transform space, out Bounds bounds, params Transform[] excluded)
         {
+            return TryGetOwnBounds(target, space.worldToLocalMatrix, out bounds, excluded);
+        }
+
+        /// <summary>toSpace はワールドから求めたい座標への変換。求め方は、座標の基準を Transform で渡す方と同じ。</summary>
+        public static bool TryGetOwnBounds(Transform target, Matrix4x4 toSpace, out Bounds bounds, params Transform[] excluded)
+        {
             bounds = default;
             bool found = false;
-            Matrix4x4 toSpace = space.worldToLocalMatrix;
             MeshFilter filter = target.GetComponent<MeshFilter>();
             if (filter != null && filter.sharedMesh != null)
             {

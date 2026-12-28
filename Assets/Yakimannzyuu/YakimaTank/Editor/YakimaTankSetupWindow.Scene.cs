@@ -1,0 +1,532 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+using VRC.Udon;
+using Settings = Yakimannzyuu.YakimaTank.Editor.YakimaTankSetupSettingsV0_8;
+
+namespace Yakimannzyuu.YakimaTank.Editor
+{
+    /// <summary>
+    /// 見えている欄・選んでいる欄と、Scene の線の連動。形は YakimaTankVehicleShape、描画は YakimaTankSetupSceneView、対象の車両は YakimaTankPlayTargets に任せる。
+    /// 描くだけでは、設定・シーン・アセットに何も書かない。
+    /// </summary>
+    public sealed partial class YakimaTankSetupWindow
+    {
+        // 線を描くのは、最後に操作した画面だけ。複数の画面が別々の設定の線を重ねると、どちらの線か分からなくなる。
+        private static YakimaTankSetupWindow s_sceneOwner;
+
+        [SerializeField] private YakimaTankPlayTargets targets = new YakimaTankPlayTargets();
+        private readonly YakimaTankSetupSceneView _scene = new YakimaTankSetupSceneView();
+
+        // 直前に描いた行。位置は、中身のスクロール領域の中の座標。
+        private readonly List<(string Row, Rect Rect)> _rows = new List<(string, Rect)>();
+        private Rect _contentView;
+
+        [NonSerialized] private string _selectedRow;
+        [NonSerialized] private string _hoverRow;
+        [NonSerialized] private string _focusedName = string.Empty;
+        [NonSerialized] private bool _hidden;
+
+        [NonSerialized] private YakimaTankVehicleShape _shape;
+        [NonSerialized] private object _shapeInput;
+        private readonly Dictionary<(string Row, Transform Part), YakimaTankShapeLine> _candidateLines = new Dictionary<(string, Transform), YakimaTankShapeLine>();
+        [NonSerialized] private YakimaTankShapeLine _appliedSeat;
+        [NonSerialized] private object _appliedSeatInput;
+        [NonSerialized] private Vector3? _pivot;
+        [NonSerialized] private Settings _pivotSettings;
+        [NonSerialized] private (UdonBehaviour Vehicle, int Version, float Size) _targetSize;
+
+        [NonSerialized] private string _sceneStatus = string.Empty;
+        [NonSerialized] private string _sceneProblem;
+        [NonSerialized] private string _shownSceneProblem;
+        [NonSerialized] private string _targetText = string.Empty;
+        [NonSerialized] private bool _targetMissing;
+
+        internal YakimaTankPlayTargets Targets => targets;
+
+        internal YakimaTankSetupSceneView SceneLines => _scene;
+
+        /// <summary>Scene の線の場所と対象の説明。</summary>
+        internal string SceneStatus => _sceneStatus;
+
+        /// <summary>選んでいる欄の線を出せない理由。なければ null。</summary>
+        internal string SceneProblem => _sceneProblem;
+
+        /// <summary>線の形を作り直した回数（描き直しだけでは作り直さないことを、テストで確かめる）。</summary>
+        internal int ShapeBuilds { get; private set; }
+
+        private void ConnectScene()
+        {
+            wantsMouseEnterLeaveWindow = true;
+            TakeScene();
+            SceneView.duringSceneGui += OnSceneGui;
+            EditorApplication.playModeStateChanged += OnPlayModeChanged;
+        }
+
+        private void DisconnectScene()
+        {
+            SceneView.duringSceneGui -= OnSceneGui;
+            EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+            if (s_sceneOwner == this)
+            {
+                s_sceneOwner = null;
+            }
+
+            _scene.Clear();
+            SceneView.RepaintAll();
+        }
+
+        /// <summary>線を描く画面を、この画面にする。</summary>
+        private void TakeScene()
+        {
+            if (s_sceneOwner != this)
+            {
+                s_sceneOwner = this;
+                SceneView.RepaintAll();
+            }
+        }
+
+        private void OnBecameInvisible()
+        {
+            _hidden = true;
+            SceneView.RepaintAll();
+        }
+
+        private void OnBecameVisible()
+        {
+            _hidden = false;
+            SceneView.RepaintAll();
+        }
+
+        private void OnPlayModeChanged(PlayModeStateChange change)
+        {
+            if (change == PlayModeStateChange.EnteredPlayMode || change == PlayModeStateChange.EnteredEditMode)
+            {
+                targets.Reconnect();
+            }
+
+            _shapeInput = null;
+            _scene.Clear();
+            Repaint();
+        }
+
+        /// <summary>この画面が、今 Scene に線を描くか。</summary>
+        internal bool DrawsScene
+        {
+            get
+            {
+                if (s_sceneOwner == null)
+                {
+                    // 最後に操作した画面が閉じた後は、残っている画面が引き継ぐ。
+                    s_sceneOwner = this;
+                }
+
+                return s_sceneOwner == this && !_hidden && settings != null && YakimaTankSetupSceneView.Enabled &&
+                       EditorApplication.isPlaying == EditorApplication.isPlayingOrWillChangePlaymode;
+            }
+        }
+
+        private void OnSceneGui(SceneView view)
+        {
+            if (DrawsScene)
+            {
+                _scene.Draw();
+            }
+        }
+
+        private void ClearScene()
+        {
+            _shape = null;
+            _shapeInput = null;
+            _scene.Clear();
+        }
+
+        /// <summary>対象・形・場所の更新。Layout だけで行う。形を作り直すのは、設定・モデル・素材が変わったときだけ。</summary>
+        private void UpdateScene()
+        {
+            // 手順 8 には空間と対応する欄がなく、描くたびにシーンの車両を調べる。マウスを動かすだけで調べ続けないようにする。
+            wantsMouseMove = step != YakimaTankSetupStep.Output;
+            targets.Refresh(settings, _outputVersion);
+            _targetMissing = targets.Current == null;
+            _targetText = _targetMissing ? targets.Problem : "調整する車両：" + targets.Current.Label;
+            _shownSceneProblem = _sceneProblem;
+            if (!YakimaTankSetupSceneView.Enabled)
+            {
+                ClearScene();
+                _sceneStatus = "線はオフです。";
+                return;
+            }
+
+            UpdateShape(EditorApplication.isPlaying ? _working.For(settings) : settings);
+            _sceneStatus = UpdateBasis();
+        }
+
+        private void UpdateShape(Settings values)
+        {
+            if (settings.modelPrefab == null || !YakimaTankVehicleShape.IsFinite(settings.modelRotation))
+            {
+                _shape = null;
+                _shapeInput = null;
+                return;
+            }
+
+            UpdateParts(settings.modelPrefab, settings.modelRotation);
+            object input = (_parts, EditorApplication.isPlaying ? EditorJsonUtility.ToJson(values) : _diagnosticsJson);
+            if (input.Equals(_shapeInput))
+            {
+                return;
+            }
+
+            _shapeInput = input;
+            _shape = new YakimaTankVehicleShape(values, _parts);
+            _candidateLines.Clear();
+            ShapeBuilds++;
+        }
+
+        /// <summary>線の場所を決め、その説明を返す。</summary>
+        private string UpdateBasis()
+        {
+            if (_shape == null)
+            {
+                _appliedSeat = null;
+                _scene.Clear();
+                return settings.modelPrefab == null ? "元のモデルを選ぶと、Scene に線が出ます。" : "向きの補正の入力を確認してください。線を算出できません。";
+            }
+
+            YakimaTankPlayTarget target = targets.Current;
+            if (target != null && _output.State == YakimaTankOutputState.Current)
+            {
+                _scene.PlaceOnVehicle(_shape, target.Vehicle, _outputVersion);
+                UpdateAppliedSeat(target.Vehicle);
+                return EditorApplication.isPlaying ? "線の場所：配置車。線は Play の作業値で、適用前の座席は破線です。" : "線の場所：配置車";
+            }
+
+            _appliedSeat = null;
+
+            // Play 中に対象がなければ、何も描かない。仮の線を出すと、調整中の車両の線と取り違える。
+            if (EditorApplication.isPlaying && target == null)
+            {
+                _scene.Clear();
+                return "線の場所：なし。" + targets.Problem;
+            }
+
+            bool hasView = TryGetPivot(out Vector3 pivot);
+            float size = SizeOf(_shape.Outline);
+            (Vector3 position, Quaternion rotation) = YakimaTankSetupSceneView.PreviewPose(settings, pivot, size,
+                target == null ? ((Vector3, Quaternion, float)?)null : (target.Vehicle.transform.position, target.Vehicle.transform.rotation, TargetSize(target.Vehicle)));
+            _scene.PlaceOnPreview(_shape, position, rotation);
+            return (hasView ? string.Empty : "Scene ビューを開くと、線が出ます。") + "線の場所：仮表示（実際の配置ではありません）。" + (target == null ? targets.Problem : $"出力が「{Text(_output)}」なので、配置車には重ねません。");
+        }
+
+        /// <summary>Play 中の車両が今使っている座席のずらしが、作業値と違うときだけ、両方の線を出す。</summary>
+        private void UpdateAppliedSeat(UdonBehaviour vehicle)
+        {
+            UdonBehaviour seat = EditorApplication.isPlaying ? YakimaTankRuntimeValues.FindBehaviour(vehicle.gameObject, typeof(YakimaTankSeat)) : null;
+            if (seat == null || !(seat.GetProgramVariable(nameof(YakimaTankSeat.seatOffset)) is Vector3 applied) || applied == _working.For(settings).seatOffset)
+            {
+                _appliedSeat = null;
+                return;
+            }
+
+            object input = (_shape, applied);
+            if (_appliedSeat == null || !input.Equals(_appliedSeatInput))
+            {
+                _appliedSeatInput = input;
+                _appliedSeat = _shape.SeatAt(applied, "車両の今の座席");
+            }
+        }
+
+        /// <summary>配置予定の位置がないときの仮の基準。最初の Scene ビューの注視点を 1 回だけ控え、視点を動かしても付いて行かない。</summary>
+        private bool TryGetPivot(out Vector3 pivot)
+        {
+            if (_pivotSettings != settings)
+            {
+                _pivotSettings = settings;
+                _pivot = null;
+            }
+
+            if (_pivot == null && SceneView.sceneViews.Count > 0)
+            {
+                _pivot = ((SceneView)SceneView.sceneViews[0]).pivot;
+            }
+
+            pivot = _pivot ?? Vector3.zero;
+            return _pivot != null;
+        }
+
+        private float TargetSize(UdonBehaviour vehicle)
+        {
+            if (_targetSize.Vehicle != vehicle || _targetSize.Version != _outputVersion)
+            {
+                _targetSize = (vehicle, _outputVersion, SizeOf(YakimaTankBounds.TryGetLocalBounds(vehicle.transform, vehicle.transform, out Bounds bounds) ? bounds : (Bounds?)null));
+            }
+
+            return _targetSize.Size;
+        }
+
+        private static float SizeOf(Bounds? bounds)
+        {
+            return bounds == null ? 0f : Mathf.Max(bounds.Value.size.x, bounds.Value.size.z);
+        }
+
+        /// <summary>上の帯の、線のオン・オフと対象の車両。Play 中の調整も、ここで選んだ車両に行う。</summary>
+        private void DrawSceneBar()
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                bool enabled = YakimaTankSetupSceneView.Enabled;
+                if (GUILayout.Toggle(enabled, new GUIContent("Scene の線", "見えている欄と選んだ欄に対応する線を、Scene ビューに出します。設定とシーンは変えません。")) != enabled)
+                {
+                    YakimaTankSetupSceneView.Enabled = !enabled;
+                    SceneView.RepaintAll();
+                    Repaint();
+                }
+
+                GUILayout.FlexibleSpace();
+                using (new EditorGUI.DisabledScope(_scene.Basis == YakimaTankSceneBasis.None))
+                {
+                    if (GUILayout.Button(new GUIContent("表示位置へ移動", "Scene ビューの視点を、線の場所へ合わせます。"), GUILayout.Width(110f)))
+                    {
+                        FrameScene();
+                    }
+                }
+            }
+
+            YakimaTankPlayTarget current = targets.Current;
+            int index = current == null ? 0 : targets.All.ToList().IndexOf(current) + 1;
+            string[] options = targets.All.Select(target => target.Label).Prepend("（未選択）").ToArray();
+            int selected = EditorGUILayout.Popup(new GUIContent("対象の車両", "Scene の線と Play 中の調整に使う車両です。この設定の生成 Prefab から置いた車両だけが出ます。"),
+                index, options.Select(option => new GUIContent(option)).ToArray());
+            if (selected != index)
+            {
+                SelectTarget(selected == 0 ? null : targets.All[selected - 1].Vehicle);
+            }
+
+            EditorGUILayout.LabelField(_sceneStatus + (_shownSceneProblem == null ? string.Empty : "\n" + _shownSceneProblem), EditorStyles.wordWrappedMiniLabel);
+            DrawLine();
+        }
+
+        internal void SelectTarget(UdonBehaviour vehicle)
+        {
+            targets.Select(vehicle);
+            Repaint();
+        }
+
+        /// <summary>「表示位置へ移動」のボタンの処理。視点を動かすのは、このボタンを押したときだけ。</summary>
+        private void FrameScene()
+        {
+            SceneView view = SceneView.lastActiveSceneView;
+            if (view != null && _scene.TryGetWorldBounds(out Bounds bounds))
+            {
+                view.Frame(bounds, false);
+            }
+        }
+
+        private void ForgetRows()
+        {
+            _selectedRow = null;
+            _hoverRow = null;
+            _focusedName = string.Empty;
+        }
+
+        /// <summary>手順の中身を描く前に呼ぶ。</summary>
+        private void BeginRows()
+        {
+            TrackPointer();
+            if (Event.current.type == EventType.Repaint)
+            {
+                _rows.Clear();
+            }
+        }
+
+        /// <summary>手順の中身（スクロール領域）を描いた直後に呼ぶ。</summary>
+        private void EndRows()
+        {
+            if (Event.current.type == EventType.Repaint)
+            {
+                _contentView = GUILayoutUtility.GetLastRect();
+                TrackFocus();
+                UpdateSceneLines();
+            }
+        }
+
+        /// <summary>行の部品より先に、押された行とマウスの下の行を調べる。部品が先にイベントを使うと、どの行かが分からなくなる。</summary>
+        private void TrackPointer()
+        {
+            Event current = Event.current;
+            if (current.type == EventType.MouseDown)
+            {
+                string row = RowAt(current.mousePosition);
+                if (row != null)
+                {
+                    SelectRow(row);
+                }
+            }
+            else if (current.type == EventType.MouseMove || current.type == EventType.MouseLeaveWindow)
+            {
+                string row = current.type == EventType.MouseMove ? RowAt(current.mousePosition) : null;
+                if (row != _hoverRow)
+                {
+                    _hoverRow = row;
+                    UpdateSceneLines();
+                }
+            }
+        }
+
+        private string RowAt(Vector2 mouse)
+        {
+            if (!_contentView.Contains(mouse))
+            {
+                return null;
+            }
+
+            Vector2 point = mouse - _contentView.position + scroll;
+            return _rows.FirstOrDefault(row => row.Rect.Contains(point)).Row;
+        }
+
+        /// <summary>線を強調する欄を選ぶ。null なら、見えている欄の線を控えめに出す。</summary>
+        internal void SelectRow(string row)
+        {
+            _selectedRow = row;
+            Repaint();
+        }
+
+        /// <summary>この行の位置を控える。</summary>
+        private void RecordRow(string field, Rect row)
+        {
+            if (Event.current.type == EventType.Repaint)
+            {
+                _rows.Add((field, row));
+            }
+        }
+
+        internal bool IsRowVisible(string row)
+        {
+            return row != null && _rows.Any(item => item.Row == row && IsVisible(item.Rect));
+        }
+
+        /// <summary>行の中央の、画面の中の座標（テストが、押す所とマウスを置く所に使う）。</summary>
+        internal Vector2 PointOf(string row)
+        {
+            return _rows.First(item => item.Row == row).Rect.center - scroll + _contentView.position;
+        }
+
+        private bool IsVisible(Rect rect)
+        {
+            return rect.yMax > scroll.y && rect.yMin < scroll.y + _contentView.height;
+        }
+
+        /// <summary>キーボードで移った欄も、押した欄と同じく選ぶ。</summary>
+        private void TrackFocus()
+        {
+            string name = GUI.GetNameOfFocusedControl() ?? string.Empty;
+            if (name == _focusedName)
+            {
+                return;
+            }
+
+            _focusedName = name;
+            if (name.Length > 0)
+            {
+                _selectedRow = name;
+            }
+        }
+
+        /// <summary>強調する欄。入力中 → 候補の比較 → マウスの下 → 選んだ欄の順。見えていない欄は飛ばす（選択は覚えたまま）。</summary>
+        private string EmphasizedRow()
+        {
+            bool selected = IsRowVisible(_selectedRow);
+            if (selected && EditorGUIUtility.editingTextField && _focusedName == _selectedRow)
+            {
+                return _selectedRow;
+            }
+
+            if (_checkField != null && _checked != null && IsRowVisible(_checkField))
+            {
+                return _checkField;
+            }
+
+            // 空間と対応しない欄の上を通るだけで、選んだ欄の線を消さない。
+            if (IsRowVisible(_hoverRow) && (_shape.LinesFor(_hoverRow).Count > 0 || CandidatesOf(_hoverRow).Any()))
+            {
+                return _hoverRow;
+            }
+
+            return selected ? _selectedRow : null;
+        }
+
+        /// <summary>まだ設定に入れていない候補の部位を、行ごとに返す。</summary>
+        private IEnumerable<YakimaTankShapeLine> CandidatesOf(string row)
+        {
+            IEnumerable<Transform> parts = row == _checkField ? new[] { _checked }
+                : step != YakimaTankSetupStep.Model ? new Transform[0]
+                : _rebind?.Items.Where(item => YakimaTankDiagnosticNavigation.RebindRow(item.Field) == row).Select(item => item.Target)
+                  ?? _bulk?.Items.Where(item => BulkRow(item.Field) == row && item.State == YakimaTankBulkState.Assign).SelectMany(item => item.Parts)
+                  ?? new Transform[0];
+            foreach (Transform part in parts.Where(part => part != null))
+            {
+                if (!_candidateLines.TryGetValue((row, part), out YakimaTankShapeLine line))
+                {
+                    line = _shape.Candidate(row, part);
+                    _candidateLines.Add((row, part), line);
+                }
+
+                if (line != null)
+                {
+                    yield return line;
+                }
+            }
+        }
+
+        private static string BulkRow(string field)
+        {
+            return "bulk:" + field;
+        }
+
+        /// <summary>今の行の並びと選択から、Scene の線を決め直す。形は作り直さない。</summary>
+        private void UpdateSceneLines()
+        {
+            if (_shape == null || _scene.Basis == YakimaTankSceneBasis.None)
+            {
+                SetSceneProblem(null);
+                _scene.Show(new YakimaTankSceneLine[0]);
+                return;
+            }
+
+            string emphasized = EmphasizedRow();
+            string[] visible = _rows.Where(row => IsVisible(row.Rect)).Select(row => row.Row).Distinct().ToArray();
+            List<YakimaTankSceneLine> lines = YakimaTankSetupSceneView.Choose(_shape, visible, emphasized);
+            if (_appliedSeat != null && lines.Any(line => line.Shape.Kind == YakimaTankShapeKind.Seat))
+            {
+                lines = lines.Select(line => line.Shape.Kind == YakimaTankShapeKind.Seat ? new YakimaTankSceneLine(line.Shape, line.Strong, true) : line).ToList();
+                lines.Add(new YakimaTankSceneLine(_appliedSeat, emphasized != null, false));
+            }
+
+            lines.AddRange((emphasized == null ? visible : new[] { emphasized })
+                .SelectMany(CandidatesOf)
+                .Select(line => new YakimaTankSceneLine(line, emphasized != null, true)));
+            SetSceneProblem(emphasized == null ? null
+                : _shape.ProblemOf(emphasized) is string problem ? $"{RowLabel(emphasized)}：{problem}"
+                : lines.Any(line => !_scene.TryGetMatrix(line.Shape, out _)) ? $"{RowLabel(emphasized)}：車両の中に対応する部位が見つかりません。生成し直すと描きます。"
+                : null);
+            _scene.Show(lines);
+        }
+
+        /// <summary>行の名前。候補の行（bulk:・rebind:）は、欄の名前にする。</summary>
+        private static string RowLabel(string row)
+        {
+            return YakimaTankFieldLabels.Label(row.Substring(row.IndexOf(':') + 1));
+        }
+
+        private void SetSceneProblem(string problem)
+        {
+            if (_sceneProblem != problem)
+            {
+                _sceneProblem = problem;
+                Repaint();
+            }
+        }
+    }
+}

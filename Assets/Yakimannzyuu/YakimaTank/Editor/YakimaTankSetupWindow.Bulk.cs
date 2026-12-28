@@ -35,6 +35,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         // 出力先をふさぐファイルやほかの設定・元のモデルのアセット・クリップの中身・レイヤーは、この設定の値を変えずに変わる。
         internal void OnFocus()
         {
+            TakeScene();
+            ForgetInputs();
+        }
+
+        private void ForgetInputs()
+        {
+            _shapeInput = null;
+            targets.MarkStale();
             _bulkJson = null;
             _rebindJson = null;
             _diagnosticsJson = null;
@@ -43,7 +51,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         internal void OnProjectChange()
         {
-            OnFocus();
+            ForgetInputs();
             Repaint();
         }
 
@@ -107,6 +115,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     EditorGUILayout.LabelField($"{Text(item.State)}　{YakimaTankFieldLabels.Label(item.Field)}：{(item.State == YakimaTankBulkState.Choose ? item.Reason : item.Text)}{UnusedText(item)}",
                         EditorStyles.wordWrappedMiniLabel);
+                    RecordRow(BulkRow(item.Field), GUILayoutUtility.GetLastRect());
                 }
 
                 // 出たり消えたりする知らせは、出力先の欄より下に置く。上で行が増減すると、入力中の欄からフォーカスが外れる。

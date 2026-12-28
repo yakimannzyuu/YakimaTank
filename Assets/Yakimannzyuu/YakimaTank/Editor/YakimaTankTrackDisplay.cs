@@ -77,13 +77,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return diagnostics;
             }
 
-            Transform model = settings.modelPrefab.transform;
-            Side ResolveInModel(AnimationClip clip, SkinnedMeshRenderer target) =>
-                Resolve(clip, target, target != null && target.transform.root != model, path => FindInModel(model, path), model);
-
-            Side left = ResolveInModel(settings.leftTrackClip, settings.leftTrackTarget);
-            Side right = ResolveInModel(settings.rightTrackClip, settings.rightTrackTarget);
-            RejectShared(left, right);
+            (Side left, Side right) = ResolveInModel(settings);
             foreach ((string field, string targetField, string name, Side side) in new[]
                      {
                          (nameof(settings.leftTrackClip), nameof(settings.leftTrackTarget), "左", left),
@@ -103,6 +97,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             return diagnostics;
+        }
+
+        /// <summary>左右のクリップを、元のモデルのまま解いた結果。画面の線と <see cref="Diagnose"/> が同じ結果を使う。</summary>
+        internal static (Side Left, Side Right) ResolveInModel(YakimaTankSetupSettingsV0_8 settings)
+        {
+            Transform model = settings.modelPrefab.transform;
+            Side ResolveSide(AnimationClip clip, SkinnedMeshRenderer target) =>
+                Resolve(clip, target, target != null && target.transform.root != model, path => FindInModel(model, path), model);
+
+            Side left = ResolveSide(settings.leftTrackClip, settings.leftTrackTarget);
+            Side right = ResolveSide(settings.rightTrackClip, settings.rightTrackTarget);
+            RejectShared(left, right);
+            return (left, right);
         }
 
         /// <summary>生成車両のルートからのパス（`Model`・`Model/…`）を、元のモデルの中で解く。1 つに決まらないか、モデルの外なら null。</summary>

@@ -29,20 +29,47 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return string.Join("/", segments);
         }
 
-        private static string Segment(Transform transform)
+        /// <summary>シーンの中での完全なパス。<see cref="GetPath"/> と違い、シーンの直下に並ぶ同じ名前のルートも番号で区別する。</summary>
+        internal static string GetScenePath(Transform target)
         {
-            string name = EscapeName(transform.name);
-            Transform parent = transform.parent;
-            if (parent == null)
+            Transform root = target.root;
+            string path = NumberedSegment(root, root.gameObject.scene.GetRootGameObjects().Select(item => item.transform));
+            return target == root ? path : path + "/" + GetPath(target, root);
+        }
+
+        /// <summary>
+        /// root の下の part と同じ場所にある、otherRoot の下の部位。なければ null。
+        /// パスの文字では探さない。生成はモデルの部位の下に子を後ろへ足すので、同じ名前が足されると、番号のないパスが曖昧になるため。
+        /// </summary>
+        internal static Transform FindSame(Transform part, Transform root, Transform otherRoot)
+        {
+            if (part == root)
             {
-                return name;
+                return otherRoot;
             }
 
+            Transform parent = part.parent == null ? null : FindSame(part.parent, root, otherRoot);
+            if (parent == null)
+            {
+                return null;
+            }
+
+            int index = Children(part.parent).Where(child => child.name == part.name).ToList().IndexOf(part);
+            return Children(parent).Where(child => child.name == part.name).ElementAtOrDefault(index);
+        }
+
+        private static string Segment(Transform transform)
+        {
+            return transform.parent == null ? EscapeName(transform.name) : NumberedSegment(transform, Children(transform.parent));
+        }
+
+        private static string NumberedSegment(Transform transform, IEnumerable<Transform> siblings)
+        {
+            string name = EscapeName(transform.name);
             int sameNameCount = 0;
             int index = 0;
-            for (int child = 0; child < parent.childCount; child++)
+            foreach (Transform sibling in siblings)
             {
-                Transform sibling = parent.GetChild(child);
                 if (sibling.name != transform.name)
                 {
                     continue;

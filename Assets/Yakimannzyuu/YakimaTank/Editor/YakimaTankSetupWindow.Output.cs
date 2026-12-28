@@ -244,6 +244,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             PlacementResult placement = YakimaTankScenePlacement.Place(settings, scene);
             if (placement.Succeeded)
             {
+                // 選んでいる車両は変えない。未選択のときだけ、今置いた車両を選ぶ。
+                if (targets.Current == null)
+                {
+                    targets.Forget();
+                }
+
+                targets.MarkStale();
                 _messages.Add($"配置：シーン「{SceneName(scene)}」：{string.Join(" / ", placement.Changes)}");
                 return;
             }
