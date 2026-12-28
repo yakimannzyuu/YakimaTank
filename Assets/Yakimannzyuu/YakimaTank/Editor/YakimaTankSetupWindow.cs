@@ -11,7 +11,7 @@ using VRC.Udon;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）・Output.cs（出力の状態と配置）。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）・Output.cs（出力の状態と配置）・SpawnPose.cs（シーンの車両の一覧と開始姿勢）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -53,12 +53,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void OnEnable()
         {
             Undo.undoRedoPerformed += Repaint;
+            EditorApplication.hierarchyChanged += RepaintForScene;
             EditorApplication.contextualPropertyMenu += AddCopyIdentifier;
         }
 
         private void OnDisable()
         {
             Undo.undoRedoPerformed -= Repaint;
+            EditorApplication.hierarchyChanged -= RepaintForScene;
             EditorApplication.contextualPropertyMenu -= AddCopyIdentifier;
             _working.Discard();
         }
@@ -79,6 +81,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (!DrawTop())
             {
+                _spawnPoses = new YakimaTankSpawnPoseStatus[0];
                 return;
             }
 
@@ -87,6 +90,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 UpdateDiagnostics();
                 UpdateGenerateNote();
                 UpdateUnsaved();
+                UpdateSceneState();
             }
 
             var serialized = new SerializedObject(settings);
@@ -442,30 +446,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 confirmation, out List<string> trackMessages);
             bool wroteFirst = dirty && !EditorUtility.IsDirty(settings) || clips != (settings.leftTrackClip, settings.rightTrackClip);
             ShowGenerated(result, trackMessages, wroteFirst, before);
-        }
-
-        /// <summary>シーンの車両の一覧の状態。手で置いた車両を入れるときと、一覧が古いときに更新する。</summary>
-        private void DrawRegistry()
-        {
-            Scene scene = EditorSceneManager.GetActiveScene();
-            List<string> problems = YakimaTankSceneRegistry.Check(scene);
-            EditorGUILayout.Space();
-            EditorGUILayout.LabelField("シーンの車両の一覧", EditorStyles.boldLabel);
-            if (problems.Count == 0)
-            {
-                EditorGUILayout.HelpBox($"一覧は合っています（車両 {YakimaTankSceneRegistry.FindVehicles(scene).Count} 台）。", MessageType.None);
-            }
-            else
-            {
-                EditorGUILayout.HelpBox("車両の一覧・開始姿勢か、管理パネル（全車両リセット・Bot の行）に、実際の車両と合わない所があります。このままでは同じ人が持つ車両同士が当たる、復活で開始の位置に戻れない、パネルが使えないなどが起き得て、VRChat SDK のビルドも止まります。\n" + string.Join("\n", problems), MessageType.Warning);
-            }
-
-            if (GUILayout.Button("シーンの車両一覧を更新"))
-            {
-                List<string> changes = YakimaTankSceneRegistry.Update(scene);
-                _messages.Clear();
-                _messages.Add(changes.Count > 0 ? string.Join(" / ", changes) + "。シーンを保存してください。" : "シーンの車両の一覧は、もう合っています。");
-            }
         }
 
         private void AddDiagnosticMessages(IEnumerable<SetupDiagnostic> diagnostics)

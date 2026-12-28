@@ -14,6 +14,38 @@ using VRC.Udon;
 
 namespace Yakimannzyuu.YakimaTank.Editor
 {
+    /// <summary>車両 1 台の開始姿勢の状態。</summary>
+    internal enum YakimaTankSpawnPoseState
+    {
+        Recorded,
+        Missing,
+
+        /// <summary>記録した後に車体が動いたか、記録が書き換わった。</summary>
+        Moved,
+
+        /// <summary>同期が自分の車体を指していない。どの車体の位置か決まらないので、一覧の更新では記録しない。</summary>
+        WrongBody
+    }
+
+    /// <summary>車両 1 台の開始姿勢を調べた結果。位置と向きは、調べたときの車体のもの。</summary>
+    internal sealed class YakimaTankSpawnPoseStatus
+    {
+        public YakimaTankVehicleSync Sync;
+
+        /// <summary>同期が指している車体。自分の車体でないことがある。</summary>
+        public YakimaTankVehicle Vehicle;
+        public YakimaTankSpawnPoseState State;
+        public string Path;
+        public Vector3 Position;
+        public Quaternion Rotation;
+
+        /// <summary>調べたときの、開始姿勢の記録。</summary>
+        public (bool Has, Vector3 Position, Quaternion Rotation) Recorded;
+
+        /// <summary>ビルドを止める理由。なければ null。</summary>
+        public string Problem;
+    }
+
     /// <summary>
     /// シーンの車両の一覧（<see cref="YakimaTankVehicleRegistry"/>）を作り直し、実際の車両と合っているかを確かめる。
     /// 一覧は配置と同じく、管理用のルートの下に生成が管理するオブジェクトとして置く。
@@ -421,30 +453,47 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        /// <summary>
-        /// 各車両の同期から車体を引けるか、開始姿勢が記録されていて、今の車体の位置・向きと合うか。
-        /// 実行中は位置・向きを比べない（車体が走っているので、今の値は開始姿勢ではない）。
-        /// </summary>
         private static void CheckSpawnPoses(List<YakimaTankVehicleSync> vehicles, List<string> problems)
         {
-            foreach (YakimaTankVehicleSync sync in vehicles)
-            {
-                YakimaTankVehicle vehicle = sync.vehicle;
-                if (vehicle == null || vehicle.body == null || !vehicle.transform.IsChildOf(sync.transform))
-                {
-                    problems.Add("車両の同期が、自分の車体（YakimaTankVehicle と Rigidbody）を指していません: " + PathOf(sync));
-                    continue;
-                }
+            problems.AddRange(vehicles.Select(SpawnPoseOf).Where(status => status.Problem != null).Select(status => status.Problem));
+        }
 
-                if (!vehicle.hasSpawnPose)
-                {
-                    problems.Add("車両の開始姿勢が記録されていません: " + PathOf(sync));
-                }
-                else if (!EditorApplication.isPlaying && !SpawnPoseMatches(vehicle))
-                {
-                    problems.Add($"車両の開始姿勢 {vehicle.spawnPosition} が、今の位置 {vehicle.body.transform.position} か向きと違います: {PathOf(sync)}");
-                }
+        /// <summary>シーンの車両ごとの開始姿勢の状態（一覧と同じ、階層の順）。ビルドの前の確かめと同じ判定を、画面が車両ごとに見せるために使う。</summary>
+        internal static List<YakimaTankSpawnPoseStatus> SpawnPoses(Scene scene)
+        {
+            return FindVehicles(scene).Select(SpawnPoseOf).ToList();
+        }
+
+        /// <summary>
+        /// 車両の同期から車体を引けるか、開始姿勢が記録されていて、今の車体の位置・向きと合うか。
+        /// 実行中は位置・向きを比べない（車体が走っているので、今の値は開始姿勢ではない）。
+        /// </summary>
+        private static YakimaTankSpawnPoseStatus SpawnPoseOf(YakimaTankVehicleSync sync)
+        {
+            YakimaTankVehicle vehicle = sync.vehicle;
+            var status = new YakimaTankSpawnPoseStatus { Sync = sync, Vehicle = vehicle, Path = PathOf(sync) };
+            if (vehicle == null || vehicle.body == null || !vehicle.transform.IsChildOf(sync.transform))
+            {
+                status.State = YakimaTankSpawnPoseState.WrongBody;
+                status.Problem = "車両の同期が、自分の車体（YakimaTankVehicle と Rigidbody）を指していません: " + status.Path;
+                return status;
             }
+
+            status.Position = vehicle.body.transform.position;
+            status.Rotation = vehicle.body.transform.rotation;
+            status.Recorded = (vehicle.hasSpawnPose, vehicle.spawnPosition, vehicle.spawnRotation);
+            if (!vehicle.hasSpawnPose)
+            {
+                status.State = YakimaTankSpawnPoseState.Missing;
+                status.Problem = "車両の開始姿勢が記録されていません: " + status.Path;
+            }
+            else if (!EditorApplication.isPlaying && !SpawnPoseMatches(vehicle))
+            {
+                status.State = YakimaTankSpawnPoseState.Moved;
+                status.Problem = $"車両の開始姿勢 {vehicle.spawnPosition} が、今の位置 {status.Position} か向きと違います: {status.Path}";
+            }
+
+            return status;
         }
 
         private static bool SpawnPoseMatches(YakimaTankVehicle vehicle)

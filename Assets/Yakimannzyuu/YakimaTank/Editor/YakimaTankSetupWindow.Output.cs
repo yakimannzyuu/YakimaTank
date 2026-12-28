@@ -210,6 +210,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     EditorGUIUtility.PingObject(container);
                 }
             }
+
+            DrawMovedContainer();
         }
 
         private void DrawPlace()
