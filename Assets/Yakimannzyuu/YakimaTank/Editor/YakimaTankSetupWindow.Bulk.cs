@@ -32,17 +32,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _bulkJson = null;
         }
 
-        // 出力先をふさぐファイルやほかの設定と、旧モデルのアセットは、この設定の値を変えずに変わる。
+        // 出力先をふさぐファイルやほかの設定・元のモデルのアセット・クリップの中身・レイヤーは、この設定の値を変えずに変わる。
         private void OnFocus()
         {
             _bulkJson = null;
             _rebindJson = null;
+            _diagnosticsJson = null;
         }
 
         private void OnProjectChange()
         {
-            _bulkJson = null;
-            _rebindJson = null;
+            OnFocus();
             Repaint();
         }
 

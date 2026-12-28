@@ -107,8 +107,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DrawRebindItem(SerializedObject serialized, YakimaTankRebindItem item)
         {
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            using (var row = new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
+                MarkRow(YakimaTankDiagnosticNavigation.RebindRow(item.Field), row.rect);
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     // 選んだ部位が後で消えた行も、印を外せるようにしておく。外せないと、ほかの行の反映まで止まる。

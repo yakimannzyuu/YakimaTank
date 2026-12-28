@@ -25,7 +25,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         AfterPrototype,
 
         /// <summary>値は保持して生成できるが、今の版では使わない。</summary>
-        NotUsedYet
+        NotUsedYet,
+
+        /// <summary>元のモデルを替えた後などに残った、今のモデルにない部位への参照。</summary>
+        OldReference
     }
 
     public sealed class SetupDiagnostic
@@ -39,6 +42,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         public SetupDiagnosticReason Reason;
 
+        /// <summary>
+        /// 直す欄（左右の重複なら両方）。最初の 1 つが、この診断を数える手順を決める。空なら <see cref="Field"/> の欄だけ。
+        /// Field を要素の識別子に変えないのは、連携と一括反映が項目名のまま比べているため。
+        /// </summary>
+        internal IReadOnlyList<YakimaTankDiagnosticPlace> Places = new YakimaTankDiagnosticPlace[0];
+
         public override string ToString()
         {
             return $"{Severity} {Field}: {Message}";
@@ -50,6 +59,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
     {
         /// <summary>戦車とプレイヤーの当たりを外すのに使う、VRChat の標準のレイヤー。</summary>
         public const string WalkthroughLayer = "Walkthrough";
+
+        /// <summary>診断を 1 つ足す。places は直す欄（<see cref="SetupDiagnostic.Places"/>）。</summary>
+        private delegate void Report(string field, string message, params YakimaTankDiagnosticPlace[] places);
 
         /// <summary>テストで、レイヤーがないプロジェクトを再現するための口。</summary>
         internal static Func<string, int> LayerLookupForTests;
@@ -112,8 +124,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public static List<SetupDiagnostic> Validate(YakimaTankSetupSettingsV0_8 settings)
         {
             var diagnostics = new List<SetupDiagnostic>();
-            void Error(string field, string message) => diagnostics.Add(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = field, Message = message });
-            void Warning(string field, string message) => diagnostics.Add(new SetupDiagnostic { Severity = SetupSeverity.Warning, Field = field, Message = message });
+            void Error(string field, string message, params YakimaTankDiagnosticPlace[] places) =>
+                diagnostics.Add(new SetupDiagnostic { Severity = SetupSeverity.Error, Field = field, Message = message, Places = places });
+            void Warning(string field, string message, params YakimaTankDiagnosticPlace[] places) =>
+                diagnostics.Add(new SetupDiagnostic { Severity = SetupSeverity.Warning, Field = field, Message = message, Places = places });
             void Add(SetupSeverity severity, SetupDiagnosticReason reason, string field, string message) =>
                 diagnostics.Add(new SetupDiagnostic { Severity = severity, Reason = reason, Field = field, Message = message });
 
@@ -137,6 +151,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             ValidateStructure(settings, Add);
             ValidateModel(settings, Error, Warning);
+            diagnostics.AddRange(OldReferences(settings));
             ValidateValues(settings, Error);
             ValidateOutput(settings, Error);
             return diagnostics;
@@ -197,7 +212,28 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return diagnostics.Any(d => d.Severity == SetupSeverity.Error);
         }
 
-        private static void ValidateModel(YakimaTankSetupSettingsV0_8 settings, System.Action<string, string> error, System.Action<string, string> warning)
+        /// <summary>
+        /// 今のモデルにない部位を指す参照。任意の欄（回すだけの輪・履帯の対象）と、画面に出さない装甲・2 組目以降の砲塔も止める。
+        /// 必須の欄と砲口は <see cref="ValidateModel"/> が理由を分けて Error にするので、二重に出さない。
+        /// </summary>
+        private static IEnumerable<SetupDiagnostic> OldReferences(YakimaTankSetupSettingsV0_8 settings)
+        {
+            return YakimaTankModelRebind.OldFields(settings)
+                .Where(field => field != nameof(settings.body) &&
+                                !field.StartsWith(nameof(settings.leftWheels) + "[") && !field.StartsWith(nameof(settings.rightWheels) + "[") &&
+                                !field.StartsWith(nameof(settings.turrets) + "[0]."))
+                .Select(field => new SetupDiagnostic
+                {
+                    Severity = SetupSeverity.Error,
+                    Reason = SetupDiagnosticReason.OldReference,
+                    Field = field,
+                    Message = "今のモデルにない部位を指しています。手順 1 の「差し替えで確認する項目」で結び直すか、外してください。" +
+                              "そこで外せない欄（装甲や 2 組目以降の砲塔）が要らないときは、設定アセットの Inspector で消してください。",
+                    Places = new[] { YakimaTankDiagnosticPlace.At(settings, field) }
+                });
+        }
+
+        private static void ValidateModel(YakimaTankSetupSettingsV0_8 settings, Report error, Report warning)
         {
             GameObject model = settings.modelPrefab;
             if (model == null)
@@ -237,8 +273,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 error(nameof(settings.body), "車体の範囲を求められません。砲塔と砲身を除くと、車体の下にメッシュがありません。車体には、車体のメッシュがある階層を選んでください。");
             }
 
-            ValidateWheels(settings.leftWheels, nameof(settings.leftWheels), model, modelPath, error);
-            ValidateWheels(settings.rightWheels, nameof(settings.rightWheels), model, modelPath, error);
+            YakimaTankDiagnosticPlace At(string list, int index) => YakimaTankDiagnosticPlace.At(settings, $"{list}[{index}]");
+
+            ValidateWheels(settings.leftWheels, nameof(settings.leftWheels), model, modelPath, error, At);
+            ValidateWheels(settings.rightWheels, nameof(settings.rightWheels), model, modelPath, error, At);
 
             foreach ((string field, Transform[] wheels) in new[]
                      {
@@ -248,30 +286,37 @@ namespace Yakimannzyuu.YakimaTank.Editor
                          (nameof(settings.rightExtraWheels), settings.rightExtraWheels)
                      })
             {
-                ValidateWheelHierarchy(wheels, field, model, settings.body, turret, barrel, error);
+                ValidateWheelHierarchy(wheels, field, model, settings.body, turret, barrel, error, At);
             }
 
-            IEnumerable<Transform> left = settings.leftWheels ?? new Transform[0];
-            IEnumerable<Transform> right = settings.rightWheels ?? new Transform[0];
+            Transform[] left = settings.leftWheels ?? new Transform[0];
+            Transform[] right = settings.rightWheels ?? new Transform[0];
             foreach (Transform shared in left.Where(t => t != null).Intersect(right.Where(t => t != null)))
             {
-                error(nameof(settings.rightWheels), $"同じ転輪が左右の両方にあります: {YakimaTankModelPaths.GetPath(shared, model.transform)}");
+                error(nameof(settings.rightWheels), $"同じ転輪が左右の両方にあります: {YakimaTankModelPaths.GetPath(shared, model.transform)}",
+                    At(nameof(settings.leftWheels), Array.IndexOf(left, shared)), At(nameof(settings.rightWheels), Array.IndexOf(right, shared)));
             }
 
             int leftCount = settings.leftWheels?.Length ?? 0;
             int rightCount = settings.rightWheels?.Length ?? 0;
             if (leftCount > 0 && rightCount > 0 && leftCount != rightCount)
             {
-                warning(nameof(settings.rightWheels), $"左右の転輪の数が違います（左 {leftCount}・右 {rightCount}）。まっすぐ進まないことがあります。");
+                warning(nameof(settings.rightWheels), $"左右の転輪の数が違います（左 {leftCount}・右 {rightCount}）。まっすぐ進まないことがあります。",
+                    YakimaTankDiagnosticPlace.Of(nameof(settings.leftWheels)), YakimaTankDiagnosticPlace.Of(nameof(settings.rightWheels)));
             }
 
             if (settings.wheelRadius <= 0f)
             {
-                foreach (Transform wheel in left.Concat(right).Where(t => t != null && BelongsTo(t, model, modelPath)))
+                foreach ((string field, Transform[] wheels) in new[] { (nameof(settings.leftWheels), left), (nameof(settings.rightWheels), right) })
                 {
-                    if (!YakimaTankBounds.HasMesh(wheel))
+                    for (int index = 0; index < wheels.Length; index++)
                     {
-                        error(nameof(settings.wheelRadius), $"転輪にメッシュがないので半径を求められません: {YakimaTankModelPaths.GetPath(wheel, model.transform)}。半径を指定してください。");
+                        Transform wheel = wheels[index];
+                        if (BelongsTo(wheel, model, modelPath) && !YakimaTankBounds.HasMesh(wheel))
+                        {
+                            error(nameof(settings.wheelRadius), $"転輪にメッシュがないので半径を求められません: {YakimaTankModelPaths.GetPath(wheel, model.transform)}。半径を指定してください。",
+                                YakimaTankDiagnosticPlace.Of(nameof(settings.wheelRadius)), At(field, index));
+                        }
                     }
                 }
             }
@@ -324,7 +369,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static void ValidateWheels(Transform[] wheels, string field, GameObject model, string modelPath, System.Action<string, string> error)
+        private static void ValidateWheels(Transform[] wheels, string field, GameObject model, string modelPath, Report error,
+            Func<string, int, YakimaTankDiagnosticPlace> at)
         {
             if (wheels == null || wheels.Length == 0)
             {
@@ -332,21 +378,21 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            var seen = new HashSet<Transform>();
             for (int index = 0; index < wheels.Length; index++)
             {
                 Transform wheel = wheels[index];
+                int first = Array.IndexOf(wheels, wheel);
                 if (wheel == null)
                 {
-                    error(field, $"{index} 番目の転輪が空です。");
+                    error(field, $"{index} 番目の転輪が空です。", at(field, index));
                 }
                 else if (!BelongsTo(wheel, model, modelPath))
                 {
-                    error(field, $"{index} 番目の転輪が、元のモデルの中を指していません。");
+                    error(field, $"{index} 番目の転輪が、元のモデルの中を指していません。", at(field, index));
                 }
-                else if (!seen.Add(wheel))
+                else if (first < index)
                 {
-                    error(field, $"同じ転輪が 2 回あります: {YakimaTankModelPaths.GetPath(wheel, model.transform)}");
+                    error(field, $"同じ転輪が 2 回あります: {YakimaTankModelPaths.GetPath(wheel, model.transform)}", at(field, first), at(field, index));
                 }
             }
         }
@@ -356,17 +402,23 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 砲塔や砲身の子孫は止めない。輪だけを動かしても、親のゲーム用の階層は動かないため。
         /// </summary>
         private static void ValidateWheelHierarchy(Transform[] wheels, string field, GameObject model, Transform body, Transform turret, Transform barrel,
-            System.Action<string, string> error)
+            Report error, Func<string, int, YakimaTankDiagnosticPlace> at)
         {
-            foreach (Transform wheel in (wheels ?? new Transform[0]).Where(t => t != null))
+            for (int index = 0; index < (wheels?.Length ?? 0); index++)
             {
+                Transform wheel = wheels[index];
+                if (wheel == null)
+                {
+                    continue;
+                }
+
                 foreach ((string name, Transform part) in new[] { ("車体", body), ("砲塔", turret), ("砲身", barrel) })
                 {
                     if (part != null && part.IsChildOf(wheel))
                     {
                         // モデルのルートのパスは空になるので、名前を出す。
                         string path = wheel == model.transform ? model.name : YakimaTankModelPaths.GetPath(wheel, model.transform);
-                        error(field, $"輪に、{name}か、{name}を含む階層が指定されています: {path}。輪を回すと{name}も動くので、輪だけの階層を選んでください。");
+                        error(field, $"輪に、{name}か、{name}を含む階層が指定されています: {path}。輪を回すと{name}も動くので、輪だけの階層を選んでください。", at(field, index));
                         break;
                     }
                 }
@@ -378,7 +430,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return transform != null && AssetDatabase.GetAssetPath(transform) == modelPath && transform.root == model.transform;
         }
 
-        private static void ValidateValues(YakimaTankSetupSettingsV0_8 settings, System.Action<string, string> error)
+        private static void ValidateValues(YakimaTankSetupSettingsV0_8 settings, Report error)
         {
             void Positive(string field, float value)
             {
@@ -468,7 +520,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return !float.IsNaN(value) && !float.IsInfinity(value);
         }
 
-        private static void ValidateOutput(YakimaTankSetupSettingsV0_8 settings, System.Action<string, string> error)
+        private static void ValidateOutput(YakimaTankSetupSettingsV0_8 settings, Report error)
         {
             string path = settings.outputPrefabPath ?? string.Empty;
             if (!path.StartsWith("Assets/") || !path.EndsWith(".prefab") || path.Length <= "Assets/.prefab".Length)
