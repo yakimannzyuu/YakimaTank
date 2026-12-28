@@ -42,6 +42,11 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
         {
             yield return Place();
             YakimaTankVehicle vehicle = YakimaTankSceneRegistry.FindVehicles(_vehicleRoot.scene).Single().vehicle;
+
+            // シーンに置いた車両と同じく、開始姿勢の記録がある状態にする。記録がないと、ずれより先に「記録なし」と判定される。
+            vehicle.hasSpawnPose = true;
+            vehicle.spawnPosition = vehicle.body.transform.position;
+            vehicle.spawnRotation = vehicle.body.transform.rotation;
             object udonBefore = _vehicle.GetProgramVariable(nameof(YakimaTankVehicle.spawnPosition));
             var before = (vehicle.hasSpawnPose, vehicle.spawnPosition, vehicle.spawnRotation);
             _vehicleRoot.transform.position += new Vector3(5f, 0f, 5f);
@@ -49,7 +54,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             Assert.That(YakimaTankSceneRegistry.RecordSpawnPoses(_vehicleRoot.scene), Is.Empty);
             Assert.That((vehicle.hasSpawnPose, vehicle.spawnPosition, vehicle.spawnRotation), Is.EqualTo(before));
             Assert.That(_vehicle.GetProgramVariable(nameof(YakimaTankVehicle.spawnPosition)), Is.EqualTo(udonBefore));
-            Assert.That(YakimaTankSceneRegistry.SpawnPoses(_vehicleRoot.scene).Single().State, Is.Not.EqualTo(YakimaTankSpawnPoseState.Moved));
+            Assert.That(YakimaTankSceneRegistry.SpawnPoses(_vehicleRoot.scene).Single().State, Is.EqualTo(YakimaTankSpawnPoseState.Recorded));
         }
 
         [UnityTest]

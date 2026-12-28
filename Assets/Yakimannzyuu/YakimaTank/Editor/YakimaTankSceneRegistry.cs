@@ -39,6 +39,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         public Vector3 Position;
         public Quaternion Rotation;
 
+        /// <summary>調べたときの、開始姿勢の記録。</summary>
+        public (bool Has, Vector3 Position, Quaternion Rotation) Recorded;
+
         /// <summary>ビルドを止める理由。なければ null。</summary>
         public string Problem;
     }
@@ -478,6 +481,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             status.Position = vehicle.body.transform.position;
             status.Rotation = vehicle.body.transform.rotation;
+            status.Recorded = (vehicle.hasSpawnPose, vehicle.spawnPosition, vehicle.spawnRotation);
             if (!vehicle.hasSpawnPose)
             {
                 status.State = YakimaTankSpawnPoseState.Missing;

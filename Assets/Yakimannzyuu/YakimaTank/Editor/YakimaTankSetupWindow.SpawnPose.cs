@@ -49,7 +49,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        /// <summary>見せている車両が、調べた後に動いたか、消えたか、別の車体を指すようになったか。シーンを探し直さず、控えた車両だけを見る。</summary>
+        /// <summary>見せている車両が、調べた後に動いたか、消えたか、別の車体を指すようになったか、開始姿勢の記録が変わったか。シーンを探し直さず、控えた車両だけを見る。</summary>
         internal bool HasShownVehicleMoved()
         {
             return !EditorApplication.isPlaying && _spawnPoses.Any(HasMoved);
@@ -69,7 +69,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Transform body = vehicle.body.transform;
-            return body.position != status.Position || body.rotation != status.Rotation;
+            return body.position != status.Position || body.rotation != status.Rotation ||
+                   !status.Recorded.Equals((vehicle.hasSpawnPose, vehicle.spawnPosition, vehicle.spawnRotation));
         }
 
         private void DrawRegistry()
@@ -123,7 +124,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (others.Length > 0)
             {
-                text += "\nこのままでは、車両同士の当たりや管理パネル（全車両リセット・Bot の行）が正しく動かないことがあります。\n" + string.Join("\n", others);
+                text += "\nこのままでは、車両同士の当たり・同期・管理パネル（全車両リセット・Bot の行）などが正しく動かないことがあります。\n" + string.Join("\n", others);
             }
 
             EditorGUILayout.HelpBox(text, MessageType.Warning);
@@ -169,8 +170,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static string RecordedText(YakimaTankSpawnPoseStatus status)
         {
-            YakimaTankVehicle vehicle = status.Sync.vehicle;
-            return vehicle == null ? "不明" : PoseText(vehicle.spawnPosition, vehicle.spawnRotation);
+            return PoseText(status.Recorded.Position, status.Recorded.Rotation);
         }
 
         private static string PoseText(Vector3 position, Quaternion rotation)

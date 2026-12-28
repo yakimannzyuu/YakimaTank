@@ -158,6 +158,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(vehicle.spawnPosition, Is.EqualTo(recorded));
                 Assert.That(_scene.isDirty, Is.False);
 
+                RevertSpawnPose(vehicle);
+                Assert.That(window.HasShownVehicleMoved(), Is.True, "記録だけが消えたことにも気づく");
+                Draw(window);
+                Assert.That(window.HasShownVehicleMoved(), Is.False);
+
                 Object.DestroyImmediate(manual);
                 Assert.That(window.HasShownVehicleMoved(), Is.True, "消えた車両にも気づく");
             });
