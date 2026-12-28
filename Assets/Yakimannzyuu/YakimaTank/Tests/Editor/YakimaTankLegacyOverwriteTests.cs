@@ -333,6 +333,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [TestCase(nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget))]
         public void 確認後に履帯の項目を変えたら明示上書きでも書き込まない(string field)
         {
+            // 履帯の対象は同じモデルの中から選ぶ。別のモデルの部位だと、確認の照合より前に旧参照の Error で止まる。
+            _model = _workspace.CreateModel("TrackSource", withEffectParts: true);
+            _settings = _workspace.CreateSettings(_model, "TrackSettings");
             AssertStopsAfterConfirmation(() =>
             {
                 switch (field)
@@ -361,11 +364,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }, field + " の変更");
         }
 
-        /// <summary>履帯の対象にする SkinnedMeshRenderer（演出の部位のある別のモデルの中）。</summary>
+        /// <summary>履帯の対象にする SkinnedMeshRenderer（今のモデルの中）。</summary>
         private SkinnedMeshRenderer TrackRenderer(string path)
         {
-            GameObject model = _workspace.CreateModel("TrackSource", withEffectParts: true);
-            return model.transform.Find(path).GetComponent<SkinnedMeshRenderer>();
+            return _model.transform.Find(path).GetComponent<SkinnedMeshRenderer>();
         }
 
         [Test]
