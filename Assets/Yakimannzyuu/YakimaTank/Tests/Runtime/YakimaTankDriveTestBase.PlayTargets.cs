@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -53,6 +54,55 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             {
                 window.Close();
             }
+        }
+
+        [UnityTest]
+        public IEnumerator 作業値の座席は破線で今の座席は実線で出て再適用で一致し設定が変わっても車両に付いたままになる()
+        {
+            yield return Place();
+            Vector3 saved = _settings.seatOffset;
+            var window = ScriptableObject.CreateInstance<YakimaTankSetupWindow>();
+            try
+            {
+                var serialized = new SerializedObject(window);
+                serialized.FindProperty("settings").objectReferenceValue = _settings;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                window.position = new Rect(20f, 20f, 760f, 1100f);
+                window.ShowPopup();
+                window.SelectTarget(_vehicle);
+                DrawWindow(window);
+                Assert.That(window.Output.State, Is.EqualTo(YakimaTankOutputState.Current), "生成物が今の設定と合わない（判定にならない）");
+                Assert.That(window.SceneLines.Basis, Is.EqualTo(YakimaTankSceneBasis.Vehicle), window.SceneStatus);
+
+                window.SelectRow(nameof(YakimaTankSetupSettingsV0_8.seatOffset));
+                window.WorkingValues.seatOffset = saved + new Vector3(0f, 0.3f, 0f);
+                DrawWindow(window);
+                Assert.That(window.IsRowVisible(nameof(YakimaTankSetupSettingsV0_8.seatOffset)), Is.True, "座席の欄が見えていない（判定にならない）");
+                YakimaTankSceneLine[] seats = SeatLines(window);
+                Assert.That(seats.Length, Is.EqualTo(2));
+                Vector3 difference = seats.Single(line => line.Dashed).Shape.Center - seats.Single(line => !line.Dashed).Shape.Center;
+                Assert.That(Vector3.Distance(difference, new Vector3(0f, 0.3f, 0f)), Is.LessThan(1e-3f), "破線が作業値、実線が今の車両");
+
+                Assert.That(YakimaTankPlayTuning.ReapplyFor(_settings, _vehicle, window.WorkingValues), Is.Null);
+                DrawWindow(window);
+                Assert.That(SeatLines(window).Single().Dashed, Is.False, "再適用した後");
+
+                // 「作業値を設定に保存」と同じく、Play の値だけが設定で変わった状態。ファイルには書かない。
+                _settings.seatOffset = window.WorkingValues.seatOffset;
+                DrawWindow(window);
+                Assert.That(window.Output.State, Is.EqualTo(YakimaTankOutputState.Outdated));
+                Assert.That(window.SceneLines.Basis, Is.EqualTo(YakimaTankSceneBasis.Vehicle), window.SceneStatus);
+            }
+            finally
+            {
+                _settings.seatOffset = saved;
+                window.Close();
+            }
+        }
+
+        private static YakimaTankSceneLine[] SeatLines(YakimaTankSetupWindow window)
+        {
+            return window.SceneLines.Lines.Where(line => line.Shape.Kind == YakimaTankShapeKind.Seat).ToArray();
         }
 
         private static void DrawWindow(YakimaTankSetupWindow window)

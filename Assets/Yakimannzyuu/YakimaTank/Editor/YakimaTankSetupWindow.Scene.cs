@@ -30,13 +30,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
         [NonSerialized] private bool _hidden;
 
         [NonSerialized] private YakimaTankVehicleShape _shape;
-        [NonSerialized] private object _shapeInput;
+
+        // 形に使う値（null なら必ず作り直す）と、それを求めたときの設定の全部の値。
+        [NonSerialized] private string _shapeInput;
+        [NonSerialized] private string _shapeJson;
+        [NonSerialized] private YakimaTankPartCandidates _shapeParts;
         private readonly Dictionary<(string Row, Transform Part), YakimaTankShapeLine> _candidateLines = new Dictionary<(string, Transform), YakimaTankShapeLine>();
+        private readonly Dictionary<string, Transform[]> _choices = new Dictionary<string, Transform[]>();
         [NonSerialized] private YakimaTankShapeLine _appliedSeat;
         [NonSerialized] private object _appliedSeatInput;
-        [NonSerialized] private Vector3? _pivot;
-        [NonSerialized] private Settings _pivotSettings;
-        [NonSerialized] private (UdonBehaviour Vehicle, int Version, float Size) _targetSize;
+
+        // 仮の基準。Play の往復と再読込で、線が別の所へ飛ばないように残す。
+        [SerializeField] private bool hasPivot;
+        [SerializeField] private Vector3 pivot;
+        [SerializeField] private Settings pivotSettings;
+        private readonly Dictionary<UdonBehaviour, float> _vehicleSizes = new Dictionary<UdonBehaviour, float>();
+        [NonSerialized] private (int Version, int Scans) _vehicleSizesInput;
 
         [NonSerialized] private string _sceneStatus = string.Empty;
         [NonSerialized] private string _sceneProblem;
@@ -57,6 +66,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>線の形を作り直した回数（描き直しだけでは作り直さないことを、テストで確かめる）。</summary>
         internal int ShapeBuilds { get; private set; }
 
+        /// <summary>Play 中の作業値（テストが、保存せずに変える）。</summary>
+        internal Settings WorkingValues => _working.For(settings);
+
         private void ConnectScene()
         {
             wantsMouseEnterLeaveWindow = true;
@@ -67,6 +79,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DisconnectScene()
         {
+            targets.Remember();
             SceneView.duringSceneGui -= OnSceneGui;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             if (s_sceneOwner == this)
@@ -102,7 +115,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void OnPlayModeChanged(PlayModeStateChange change)
         {
-            if (change == PlayModeStateChange.EnteredPlayMode || change == PlayModeStateChange.EnteredEditMode)
+            if (change == PlayModeStateChange.ExitingEditMode)
+            {
+                targets.Remember();
+            }
+            else if (change == PlayModeStateChange.EnteredPlayMode || change == PlayModeStateChange.EnteredEditMode)
             {
                 targets.Reconnect();
             }
@@ -143,7 +160,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _scene.Clear();
         }
 
-        /// <summary>対象・形・場所の更新。Layout だけで行う。形を作り直すのは、設定・モデル・素材が変わったときだけ。</summary>
+        /// <summary>対象・形・場所の更新。Layout だけで行う。形を作り直すのは、形に使う設定の値・モデル・素材が変わったときだけ。</summary>
         private void UpdateScene()
         {
             // 手順 8 には空間と対応する欄がなく、描くたびにシーンの車両を調べる。マウスを動かすだけで調べ続けないようにする。
@@ -173,15 +190,26 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             UpdateParts(settings.modelPrefab, settings.modelRotation);
-            object input = (_parts, EditorApplication.isPlaying ? EditorJsonUtility.ToJson(values) : _diagnosticsJson);
-            if (input.Equals(_shapeInput))
+            string json = EditorApplication.isPlaying ? EditorJsonUtility.ToJson(values) : _diagnosticsJson;
+            bool sameParts = _shapeInput != null && _shapeParts == _parts;
+            if (sameParts && _shapeJson == json)
+            {
+                return;
+            }
+
+            // 音量などを動かす間に、全部の部位のメッシュを調べ直さない。
+            string input = YakimaTankVehicleShape.InputOf(values);
+            _shapeJson = json;
+            if (sameParts && _shapeInput == input)
             {
                 return;
             }
 
             _shapeInput = input;
+            _shapeParts = _parts;
             _shape = new YakimaTankVehicleShape(values, _parts);
             _candidateLines.Clear();
+            _choices.Clear();
             ShapeBuilds++;
         }
 
@@ -196,7 +224,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             YakimaTankPlayTarget target = targets.Current;
-            if (target != null && _output.State == YakimaTankOutputState.Current)
+            if (target != null && MatchesOutput())
             {
                 _scene.PlaceOnVehicle(_shape, target.Vehicle, _outputVersion);
                 UpdateAppliedSeat(target.Vehicle);
@@ -212,12 +240,21 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return "線の場所：なし。" + targets.Problem;
             }
 
-            bool hasView = TryGetPivot(out Vector3 pivot);
-            float size = SizeOf(_shape.Outline);
-            (Vector3 position, Quaternion rotation) = YakimaTankSetupSceneView.PreviewPose(settings, pivot, size,
-                target == null ? ((Vector3, Quaternion, float)?)null : (target.Vehicle.transform.position, target.Vehicle.transform.rotation, TargetSize(target.Vehicle)));
+            UpdatePivot();
+            (Vector3 position, Quaternion rotation) = YakimaTankSetupSceneView.PreviewPose(settings, hasPivot ? pivot : Vector3.zero, SizeOf(_shape.Outline),
+                targets.SceneVehicles.Select(vehicle => (vehicle.transform.position, vehicle.transform.rotation, VehicleSize(vehicle))).ToArray());
             _scene.PlaceOnPreview(_shape, position, rotation);
-            return (hasView ? string.Empty : "Scene ビューを開くと、線が出ます。") + "線の場所：仮表示（実際の配置ではありません）。" + (target == null ? targets.Problem : $"出力が「{Text(_output)}」なので、配置車には重ねません。");
+            return (hasPivot ? string.Empty : "Scene ビューを開くと、線が出ます。") + "線の場所：仮表示（実際の配置ではありません）。" + (target == null ? targets.Problem : $"出力が「{Text(_output)}」なので、配置車には重ねません。");
+        }
+
+        /// <summary>
+        /// 選んだ車両に線を重ねてよいか。Play 中に作業値を設定へ保存すると出力は古くなるが、変わったのが Play で動かせる値だけなら
+        /// 車両の部位は同じなので、調整の途中で線を車両から離さない。
+        /// </summary>
+        private bool MatchesOutput()
+        {
+            return _output.State == YakimaTankOutputState.Current ||
+                   (EditorApplication.isPlaying && _output.State == YakimaTankOutputState.Outdated && _output.Changes.Count > 0 && _output.Changes.All(PlayFields.Contains));
         }
 
         /// <summary>Play 中の車両が今使っている座席のずらしが、作業値と違うときだけ、両方の線を出す。</summary>
@@ -239,31 +276,36 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>配置予定の位置がないときの仮の基準。最初の Scene ビューの注視点を 1 回だけ控え、視点を動かしても付いて行かない。</summary>
-        private bool TryGetPivot(out Vector3 pivot)
+        private void UpdatePivot()
         {
-            if (_pivotSettings != settings)
+            if (pivotSettings != settings)
             {
-                _pivotSettings = settings;
-                _pivot = null;
+                pivotSettings = settings;
+                hasPivot = false;
             }
 
-            if (_pivot == null && SceneView.sceneViews.Count > 0)
+            if (!hasPivot && SceneView.sceneViews.Count > 0)
             {
-                _pivot = ((SceneView)SceneView.sceneViews[0]).pivot;
+                hasPivot = true;
+                pivot = ((SceneView)SceneView.sceneViews[0]).pivot;
             }
-
-            pivot = _pivot ?? Vector3.zero;
-            return _pivot != null;
         }
 
-        private float TargetSize(UdonBehaviour vehicle)
+        private float VehicleSize(UdonBehaviour vehicle)
         {
-            if (_targetSize.Vehicle != vehicle || _targetSize.Version != _outputVersion)
+            if (_vehicleSizesInput != (_outputVersion, targets.Scans))
             {
-                _targetSize = (vehicle, _outputVersion, SizeOf(YakimaTankBounds.TryGetLocalBounds(vehicle.transform, vehicle.transform, out Bounds bounds) ? bounds : (Bounds?)null));
+                _vehicleSizesInput = (_outputVersion, targets.Scans);
+                _vehicleSizes.Clear();
             }
 
-            return _targetSize.Size;
+            if (!_vehicleSizes.TryGetValue(vehicle, out float size))
+            {
+                size = SizeOf(YakimaTankBounds.TryGetLocalBounds(vehicle.transform, vehicle.transform, out Bounds bounds) ? bounds : (Bounds?)null);
+                _vehicleSizes.Add(vehicle, size);
+            }
+
+            return size;
         }
 
         private static float SizeOf(Bounds? bounds)
@@ -304,7 +346,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 SelectTarget(selected == 0 ? null : targets.All[selected - 1].Vehicle);
             }
 
-            EditorGUILayout.LabelField(_sceneStatus + (_shownSceneProblem == null ? string.Empty : "\n" + _shownSceneProblem), EditorStyles.wordWrappedMiniLabel);
+            // 高さを固定する。マウスの下の行の理由が出入りするたびに中身がずれると、行がマウスから外れて出没を繰り返す。
+            string status = _sceneStatus + (_shownSceneProblem == null ? string.Empty : "\n" + _shownSceneProblem);
+            GUIStyle style = EditorStyles.wordWrappedMiniLabel;
+            EditorGUILayout.LabelField(new GUIContent(status, status), style, GUILayout.Height(style.lineHeight * (_narrow ? 4 : 3) + style.padding.vertical));
             DrawLine();
         }
 
@@ -463,7 +508,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             IEnumerable<Transform> parts = row == _checkField ? new[] { _checked }
                 : step != YakimaTankSetupStep.Model ? new Transform[0]
                 : _rebind?.Items.Where(item => YakimaTankDiagnosticNavigation.RebindRow(item.Field) == row).Select(item => item.Target)
-                  ?? _bulk?.Items.Where(item => BulkRow(item.Field) == row && item.State == YakimaTankBulkState.Assign).SelectMany(item => item.Parts)
+                  ?? _bulk?.Items.Where(item => BulkRow(item.Field) == row).SelectMany(item => item.State == YakimaTankBulkState.Choose ? ChoicesOf(item.Field) : item.Parts)
                   ?? new Transform[0];
             foreach (Transform part in parts.Where(part => part != null))
             {
@@ -478,6 +523,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     yield return line;
                 }
             }
+        }
+
+        /// <summary>一括反映が 1 つに決められない欄の、選べる部位。割り当てか部位が変わるまで調べ直さない。</summary>
+        private IEnumerable<Transform> ChoicesOf(string field)
+        {
+            if (!_choices.TryGetValue(field, out Transform[] parts))
+            {
+                parts = field == nameof(Settings.outputPrefabPath) ? new Transform[0] : _parts.For(field, settings).Select(info => info.Part).ToArray();
+                _choices.Add(field, parts);
+            }
+
+            return parts;
         }
 
         private static string BulkRow(string field)

@@ -114,18 +114,70 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 選んだ車両が消えたら未選択のままにしてほかの車両へ移さない()
         {
             UdonBehaviour vehicle = Add(_settings);
+            UdonBehaviour heir = Add(_settings);
+            Add(_settings);
             _targets.Select(vehicle);
             Refresh();
+            string key = _targets.Current.Key;
             Object.DestroyImmediate(vehicle.gameObject);
             Assert.That(_targets.HasMissing, Is.True);
             for (int count = 0; count < 2; count++)
             {
                 _targets.Refresh(_settings, 0);
+                Assert.That(_targets.All.Single(target => target.Vehicle == heir).Key, Is.EqualTo(key), "前提：消えた車両のパスを、残った車両が継ぐ");
                 Assert.That(_targets.Current, Is.Null);
                 Assert.That(_targets.Problem, Does.Contain("未選択"));
-                Assert.That(_targets.All.Count, Is.EqualTo(1), "残った車両は一覧にある");
+                Assert.That(_targets.All.Count, Is.EqualTo(3), "残った車両は一覧にある");
+
+                // Play の往復か再読込。
+                _targets.Remember();
                 _targets.Reconnect();
             }
+        }
+
+        [Test]
+        public void 調べ直す前に作り直されても消えた車両を継いだ車両や未選択からほかの車両へ移さない([Values] bool deselect)
+        {
+            // 同じ名前が 2 台以上残るときだけ番号が付くので、消した後にも 2 台残す。
+            UdonBehaviour vehicle = Add(_settings);
+            Add(_settings);
+            Add(_settings);
+            _targets.Select(vehicle);
+            Refresh();
+            if (deselect)
+            {
+                _targets.Select(null);
+            }
+            else
+            {
+                Object.DestroyImmediate(vehicle.gameObject);
+            }
+
+            _targets.Remember();
+            _targets.Reconnect();
+            Refresh();
+            Assert.That(_targets.All, Is.Not.Empty);
+            Assert.That(_targets.Current, Is.Null);
+        }
+
+        [Test]
+        public void 調べた後に名前や並びが変わっても作り直した後に同じ車両を選び直す()
+        {
+            UdonBehaviour first = Add(_settings);
+            UdonBehaviour second = Add(_settings);
+            _targets.Select(second);
+            Refresh();
+            second.transform.SetSiblingIndex(first.transform.GetSiblingIndex());
+            _targets.Remember();
+            _targets.Reconnect();
+            Refresh();
+            Assert.That(_targets.Current.Vehicle, Is.SameAs(second), "並び");
+
+            second.gameObject.name = "Renamed";
+            _targets.Remember();
+            _targets.Reconnect();
+            Refresh();
+            Assert.That(_targets.Current.Vehicle, Is.SameAs(second), "名前");
         }
 
         [Test]

@@ -60,9 +60,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             _workspace.Dispose();
         }
 
-        [Test]
-        public void 線の位置と半径は保存した生成Prefabの部品と一致する([Values(0f, 0.55f)] float radius)
+        [TestCase(0f, 1f)]
+        [TestCase(0.55f, 1f)]
+        [TestCase(0f, 1.25f)]
+        public void 線の位置と半径は保存した生成Prefabの部品と一致する(float radius, float scale)
         {
+            TestWorkspace.EditModel(_model, root => root.localScale = Vector3.one * scale);
             _settings.wheelRadius = radius;
             Generate();
             Transform root = Prefab().transform;
@@ -79,7 +82,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(Lines(shape, Kind.Wheel).Single(line => line.Row == mount.Row).Radius, Is.EqualTo(collider.radius).Within(Tolerance), mount.Row);
             }
 
-            Assert.That(Lines(shape, Kind.Wheel).Select(line => line.Radius).Distinct().Count(), Is.EqualTo(radius > 0f ? 1 : 2), "前提：自動の半径は輪ごとに違う");
+            Assert.That(Lines(shape, Kind.Wheel).Select(line => Mathf.RoundToInt(line.Radius / Tolerance)).Distinct().Count(), Is.EqualTo(radius > 0f ? 1 : 2), "前提：自動の半径は輪ごとに違う");
             BoxCollider body = root.Find(YakimaTankSetupService.CollidersName + "/" + YakimaTankSetupService.BodyColliderName).GetComponent<BoxCollider>();
             YakimaTankShapeLine box = Lines(shape, Kind.BodyCollider).Single();
             Near(box.Center, body.transform.TransformPoint(body.center), "車体のコライダーの中心");
@@ -89,12 +92,58 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Near(seat.SeatBase, Named(root, YakimaTankSetupService.SeatAnchorName).position, "座席の自動の位置");
             Near(seat.Center, root.GetComponentInChildren<YakimaTankSeat>(true).transform.position, "座席");
             Near(Lines(shape, Kind.Muzzle).Single().Center, Named(root, YakimaTankSetupService.MuzzleName).position, "砲口");
+
+            UdonBehaviour effects = YakimaTankRuntimeValues.FindBehaviour(Prefab(), typeof(YakimaTankVehicleEffects));
             Assert.That(Lines(shape, Kind.ExtraWheel).Length, Is.EqualTo(3));
+            foreach ((string side, string parent, string radii) in new[]
+                     {
+                         ("left", "LeftExtra", nameof(YakimaTankVehicleEffects.leftExtraWheelRadii)), ("right", "RightExtra", nameof(YakimaTankVehicleEffects.rightExtraWheelRadii))
+                     })
+            {
+                YakimaTankShapeLine[] extras = Lines(shape, Kind.ExtraWheel).Where(line => line.Row.StartsWith(side)).ToArray();
+                Assert.That(effects.publicVariables.TryGetVariableValue(radii, out float[] saved), Is.True, radii);
+                Assert.That(extras.Select(line => line.Radius), Is.EqualTo(saved).Within(Tolerance), radii);
+                Transform[] wheels = TestWorkspace.Children(Named(root, parent));
+                for (int index = 0; index < extras.Length; index++)
+                {
+                    Near(extras[index].Center, wheels[index].position, extras[index].Row);
+                }
+            }
+
+            // 部位は立方体なので、頂点から求めた箱と比べる。
+            foreach ((string row, string part) in new[] { (nameof(Settings.body), "Hull"), (YakimaTankSetupValidator.TurretField, "Turret"), (YakimaTankSetupValidator.BarrelField, "Barrel") })
+            {
+                Transform placed = Named(root, part);
+                Vector3[] corners = placed.GetComponent<MeshFilter>().sharedMesh.vertices.Select(placed.TransformPoint).ToArray();
+                var expected = new Bounds(corners[0], Vector3.zero);
+                foreach (Vector3 corner in corners)
+                {
+                    expected.Encapsulate(corner);
+                }
+
+                YakimaTankShapeLine line = Lines(shape, Kind.Part).Single(item => item.Row == row);
+                Near(line.Center, expected.center, part + " の中心");
+                Near(BoundsOf(line).size, expected.size, part + " の大きさ");
+            }
         }
 
         [Test]
-        public void 輪の矢印は演出が前進で輪を回す向きと一致する([Values] bool invert)
+        public void 輪の矢印は演出が前進で輪を回す向きと一致する([Values] bool invert, [Values] bool mirrored)
         {
+            if (mirrored)
+            {
+                // 左右を裏返して作ったモデル。輪の位置は変えない。
+                TestWorkspace.EditModel(_model, root =>
+                {
+                    Transform left = root.Find("Left");
+                    left.localScale = new Vector3(-1f, 1f, 1f);
+                    foreach (Transform wheel in left)
+                    {
+                        wheel.localPosition = Vector3.Scale(wheel.localPosition, left.localScale);
+                    }
+                });
+            }
+
             _settings.leftWheelAxis = new Vector3(0.2f, 1f, 0.1f);
             _settings.invertLeftWheels = invert;
             var parts = new YakimaTankPartCandidates(_model, _settings.modelRotation);
@@ -102,12 +151,160 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(turns.Length, Is.EqualTo(5));
             foreach (YakimaTankShapeLine turn in turns)
             {
-                Quaternion rest = parts.ToVehicle.rotation * turn.Part.rotation;
+                Transform wheel = turn.Part;
                 (Vector3 from, Vector3 to) = turn.Segments[0];
                 float angle = Vector3.Angle(from - turn.Center, to - turn.Center) * Mathf.Deg2Rad;
-                Quaternion turned = YakimaTankVehicleEffects.WheelRotation(rest, _settings.leftWheelAxis, angle, invert);
-                Near(turn.Center + turned * Quaternion.Inverse(rest) * (from - turn.Center), to, turn.Row);
+                Quaternion turned = YakimaTankVehicleEffects.WheelRotation(wheel.localRotation, _settings.leftWheelAxis, angle, invert);
+                Matrix4x4 parent = parts.ToVehicle * wheel.parent.localToWorldMatrix;
+                Matrix4x4 rest = parent * Matrix4x4.TRS(wheel.localPosition, wheel.localRotation, Vector3.one);
+                Matrix4x4 moved = parent * Matrix4x4.TRS(wheel.localPosition, turned, Vector3.one);
+                Near((moved * rest.inverse).MultiplyPoint3x4(from), to, turn.Row);
             }
+        }
+
+        [Test]
+        public void 仮表示は配置予定の位置に出しシーンのどの車両とも重ねない()
+        {
+            const float Size = 4f;
+            (Vector3, Quaternion, float) At(float x, float z) => (new Vector3(x, 0f, z), Quaternion.identity, 6f);
+            Vector3 planned = _settings.placementPosition;
+            (Vector3 position, Quaternion rotation) = YakimaTankSetupSceneView.PreviewPose(_settings, Vector3.zero, Size, new[] { At(100f, 0f) });
+            Near(position, planned, "重ならなければ配置予定の位置");
+            Assert.That(Quaternion.Angle(rotation, Quaternion.Euler(_settings.placementRotation)), Is.LessThan(0.01f));
+
+            (Vector3 Position, Quaternion, float)[] vehicles = { At(100f, 0f), At(planned.x, planned.z), At(planned.x + 7f, planned.z), At(planned.x + 13f, planned.z + 1f) };
+            position = YakimaTankSetupSceneView.PreviewPose(_settings, Vector3.zero, Size, vehicles).Position;
+            foreach ((Vector3 vehicle, Quaternion _, float size) in vehicles)
+            {
+                Assert.That(new Vector2(position.x - vehicle.x, position.z - vehicle.z).magnitude, Is.GreaterThanOrEqualTo((Size + size) * 0.5f));
+            }
+        }
+
+        [Test]
+        public void 未選択の車両やほかの設定の車両にも仮表示を重ねない([Values] bool otherSettings)
+        {
+            GenerateAndPlace();
+            WithWindow(YakimaTankSetupStep.Model, Tall, window =>
+            {
+                Draw(window);
+                Vector3 vehicle = window.Targets.Current.Vehicle.transform.position;
+                if (otherSettings)
+                {
+                    // 出力先を変えると、置いた車両はこの設定の車両でなくなる。
+                    _settings.outputPrefabPath = _workspace.Folder + "/NotGenerated.prefab";
+                }
+                else
+                {
+                    window.SelectTarget(null);
+                }
+
+                Draw(window);
+                Assert.That(window.Targets.Current, Is.Null);
+                Assert.That(window.SceneLines.Basis, Is.EqualTo(Basis.Preview));
+                Assert.That(window.SceneLines.TryGetWorldBounds(out Bounds bounds), Is.True);
+                Vector3 offset = bounds.center - vehicle;
+                offset.y = 0f;
+                Assert.That(offset.magnitude, Is.GreaterThan(4f));
+            });
+        }
+
+        [Test]
+        public void 形に使わない値を変えても形を作り直さず利用者のUndoの履歴も増やさない()
+        {
+            Vector3 before = _settings.seatOffset;
+            WithWindow(YakimaTankSetupStep.Model, Tall, window =>
+            {
+                Draw(window);
+                int builds = window.ShapeBuilds;
+                _settings.engineIdleVolume *= 0.5f;
+                Draw(window);
+                Assert.That(window.ShapeBuilds, Is.EqualTo(builds), "音量");
+
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(_settings, "座席のずらし");
+                _settings.seatOffset += Vector3.up;
+                Undo.FlushUndoRecordObjects();
+                Draw(window);
+                Assert.That(window.ShapeBuilds, Is.EqualTo(builds + 1), "座席");
+                window.SelectRow(nameof(Settings.body));
+                Draw(window);
+                window.SendEvent(new Event { type = EventType.MouseMove, mousePosition = window.PointOf(YakimaTankSetupValidator.TurretField) });
+                Undo.PerformUndo();
+                Near(_settings.seatOffset, before, "直前の利用者の変更が 1 回で戻る");
+            });
+        }
+
+        [Test]
+        public void 選んだどの形もSceneビューに最後まで描ける()
+        {
+            GenerateAndPlace();
+            var view = ScriptableObject.CreateInstance<SceneView>();
+            try
+            {
+                view.position = new Rect(20f, 20f, 400f, 300f);
+                view.ShowPopup();
+                WithWindow(YakimaTankSetupStep.Model, Tall, window =>
+                {
+                    Draw(window);
+                    foreach (string row in new[] { null, nameof(Settings.body), YakimaTankSetupValidator.MuzzleField, "leftWheels[0]", "leftExtraWheels[0]" })
+                    {
+                        window.SelectRow(row);
+                        Draw(window);
+                        int drawn = window.SceneLines.Drawn;
+                        Assert.That(window.SceneLines.Lines, Is.Not.Empty, row);
+                        view.SendEvent(new Event { type = EventType.Layout });
+                        view.SendEvent(new Event { type = EventType.Repaint });
+                        Assert.That(window.SceneLines.Drawn, Is.GreaterThan(drawn), row);
+                    }
+                });
+            }
+            finally
+            {
+                view.Close();
+            }
+        }
+
+        [Test]
+        public void 一括反映で選択が必要な欄は候補の部位を破線で出す()
+        {
+            TestWorkspace.EditModel(_model, root =>
+            {
+                Transform left = root.Find("Left");
+                Vector3 position = left.GetChild(1).localPosition;
+                position.z = left.GetChild(0).localPosition.z;
+                left.GetChild(1).localPosition = position;
+            });
+            _settings.leftWheels = new Transform[0];
+            WithWindow(YakimaTankSetupStep.Model, Tall, window =>
+            {
+                var serialized = new SerializedObject(window);
+                serialized.FindProperty("bulkSettings").objectReferenceValue = _settings;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                Draw(window);
+                Assert.That(window.Bulk.Find(nameof(Settings.leftWheels)).State, Is.EqualTo(YakimaTankBulkState.Choose), "前提：1 つに決まらない");
+                window.SelectRow("bulk:" + nameof(Settings.leftWheels));
+                Draw(window);
+                Assert.That(window.SceneLines.Lines, Is.Not.Empty);
+                Assert.That(window.SceneLines.Lines.All(line => line.Dashed), Is.True);
+                Assert.That(window.SceneLines.Lines.Select(line => line.Shape.Part), Is.SupersetOf(TestWorkspace.Children(_model.transform.Find("Left"))));
+                Assert.That(_settings.leftWheels, Is.Empty);
+            });
+        }
+
+        [Test]
+        public void 線を出せない理由が出ても欄の位置はずれない()
+        {
+            _settings.leftWheels[0] = null;
+            WithWindow(YakimaTankSetupStep.Model, Tall, window =>
+            {
+                Draw(window);
+                Vector2 before = window.PointOf(nameof(Settings.body));
+                window.SelectRow("leftWheels[0]");
+                Draw(window);
+                Draw(window);
+                Assert.That(window.SceneProblem, Is.Not.Null);
+                Assert.That(window.PointOf(nameof(Settings.body)), Is.EqualTo(before));
+            });
         }
 
         [Test]

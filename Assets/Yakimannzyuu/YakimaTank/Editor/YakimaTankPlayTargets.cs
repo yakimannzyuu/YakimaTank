@@ -31,16 +31,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
     {
         // Play の間に選び直しても、抜けたら編集中の選択に戻す。実行中に出し直した車両は、Play を抜けると消えるため。
         [SerializeField] private string editKey = string.Empty;
+        // 未選択にしたことも控える。パスだけを控えると、消えた車両の番号を継いだ別の車両を、Play の開始や再読込で選び直す。
+        [SerializeField] private bool editUnselected;
         [NonSerialized] private string _playKey;
+        [NonSerialized] private bool? _playUnselected;
         [NonSerialized] private UdonBehaviour _vehicle;
-        [NonSerialized] private bool _lost;
         [NonSerialized] private bool _stale = true;
         [NonSerialized] private object _input;
         [NonSerialized] private Settings _settings;
         [NonSerialized] private YakimaTankPlayTarget[] _all = new YakimaTankPlayTarget[0];
+        [NonSerialized] private UdonBehaviour[] _sceneVehicles = new UdonBehaviour[0];
 
         /// <summary>選べる車両。シーンの順、その中は階層の順。</summary>
         internal IReadOnlyList<YakimaTankPlayTarget> All => _all ?? (_all = new YakimaTankPlayTarget[0]);
+
+        /// <summary>開いているシーンの、対象に選べない物も含めたすべての車両（仮表示を重ねないため）。</summary>
+        internal IEnumerable<UdonBehaviour> SceneVehicles => (_sceneVehicles ?? new UdonBehaviour[0]).Where(vehicle => vehicle != null);
 
         /// <summary>選んでいる車両。未選択・消えた・今の設定の車両でなくなったときは null。</summary>
         internal YakimaTankPlayTarget Current => _vehicle == null ? null : All.FirstOrDefault(target => target.Vehicle == _vehicle);
@@ -73,6 +79,40 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
+        private bool Unselected
+        {
+            get => EditorApplication.isPlaying && _playUnselected != null ? _playUnselected.Value : editUnselected;
+            set
+            {
+                if (EditorApplication.isPlaying)
+                {
+                    _playUnselected = value;
+                }
+                else
+                {
+                    editUnselected = value;
+                }
+            }
+        }
+
+        /// <summary>Play の開始や再読込でオブジェクトが作り直される前に、選んでいる車両の今のパスを控える（名前・並び・シーンの保存先は、調べた後にも変わる）。</summary>
+        internal void Remember()
+        {
+            if (ReferenceEquals(_vehicle, null))
+            {
+                return;
+            }
+
+            if (_vehicle == null)
+            {
+                Unselected = true;
+            }
+            else
+            {
+                Key = KeyOf(_vehicle);
+            }
+        }
+
         /// <summary>次の <see cref="Refresh"/> でシーンを調べ直す。</summary>
         internal void MarkStale()
         {
@@ -83,8 +123,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         internal void Reconnect()
         {
             _playKey = null;
+            _playUnselected = null;
             _vehicle = null;
-            _lost = false;
             _stale = true;
         }
 
@@ -93,13 +133,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             Reconnect();
             editKey = string.Empty;
+            editUnselected = false;
         }
 
         /// <summary>利用者が選んだ車両か、出し直しで置き換わった車両を選ぶ。null なら未選択にする。</summary>
         internal void Select(UdonBehaviour vehicle)
         {
             _vehicle = vehicle;
-            _lost = vehicle == null;
+            Unselected = vehicle == null;
             _stale = true;
             if (vehicle != null)
             {
@@ -131,13 +172,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _stale = false;
             _input = input;
             Scans++;
-            _all = Find(settings);
+            Find(settings);
             if (!ReferenceEquals(_vehicle, null))
             {
                 if (_vehicle == null)
                 {
                     _vehicle = null;
-                    _lost = true;
+                    Unselected = true;
                 }
                 else if (Current != null)
                 {
@@ -147,7 +188,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            if (_lost)
+            if (Unselected)
             {
                 return;
             }
@@ -160,7 +201,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
             else if (!string.IsNullOrEmpty(Key))
             {
-                _lost = true;
+                Unselected = true;
             }
         }
 
@@ -170,14 +211,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return _all.FirstOrDefault(target => target.Vehicle.transform.parent != null && target.Vehicle.transform.parent.name == container) ?? _all.FirstOrDefault();
         }
 
-        private static YakimaTankPlayTarget[] Find(Settings settings)
+        private void Find(Settings settings)
         {
             Scene[] scenes = Enumerable.Range(0, SceneManager.sceneCount).Select(SceneManager.GetSceneAt).Where(scene => scene.isLoaded).ToArray();
-            return scenes
+            _sceneVehicles = scenes
                 .SelectMany(scene => scene.GetRootGameObjects())
                 .SelectMany(root => root.GetComponentsInChildren<UdonBehaviour>())
-                .Where(behaviour => UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour) == typeof(YakimaTankVehicle) &&
-                                    YakimaTankPlayTuning.TargetProblem(behaviour, settings) == null)
+                .Where(behaviour => UdonSharpEditorUtility.GetUdonSharpBehaviourType(behaviour) == typeof(YakimaTankVehicle))
+                .ToArray();
+            _all = _sceneVehicles
+                .Where(vehicle => YakimaTankPlayTuning.TargetProblem(vehicle, settings) == null)
                 .Select(vehicle => new YakimaTankPlayTarget { Vehicle = vehicle, Key = KeyOf(vehicle), Label = LabelOf(vehicle, scenes) })
                 .ToArray();
         }

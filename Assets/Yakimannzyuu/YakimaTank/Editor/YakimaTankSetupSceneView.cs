@@ -75,6 +75,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         internal IReadOnlyList<YakimaTankSceneLine> Lines => _lines;
 
+        /// <summary>最後まで描いた回数（Scene ビューで本当に描けることを、テストで確かめる）。</summary>
+        internal int Drawn { get; private set; }
+
         /// <summary>線の場所を車両にする。version は生成の記録を書いた回数（生成し直すと、車両の中の部位が作り直されるため）。</summary>
         internal void PlaceOnVehicle(YakimaTankVehicleShape shape, UdonBehaviour vehicle, int version)
         {
@@ -145,25 +148,38 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 仮の場所。配置予定の位置があればそこ、なければ pivot。選んだ車両（vehicle）と重なるときは、その右へ分ける。
-        /// size と vehicle の Size は、水平に見た大きさ。
+        /// 仮の場所。配置予定の位置があればそこ、なければ pivot。シーンの車両と重なるときは、重なった車両の右の、どの車両とも重ならない所へ分ける。
+        /// size と vehicles の Size は、水平に見た大きさ。
         /// </summary>
-        internal static (Vector3 Position, Quaternion Rotation) PreviewPose(Settings settings, Vector3 pivot, float size, (Vector3 Position, Quaternion Rotation, float Size)? vehicle)
+        internal static (Vector3 Position, Quaternion Rotation) PreviewPose(Settings settings, Vector3 pivot, float size, IReadOnlyList<(Vector3 Position, Quaternion Rotation, float Size)> vehicles)
         {
             bool planned = settings.hasPlacement && YakimaTankVehicleShape.IsFinite(settings.placementPosition) && YakimaTankVehicleShape.IsFinite(settings.placementRotation);
             Vector3 position = planned ? settings.placementPosition : pivot;
             Quaternion rotation = planned ? Quaternion.Euler(settings.placementRotation) : Quaternion.identity;
-            if (vehicle == null)
+            float Distance((Vector3 Position, Quaternion Rotation, float Size) vehicle) => (size + vehicle.Size) * 0.5f + PreviewGap;
+            bool Overlaps((Vector3 Position, Quaternion Rotation, float Size) vehicle, Vector3 at)
+            {
+                Vector3 offset = at - vehicle.Position;
+                offset.y = 0f;
+                return offset.magnitude < Distance(vehicle);
+            }
+
+            int first = vehicles.ToList().FindIndex(vehicle => Overlaps(vehicle, position));
+            if (first < 0)
             {
                 return (position, rotation);
             }
 
-            float distance = (size + vehicle.Value.Size) * 0.5f + PreviewGap;
-            Vector3 offset = position - vehicle.Value.Position;
-            offset.y = 0f;
-            if (offset.magnitude < distance)
+            // 1 台が塞ぐのは長さ step の 2 倍までなので、1 台につき 3 回ずらせば必ず空く。
+            float step = vehicles.Max(Distance);
+            Vector3 right = vehicles[first].Rotation * Vector3.right;
+            for (int count = 1; count <= vehicles.Count * 3 + 1; count++)
             {
-                position = vehicle.Value.Position + vehicle.Value.Rotation * Vector3.right * distance;
+                position = vehicles[first].Position + right * step * count;
+                if (!vehicles.Any(vehicle => Overlaps(vehicle, position)))
+                {
+                    break;
+                }
             }
 
             return (position, rotation);
@@ -265,6 +281,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     {
                         Draw(line);
                     }
+
+                    Drawn++;
                 }
                 finally
                 {
@@ -283,8 +301,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Color color = ColorOf(line.Shape.Kind);
             color.a = line.Strong ? 1f : 0.55f;
             Handles.color = color;
-            foreach ((Vector3 from, Vector3 to) in line.Shape.Segments)
+            for (int index = 0; index < line.Shape.Segments.Count; index++)
             {
+                (Vector3 from, Vector3 to) = line.Shape.Segments[index];
                 Vector3 start = matrix.MultiplyPoint3x4(from);
                 Vector3 end = matrix.MultiplyPoint3x4(to);
                 if (line.Dashed)
@@ -293,7 +312,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
                 else if (line.Shape.Kind == YakimaTankShapeKind.ExtraWheel)
                 {
-                    Handles.DrawDottedLine(start, end, 2f);
+                    // DrawDottedLine は太さを変えられない。選んだ輪は、円の線を 1 本おきに太く描いて点線に見せる。
+                    if (!line.Strong)
+                    {
+                        Handles.DrawDottedLine(start, end, 2f);
+                    }
+                    else if (index % 2 == 0)
+                    {
+                        Handles.DrawLine(start, end, 3f);
+                    }
                 }
                 else
                 {

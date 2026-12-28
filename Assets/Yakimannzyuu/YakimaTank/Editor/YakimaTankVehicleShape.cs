@@ -83,6 +83,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             nameof(Settings.leftWheels), nameof(Settings.rightWheels), nameof(Settings.leftExtraWheels), nameof(Settings.rightExtraWheels)
         };
 
+        /// <summary>形に使う設定の項目。モデルと向きの補正は、候補（YakimaTankPartCandidates）の作り直しで分かる。</summary>
+        private static readonly string[] ShapeFields = WheelLists.Concat(new[]
+        {
+            nameof(Settings.body), nameof(Settings.turrets), nameof(Settings.wheelRadius), nameof(Settings.suspensionDistance), nameof(Settings.seatOffset),
+            nameof(Settings.animateRoadWheels), nameof(Settings.leftWheelAxis), nameof(Settings.rightWheelAxis), nameof(Settings.invertLeftWheels), nameof(Settings.invertRightWheels),
+            nameof(Settings.leftTrackTarget), nameof(Settings.rightTrackTarget), nameof(Settings.leftTrackClip), nameof(Settings.rightTrackClip)
+        }).ToArray();
+
         private readonly List<YakimaTankShapeLine> _lines = new List<YakimaTankShapeLine>();
         private readonly Dictionary<string, string> _problems = new Dictionary<string, string>();
         private readonly Settings _settings;
@@ -100,6 +108,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             AddSeat();
             AddTurns();
             AddTracks();
+        }
+
+        /// <summary>形に使う設定の値。同じなら、形を作り直さなくてよい。</summary>
+        internal static string InputOf(Settings settings)
+        {
+            IReadOnlyDictionary<string, string> values = YakimaTankSetupService.SettingsFingerprint(settings);
+            return string.Join("\n", ShapeFields.Select(field => values[field]));
         }
 
         internal IReadOnlyList<YakimaTankShapeLine> Lines => _lines;
@@ -434,7 +449,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             foreach (YakimaTankShapeLine wheel in _lines.Where(line => IsWheel(line) && line.Row.StartsWith(side, StringComparison.Ordinal)).ToArray())
             {
                 // 演出の Udon は、輪の初期の向きにローカルの軸まわりの回転を掛ける（YakimaTankVehicleEffects.WheelRotation）。
-                Vector3 turnAxis = (_toVehicle.rotation * wheel.Part.rotation * axis).normalized;
+                Vector3 turnAxis = TurnAxis(wheel.Part, axis);
                 Vector3 start = Vector3.ProjectOnPlane(Vector3.up, turnAxis);
                 if (start.magnitude < 0.01f)
                 {
@@ -450,6 +465,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     Segments = arc.Concat(Head(last.To, (last.To - last.From).normalized * wheel.Radius * 0.25f, (last.To - wheel.Center).normalized)).ToArray()
                 }, wheel.Part));
             }
+        }
+
+        /// <summary>
+        /// 車両の座標で見た、輪が正の角度で回る軸。回る面の 2 本の向きを親ごと移してから外積を取る。
+        /// Transform.rotation で軸だけを移すと、左右を裏返した（負の拡大縮小の）親の下で、見た目と逆の向きになる。
+        /// </summary>
+        private Vector3 TurnAxis(Transform wheel, Vector3 axis)
+        {
+            Matrix4x4 parent = wheel.parent == null ? _toVehicle : _toVehicle * wheel.parent.localToWorldMatrix;
+            Vector3 unit = axis.normalized;
+            Vector3 from = Vector3.Cross(unit, Mathf.Abs(unit.x) < 0.7f ? Vector3.right : Vector3.up);
+            Vector3 to = Vector3.Cross(unit, from);
+            return Vector3.Cross(parent.MultiplyVector(wheel.localRotation * from), parent.MultiplyVector(wheel.localRotation * to)).normalized;
         }
 
         private void AddTracks()
