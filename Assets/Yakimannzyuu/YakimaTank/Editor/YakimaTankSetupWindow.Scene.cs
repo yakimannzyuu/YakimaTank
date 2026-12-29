@@ -141,6 +141,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 ResolveTarget();
             }
 
+            ChangePlayPanel(change);
             _shapeInput = null;
             _scene.Clear();
             Repaint();
@@ -181,10 +182,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void UpdateScene()
         {
             // 手順 8 には空間と対応する欄がなく、描くたびにシーンの車両を調べる。マウスを動かすだけで調べ続けないようにする。
-            wantsMouseMove = step != YakimaTankSetupStep.Output;
+            wantsMouseMove = ShowsPlay || step != YakimaTankSetupStep.Output;
             targets.Refresh(settings, _outputVersion);
             _targetMissing = targets.Current == null;
             _targetText = _targetMissing ? targets.Problem : "調整する車両：" + targets.Current.Label;
+            if (EditorApplication.isPlaying)
+            {
+                // 線の形より先に合わせる。後にすると、設定が外から変わった直後に、古い作業値の線を描く。
+                UpdatePlay();
+            }
+
             _shownSceneProblem = _sceneProblem;
             if (!YakimaTankSetupSceneView.Enabled)
             {
@@ -573,6 +580,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             string emphasized = EmphasizedRow();
             string[] visible = _rows.Where(row => IsVisible(row.Rect)).Select(row => row.Row).Distinct().ToArray();
             List<YakimaTankSceneLine> lines = YakimaTankSetupSceneView.Choose(_shape, visible, emphasized);
+
+            // 残す値を決めていない項目の線は、どちらの値で描いても、決まった値に見える。
+            string[] conflicts = ShowsPlay ? _playRows.Where(row => row.Conflicts).Select(row => row.Name).ToArray() : new string[0];
+            if (conflicts.Length > 0)
+            {
+                var hidden = new HashSet<YakimaTankShapeLine>(conflicts.SelectMany(_shape.LinesFor));
+                lines.RemoveAll(line => hidden.Contains(line.Shape));
+            }
+
             if (_appliedSeat != null && lines.Any(line => line.Shape.Kind == YakimaTankShapeKind.Seat))
             {
                 lines = lines.Select(line => line.Shape.Kind == YakimaTankShapeKind.Seat ? new YakimaTankSceneLine(line.Shape, line.Strong, true) : line).ToList();
@@ -583,6 +599,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 .SelectMany(CandidatesOf)
                 .Select(line => new YakimaTankSceneLine(line, emphasized != null, true)));
             SetSceneProblem(emphasized == null ? null
+                : conflicts.Contains(emphasized) ? $"{RowLabel(emphasized)}：残す値を選ぶと、線を描きます。"
                 : _shape.ProblemOf(emphasized) is string problem ? $"{RowLabel(emphasized)}：{problem}"
                 : lines.Any(line => !_scene.TryGetMatrix(line.Shape, out _)) ? $"{RowLabel(emphasized)}：車両の中に対応する部位が見つかりません。生成し直すと描きます。"
                 : null);

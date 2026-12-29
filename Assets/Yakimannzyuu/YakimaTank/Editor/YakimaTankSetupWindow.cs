@@ -5,12 +5,11 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
-using VRC.Udon;
 
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）・Output.cs（出力の状態と配置）・SpawnPose.cs（シーンの車両の一覧と開始姿勢）・Scene.cs（Scene の線と対象の車両）。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）・Output.cs（出力の状態と配置）・SpawnPose.cs（シーンの車両の一覧と開始姿勢）・Scene.cs（Scene の線と対象の車両）・Play.cs（Play で調整）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -136,13 +135,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 EditorGUIUtility.labelWidth = 90f;
                 var selected = (YakimaTankSetupSettingsV0_8)EditorGUILayout.ObjectField("設定アセット", settings, typeof(YakimaTankSetupSettingsV0_8), false);
-                if (selected != settings)
+                if (selected != settings && ConfirmLeave())
                 {
+                    _working.Discard();
                     settings = selected;
                     _checkField = null;
                 }
 
-                if (GUILayout.Button("新しく作る", GUILayout.Width(80f)))
+                if (GUILayout.Button("新しく作る", GUILayout.Width(80f)) && ConfirmLeave())
                 {
                     CreateSettings();
                 }
@@ -189,6 +189,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             using (var view = new EditorGUILayout.ScrollViewScope(_stepScroll, GUILayout.Width(StepListWidth)))
             {
                 _stepScroll = view.scrollPosition;
+                if (EditorApplication.isPlaying &&
+                    GUILayout.Toggle(ShowsPlay, PlayTitle, StepStyle, GUILayout.Width(StepListWidth - 20f), GUILayout.Height(24f)) && !ShowsPlay)
+                {
+                    SelectPlay();
+                }
+
                 string group = null;
                 foreach (YakimaTankSetupStep item in Steps)
                 {
@@ -198,7 +204,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                         EditorGUILayout.LabelField(group, EditorStyles.miniBoldLabel, GUILayout.Width(StepListWidth - 20f));
                     }
 
-                    if (GUILayout.Toggle(item == step, StepText(serialized, item), StepStyle, GUILayout.Width(StepListWidth - 20f),GUILayout.Height(24f)) && item != step)
+                    bool selected = !ShowsPlay && item == step;
+                    if (GUILayout.Toggle(selected, StepText(serialized, item), StepStyle, GUILayout.Width(StepListWidth - 20f), GUILayout.Height(24f)) && !selected)
                     {
                         SelectStep(item);
                     }
@@ -208,11 +215,23 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DrawStepPopup(SerializedObject serialized)
         {
-            int current = Array.IndexOf(Steps, step);
-            int selected = EditorGUILayout.Popup("手順", current, Steps.Select(item => StepText(serialized, item)).ToArray());
-            if (selected != current)
+            // Play 中だけ、先頭に「Play で調整」が入る。
+            int first = EditorApplication.isPlaying ? 1 : 0;
+            string[] options = Enumerable.Repeat(PlayTitle, first).Concat(Steps.Select(item => StepText(serialized, item))).ToArray();
+            int current = ShowsPlay ? 0 : Array.IndexOf(Steps, step) + first;
+            int selected = EditorGUILayout.Popup("手順", current, options);
+            if (selected == current)
             {
-                SelectStep(Steps[selected]);
+                return;
+            }
+
+            if (selected < first)
+            {
+                SelectPlay();
+            }
+            else
+            {
+                SelectStep(Steps[selected - first]);
             }
         }
 
@@ -239,6 +258,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void SelectStep(YakimaTankSetupStep selected)
         {
             step = selected;
+            playPanel = false;
             scroll = Vector2.zero;
             _marked = null;
             _revealMarked = false;
@@ -259,16 +279,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     scroll = view.scrollPosition;
                     EditorGUIUtility.labelWidth = Mathf.Clamp(width * 0.45f, 120f, 240f);
                     EditorGUIUtility.wideMode = width >= 360f;
-                    if (EditorApplication.isPlaying)
+                    if (ShowsPlay)
                     {
-                        DrawPlayTuning();
-                        DrawLine();
+                        DrawPlayPanel();
                     }
-
-                    EditorGUILayout.LabelField($"{(int)step} {YakimaTankFieldLabels.StepTitle(step)}", EditorStyles.largeLabel);
-                    using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
+                    else
                     {
-                        DrawStep(serialized);
+                        EditorGUILayout.LabelField($"{(int)step} {YakimaTankFieldLabels.StepTitle(step)}", EditorStyles.largeLabel);
+                        if (EditorApplication.isPlaying)
+                        {
+                            EditorGUILayout.LabelField($"設定の値です。Play 中は見るだけです。値を試すときは「{PlayTitle}」を選んでください。", EditorStyles.wordWrappedMiniLabel);
+                        }
+
+                        using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
+                        {
+                            DrawStep(serialized);
+                        }
                     }
                 }
 
@@ -463,56 +489,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _messages.AddRange(diagnostics.Select(d => string.IsNullOrEmpty(d.Field)
                 ? $"{d.Severity} {d.Message}"
                 : $"{d.Severity} {YakimaTankFieldLabels.Label(d.Field)}: {d.Message}"));
-        }
-
-        private void DrawPlayTuning()
-        {
-            EditorGUILayout.LabelField("Play 中の調整（作業値。保存するまで設定には書かない）", EditorStyles.boldLabel);
-            YakimaTankSetupSettingsV0_8 working = _working.For(settings);
-            UdonBehaviour target = targets.Current?.Vehicle;
-            EditorGUILayout.HelpBox(_targetText, _targetMissing ? MessageType.Warning : MessageType.None);
-
-            var serialized = new SerializedObject(working);
-            DrawPlayFields(serialized);
-            serialized.ApplyModifiedProperties();
-            EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("再適用"))
-            {
-                string reapplyError = YakimaTankPlayTuning.ReapplyFor(settings, target, working);
-                _messages.Clear();
-                _messages.Add(reapplyError == null ? "再適用しました: " + target.gameObject.name : "Error 再適用しませんでした: " + reapplyError);
-            }
-
-            if (GUILayout.Button("出し直し"))
-            {
-                Respawn();
-            }
-
-            if (GUILayout.Button("作業値を設定に保存"))
-            {
-                string saveError = YakimaTankPlayTuning.SaveWorkingValues(working, settings);
-                _messages.Clear();
-                _messages.Add(saveError == null
-                    ? "作業値を設定に保存しました: " + AssetDatabase.GetAssetPath(settings)
-                    : "Error 作業値を保存しませんでした: " + saveError);
-            }
-
-            EditorGUILayout.EndHorizontal();
-        }
-
-        /// <summary>「出し直し」のボタンの処理。成功したら、置き換わった車両を対象にする。</summary>
-        internal void Respawn()
-        {
-            string error = YakimaTankPlayTuning.RespawnFor(settings, targets.Current?.Vehicle, _working.For(settings), out GameObject respawned);
-            _messages.Clear();
-            if (error != null)
-            {
-                _messages.Add("Error 出し直しませんでした: " + error);
-                return;
-            }
-
-            SelectTarget(YakimaTankRuntimeValues.FindVehicle(respawned));
-            _messages.Add("出し直しました: " + respawned.name);
         }
     }
 }

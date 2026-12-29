@@ -60,7 +60,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         internal static string Text(string name)
         {
-            switch (Values[name])
+            return Format(Values[name]);
+        }
+
+        /// <summary>画面に出す値の文字。</summary>
+        internal static string Format(object shown)
+        {
+            switch (shown)
             {
                 case bool flag: return flag ? "オン" : "オフ";
                 case Vector3 vector: return $"({vector.x}, {vector.y}, {vector.z})";
