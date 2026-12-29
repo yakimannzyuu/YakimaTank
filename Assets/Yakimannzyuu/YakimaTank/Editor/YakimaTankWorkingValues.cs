@@ -69,8 +69,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>
-        /// 元の設定が外から変わっていれば、触っていない項目を今の設定に合わせる。触った項目は残す。
+        /// 触っていない（作ったときの値のままの）項目を、今の設定に合わせる。触った項目は残す。
         /// 合わせないと、検証と線が古い設定で行われ、触っていない項目まで「設定との差」に見える。
+        /// 設定が変わっていなくても比べる。作ったときの値へ打ち直した項目を残すと、その古い値で、外から変わった設定を上書きする。
         /// </summary>
         internal void Follow()
         {
@@ -79,27 +80,26 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            string json = EditorJsonUtility.ToJson(_source);
-            if (json == _sourceJson)
-            {
-                return;
-            }
-
-            _sourceJson = json;
             Dictionary<string, object> setting = YakimaTankRuntimeValues.Read(_source);
             Dictionary<string, object> working = YakimaTankRuntimeValues.Read(_values);
             foreach (string name in setting.Keys)
             {
-                if (working[name].Equals(_before[name]))
+                if (working[name].Equals(_before[name]) || working[name].Equals(setting[name]))
                 {
                     working[name] = setting[name];
                     _before[name] = setting[name];
                 }
             }
 
-            // 部位や出力先など、Play で動かさない項目も今の設定に合わせる。
-            EditorUtility.CopySerialized(_source, _values);
-            _values.hideFlags = HideFlags.DontSave;
+            string json = EditorJsonUtility.ToJson(_source);
+            if (json != _sourceJson)
+            {
+                // 部位や出力先など、Play で動かさない項目も今の設定に合わせる。
+                _sourceJson = json;
+                EditorUtility.CopySerialized(_source, _values);
+                _values.hideFlags = HideFlags.DontSave;
+            }
+
             foreach (KeyValuePair<string, object> pair in working)
             {
                 Write(pair.Key, pair.Value);
@@ -125,13 +125,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 Write(name, setting);
             }
-        }
-
-        /// <summary>設定へ保存した後に、比べる元を今の設定に進める。</summary>
-        internal void Accept()
-        {
-            _before = YakimaTankRuntimeValues.Read(_source);
-            _sourceJson = EditorJsonUtility.ToJson(_source);
         }
 
         public void Discard()

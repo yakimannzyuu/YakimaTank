@@ -144,16 +144,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             ApplyValues(vehicle, values);
-            if (AppliedTo(vehicle) == null)
-            {
-                return "値を書きましたが、車両が動き出せる状態になりませんでした。適用できたかは分かりません。Console を確かめてください。";
-            }
-
-            return null;
+            return AppliedTo(vehicle) == null ? "値を書きましたが、" + NotReady : null;
         }
+
+        private const string NotReady = "車両が動き出せる状態になりませんでした。適用できたかは分かりません。Console を確かめてください。";
 
         /// <summary>
         /// 再適用と同じことを確かめてから、設定の生成 Prefab で出し直す。合わなければ何もせずに理由を返す（成功なら null）。
+        /// 置き換えた車両が動き出せないときは、理由と一緒に respawned も返す（前の車両はもうない）。
         /// </summary>
         public static string RespawnFor(YakimaTankSetupSettingsV0_8 settings, UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values,
             out GameObject respawned)
@@ -167,7 +165,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             respawned = ReplaceVehicle(vehicle.gameObject, prefab, values);
-            return null;
+            return AppliedTo(YakimaTankRuntimeValues.FindVehicle(respawned)) == null ? "車両は置き換えましたが、" + NotReady : null;
         }
 
         public static void Reapply(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
@@ -204,15 +202,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 effects.SendCustomEvent(nameof(YakimaTankVehicleEffects._ResetDriveDisplay));
             }
 
-            if (vehicle.GetProgramVariable(nameof(YakimaTankVehicle.isReady)) is bool ready && ready)
-            {
-                RememberApplied(vehicle, values);
-            }
+            RememberApplied(vehicle, values);
         }
 
+        /// <summary>適用した値を控える。車両が動き出せないか、書けない部品があったときは控えない（「未確認」に見せる）。</summary>
         private static void RememberApplied(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
         {
-            if (!YakimaTankRuntimeValues.MissingReceivers(vehicle.gameObject).Any())
+            if (vehicle.GetProgramVariable(nameof(YakimaTankVehicle.isReady)) is bool ready && ready &&
+                !YakimaTankRuntimeValues.MissingReceivers(vehicle.gameObject).Any())
             {
                 Applied.Add(vehicle, YakimaTankRuntimeValues.Read(values));
             }
@@ -480,7 +477,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Undo.FlushUndoRecordObjects();
             AssetDatabase.SaveAssetIfDirty(asset);
             return EditorUtility.IsDirty(asset)
-                ? "設定のファイルに書けませんでした。値は設定に入っていますが、まだ未保存です。ファイルが読み取り専用でないか確かめてください。"
+                ? "設定のファイルに書けませんでした。値は設定に入っていますが、まだ未保存です。ファイルが読み取り専用でないか確かめ、Unity の保存（Ctrl+S）でもう一度保存してください。"
                 : null;
         }
 

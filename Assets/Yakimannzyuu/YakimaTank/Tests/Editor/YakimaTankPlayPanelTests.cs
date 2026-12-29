@@ -54,7 +54,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(window.SavePlan.Rows.Select(row => row.Name), Is.EqualTo(new[] { Rate }));
                 Assert.That((window.SavePlan.Rows[0].Setting, window.SavePlan.Rows[0].Working), Is.EqualTo(((object)rate, (object)(rate + 5f))));
                 Assert.That(_settings.maxTurnRate, Is.EqualTo(rate), "一覧を出しただけで書いた");
-                Assert.That(window.ConfirmSave(), Is.True, string.Join("\n", window.Messages));
+                Assert.That(window.ConfirmSave(window.SavePlan), Is.True, string.Join("\n", window.Messages));
                 Assert.That((_settings.maxTurnRate, _settings.mass), Is.EqualTo((rate + 5f, mass)));
                 Assert.That(EditorUtility.IsDirty(_settings), Is.False);
                 Assert.That(window.SavePlan, Is.Null);
@@ -131,6 +131,68 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 競合した項目を試す前の値へ打ち直すと今の設定に追従し古い値で上書きしない()
+        {
+            WithWindow(window =>
+            {
+                float before = _settings.maxTurnRate;
+                window.WorkingValues.maxTurnRate = before + 5f;
+                _settings.maxTurnRate = before + 9f;
+                window.UpdatePlay();
+                Assert.That(window.PlayRows.Single(row => row.Name == Rate).Conflicts, Is.True, "前提：競合している");
+
+                window.WorkingValues.maxTurnRate = before;
+                window.UpdatePlay();
+
+                Assert.That(window.WorkingValues.maxTurnRate, Is.EqualTo(before + 9f));
+                Assert.That(window.PlayRows.Any(row => row.Changed), Is.False);
+            });
+        }
+
+        [Test]
+        public void 一覧を見せた後に同じ未保存の項目がもう一度変わっても書かない()
+        {
+            WithWindow(window =>
+            {
+                float rate = _settings.maxTurnRate;
+                window.WorkingValues.maxTurnRate = rate + 5f;
+                _settings.mass += 100f;
+                EditorUtility.SetDirty(_settings);
+                window.AskSave();
+                YakimaTankSavePlan shown = window.SavePlan;
+                Assert.That(shown.Others, Is.EqualTo(new[] { Mass }), "前提");
+                _settings.mass += 100f;
+
+                // 押す前の Layout が、先に一覧を取り直した場合。
+                window.UpdatePlay();
+
+                Assert.That(window.ConfirmSave(shown), Is.False);
+                Assert.That(_settings.maxTurnRate, Is.EqualTo(rate));
+                Assert.That(window.SavePlan.OverwritesFile, Is.False);
+            });
+        }
+
+        [Test]
+        public void 未保存の設定のファイルが外で変わったら書かずに上書きになることを示す()
+        {
+            WithWindow(window =>
+            {
+                window.WorkingValues.maxTurnRate += 5f;
+                _settings.mass += 100f;
+                EditorUtility.SetDirty(_settings);
+                window.AskSave();
+                YakimaTankSavePlan shown = window.SavePlan;
+                File.AppendAllText(_path, "\n");
+                string file = TestWorkspace.Hash(_path);
+
+                Assert.That(window.ConfirmSave(shown), Is.False);
+
+                Assert.That(TestWorkspace.Hash(_path), Is.EqualTo(file));
+                Assert.That(window.SavePlan.OverwritesFile, Is.True);
+            });
+        }
+
+        [Test]
         public void 不正な作業値は保存せず設定のファイルとメモリを変えない()
         {
             WithWindow(window =>
@@ -183,7 +245,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
                 string file = TestWorkspace.Hash(_path);
 
-                Assert.That(window.ConfirmSave(), Is.False);
+                Assert.That(window.ConfirmSave(shown), Is.False);
 
                 Assert.That(window.Messages.Single(), Does.StartWith("Error 作業値を保存しませんでした"));
                 Assert.That(TestWorkspace.Hash(_path), Is.EqualTo(file), "変わったのに書いた");
@@ -196,7 +258,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 }
 
                 Assert.That(window.SavePlan.Others, Is.EqualTo(changed == "メモリ" ? new[] { Mass } : new string[0]));
-                Assert.That(window.ConfirmSave(), Is.True, "取り直した一覧なら保存できる");
+                Assert.That(window.ConfirmSave(window.SavePlan), Is.True, "取り直した一覧なら保存できる");
                 Assert.That(_settings.maxTurnRate, Is.EqualTo(changed == "作業値" ? rate + 6f : rate + 5f));
             });
         }
@@ -227,6 +289,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 float rate = _settings.maxTurnRate;
                 window.WorkingValues.maxTurnRate = rate + 5f;
 
+                var panel = new SerializedObject(window);
+                panel.FindProperty("playPanel").boolValue = false;
+                panel.ApplyModifiedPropertiesWithoutUndo();
                 Assert.That((window.Leave(1), window.Leave(2)), Is.EqualTo((false, true)));
                 Assert.That(_settings.maxTurnRate, Is.EqualTo(rate));
 
@@ -236,6 +301,8 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(window.Leave(0), Is.False);
                 Assert.That(window.SavePlan.Others, Is.EqualTo(new[] { Mass }));
                 Assert.That(_settings.maxTurnRate, Is.EqualTo(rate));
+                panel.Update();
+                Assert.That(panel.FindProperty("playPanel").boolValue, Is.True, "一覧のある画面へ移っていない");
 
                 TestWorkspace.Save(_settings);
                 Assert.That(window.Leave(0), Is.True);
@@ -244,7 +311,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 保存した後にPlayを抜けると再生成を案内し保存しなければ案内しない([Values] bool save)
+        public void Playを抜けると作業値を捨て保存した設定だけ再生成を案内する([Values] bool save)
         {
             Assert.That(YakimaTankSetupService.Generate(_settings).Succeeded, Is.True);
             string output = TestWorkspace.Hash(_settings.outputPrefabPath);
@@ -255,12 +322,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 if (save)
                 {
                     window.AskSave();
-                    Assert.That(window.ConfirmSave(), Is.True, string.Join("\n", window.Messages));
+                    Assert.That(window.ConfirmSave(window.SavePlan), Is.True, string.Join("\n", window.Messages));
                 }
 
+                window.WorkingValues.mass += 100f;
                 window.OnPlayModeChanged(PlayModeStateChange.ExitingPlayMode);
                 window.OnPlayModeChanged(PlayModeStateChange.EnteredEditMode);
 
+                Assert.That((window.WorkingValues.maxTurnRate, window.WorkingValues.mass), Is.EqualTo((_settings.maxTurnRate, _settings.mass)));
                 Assert.That(window.Messages.Any(message => message.Contains("まだ出力 Prefab に入っていません")), Is.EqualTo(save));
                 Assert.That(TestWorkspace.Hash(_settings.outputPrefabPath), Is.EqualTo(output), "自動で生成した");
             });

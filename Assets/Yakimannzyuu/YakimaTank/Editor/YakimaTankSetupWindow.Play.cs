@@ -18,10 +18,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>作業値のほかに、一緒にファイルへ入る未保存の項目。</summary>
         internal string[] Others;
 
+        // 項目の名前だけでは、同じ項目がもう一度変わったことに気づけない。メモリの設定とファイルの中身も比べる。
+        internal string SettingsJson;
+        internal string FileHash;
+
+        /// <summary>設定が未保存のまま、ファイルも外で変わった。保存すると、ファイルの側の変更が消える。</summary>
+        internal bool OverwritesFile;
+
         internal bool SameAs(YakimaTankSavePlan other)
         {
             return other != null && Settings == other.Settings && Vehicle == other.Vehicle &&
-                   Rows.SequenceEqual(other.Rows) && Others.SequenceEqual(other.Others);
+                   Rows.SequenceEqual(other.Rows) && Others.SequenceEqual(other.Others) &&
+                   SettingsJson == other.SettingsJson && FileHash == other.FileHash;
         }
     }
 
@@ -44,6 +52,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         [NonSerialized] private bool _hasApplied;
         [NonSerialized] private YakimaTankSavePlan _savePlan;
         [NonSerialized] private bool _savePlanRenewed;
+
+        // 最後に画面へ描いた一覧。押す直前の Layout が一覧を取り直すと、見せていない一覧で保存してしまうので、押したときはこれと比べる。
+        [NonSerialized] private YakimaTankSavePlan _drawnPlan;
 
         /// <summary>右に「Play で調整」を出しているか。false なら手順の中身（Play 中は閲覧だけ）。</summary>
         internal bool ShowsPlay => EditorApplication.isPlaying && playPanel;
@@ -81,6 +92,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankSavePlan now = CreateSavePlan();
             if (!now.SameAs(_savePlan))
             {
+                now.OverwritesFile = EditorUtility.IsDirty(settings) && (_savePlan.OverwritesFile || now.FileHash != _savePlan.FileHash);
                 _savePlan = now.Rows.Length > 0 && now.Settings == _savePlan.Settings ? now : null;
                 _savePlanRenewed = true;
             }
@@ -94,7 +106,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Settings = settings,
                 Vehicle = targets.Current?.Vehicle,
                 Rows = rows,
-                Others = _unsaved.Except(rows.Select(row => row.Name)).ToArray()
+                Others = _unsaved.Except(rows.Select(row => row.Name)).ToArray(),
+                SettingsJson = EditorJsonUtility.ToJson(settings),
+                FileHash = EditorUtility.IsPersistent(settings) ? YakimaTankSetupService.FileHash(AssetDatabase.GetAssetPath(settings)) : null
             };
         }
 
@@ -191,6 +205,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
+            if (Event.current.type == EventType.Repaint)
+            {
+                _drawnPlan = _savePlan;
+            }
+
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
                 EditorGUILayout.LabelField($"設定に保存する {_savePlan.Rows.Length} 項目：{_savePlan.Settings.name}", EditorStyles.boldLabel);
@@ -206,13 +225,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
                                             string.Join("、", _savePlan.Others.Select(YakimaTankFieldLabels.Label)), MessageType.Warning);
                 }
 
+                if (_savePlan.OverwritesFile)
+                {
+                    EditorGUILayout.HelpBox("設定のファイルが、Unity の外で変わりました。このまま保存すると、ファイルの側の変更は消えます。残すときは「やめる」を押し、ファイルを確かめてください。", MessageType.Error);
+                }
+
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     using (new EditorGUI.DisabledScope(PlayProblem() != null))
                     {
                         if (GUILayout.Button("この内容で保存する"))
                         {
-                            ConfirmSave();
+                            ConfirmSave(_drawnPlan);
                         }
                     }
 
@@ -323,12 +347,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             UpdatePlay();
             GameObject respawned = null;
             string error = PlayProblem() ?? YakimaTankPlayTuning.RespawnFor(settings, targets.Current?.Vehicle, _working.For(settings), out respawned);
-            if (error == null)
+            if (respawned != null)
             {
                 SelectTarget(YakimaTankRuntimeValues.FindVehicle(respawned));
             }
 
-            ShowPlayResult(error == null ? "出し直しました: " + respawned.name : "Error 出し直しませんでした: " + error);
+            ShowPlayResult(error == null ? "出し直しました: " + respawned.name
+                : respawned != null ? "Error 出し直し: " + error
+                : "Error 出し直しませんでした: " + error);
         }
 
         private void ShowPlayResult(string message)
@@ -377,10 +403,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Repaint();
         }
 
-        /// <summary>「この内容で保存する」のボタンの処理。見せた一覧と今が違えば、書かずに一覧を取り直す。保存したら true。</summary>
-        internal bool ConfirmSave()
+        /// <summary>「この内容で保存する」のボタンの処理。見せた一覧（shown）と今が違えば、書かずに一覧を取り直す。保存したら true。</summary>
+        internal bool ConfirmSave(YakimaTankSavePlan shown)
         {
-            YakimaTankSavePlan shown = _savePlan;
             if (shown == null)
             {
                 return false;
@@ -395,17 +420,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             string error = YakimaTankPlayTuning.SaveWorkingValues(_working.For(settings), settings, shown.Rows.Select(row => row.Name).ToArray());
+            _savePlan = null;
+            UpdatePlay();
+
+            // ファイルに書けなかったときも、設定（メモリ）には値が入る。再生成の案内は要る。
+            if (!_playRows.Any(row => row.Changed) && !savedInPlay.Contains(settings))
+            {
+                savedInPlay.Add(settings);
+            }
+
             if (error != null)
             {
                 ShowPlayResult("Error 作業値を保存できませんでした: " + error);
                 return false;
-            }
-
-            _working.Accept();
-            _savePlan = null;
-            if (!savedInPlay.Contains(settings))
-            {
-                savedInPlay.Add(settings);
             }
 
             ShowPlayResult($"作業値を設定に保存しました（{shown.Rows.Length} 項目）: {AssetDatabase.GetAssetPath(settings)}\n" +
@@ -423,9 +450,16 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             UpdatePlay();
             YakimaTankPlayRow[] rows = _playRows.Where(row => row.Changed).ToArray();
-            return rows.Length == 0 || Leave(EditorUtility.DisplayDialogComplex("保存していない作業値",
+            if (rows.Length == 0 || Leave(EditorUtility.DisplayDialogComplex("保存していない作業値",
                 $"「{settings.name}」で試した {rows.Length} 項目を、まだ設定に保存していません。\n\n" + string.Join("\n", rows.Select(DescribeRow)),
-                "保存して切り替える", "戻る", "破棄して切り替える"));
+                "保存して切り替える", "戻る", "破棄して切り替える")))
+            {
+                return true;
+            }
+
+            // Play の画面へ移ったときに、このイベントの残りを描くと、Layout と行の数が合わなくなる。
+            GUIUtility.ExitGUI();
+            return false;
         }
 
         /// <summary>確認の答え（DisplayDialogComplex の番号）。保存できなければ、替えずに一覧か理由を見せる。</summary>
@@ -439,13 +473,26 @@ namespace Yakimannzyuu.YakimaTank.Editor
             AskSave();
 
             // ほかの未保存の変更も一緒に保存することになるときは、確認の文に出していないので、一覧で確かめてもらう。
-            return _savePlan != null && _savePlan.Others.Length == 0 && ConfirmSave();
+            if (_savePlan != null && _savePlan.Others.Length == 0 && ConfirmSave(_savePlan))
+            {
+                return true;
+            }
+
+            // 手順の中身を見ていると、一覧も、残す値の選択も見えない。
+            SelectPlay();
+            return false;
         }
 
-        /// <summary>Play の開始と終了で、画面と保存の案内を切り替える。</summary>
+        /// <summary>Play の開始と終了で、作業値を捨て、画面と保存の案内を切り替える。</summary>
         private void ChangePlayPanel(PlayModeStateChange change)
         {
             _savePlan = null;
+            if (change == PlayModeStateChange.EnteredPlayMode || change == PlayModeStateChange.EnteredEditMode)
+            {
+                // 描くときに捨てるだけでは、画面が隠れたまま次の Play に入ったときに、前の Play の値が残る。
+                _working.Discard();
+            }
+
             if (change == PlayModeStateChange.EnteredPlayMode)
             {
                 playPanel = true;

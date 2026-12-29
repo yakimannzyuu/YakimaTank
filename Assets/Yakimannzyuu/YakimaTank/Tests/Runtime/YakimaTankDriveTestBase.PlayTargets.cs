@@ -63,6 +63,16 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 DrawWindow(window);
                 Assert.That(window.Targets.Current, Is.Null, "ほかの車両へ移した");
                 Assert.That(window.Targets.All.Count, Is.EqualTo(1));
+
+                float mass = _other.GetComponent<Rigidbody>().mass;
+                window.WorkingValues.mass = mass + 100f;
+                window.Reapply();
+                Assert.That(window.Messages.Single(), Does.StartWith("Error 再適用しませんでした"));
+                window.Respawn();
+                Assert.That(window.Messages.Single(), Does.StartWith("Error 出し直しませんでした"));
+                yield return null;
+                Assert.That(Vehicles(), Is.EqualTo(new[] { other }), "消えた後の操作で車両が増えたか消えた");
+                Assert.That(_other.GetComponent<Rigidbody>().mass, Is.EqualTo(mass), "消えた後の操作が、残った車両に書いた");
             }
             finally
             {
@@ -144,7 +154,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 Assert.That(window.Messages.Single(), Does.StartWith("Error 出し直しませんでした"));
                 window.AskSave();
                 Assert.That(window.Messages.Single(), Does.StartWith("Error 作業値を保存しませんでした"));
-                Assert.That(window.ConfirmSave(), Is.False);
+                Assert.That(window.SavePlan, Is.Null);
 
                 Assert.That(Body.position, Is.EqualTo(position), "車両を最初の位置へ戻した");
                 Assert.That(YakimaTankPlayTuning.ReapplyFor(_settings, _vehicle, window.WorkingValues), Is.Not.Null, "画面を通さない再適用でも止まる");
@@ -181,7 +191,7 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 window.AskSave();
                 YakimaTankPlayRow row = window.SavePlan.Rows.Single();
                 Assert.That((row.Setting, row.Working, row.Applied), Is.EqualTo(((object)saved, (object)(saved + 200f), (object)(saved + 100f))));
-                Assert.That(window.ConfirmSave(), Is.True, string.Join("\n", window.Messages));
+                Assert.That(window.ConfirmSave(window.SavePlan), Is.True, string.Join("\n", window.Messages));
                 DrawWindow(window);
                 Assert.That((Body.mass, _settings.mass), Is.EqualTo((saved + 100f, saved + 200f)), "保存は車両に書かない");
                 Assert.That(window.PlayRows.Single(item => item.Name == Mass).Note, Does.Contain("未適用"));
@@ -190,6 +200,15 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 DrawWindow(window);
                 Assert.That(Body.mass, Is.EqualTo(saved + 200f));
                 Assert.That(window.PlayRows.Single(item => item.Name == Mass).Note, Is.Null);
+
+                // 試している間に設定も別の値に変わったら、残す値を選ぶまで車両にも書かない。
+                window.WorkingValues.mass = saved + 300f;
+                _settings.mass = saved + 400f;
+                window.Reapply();
+                Assert.That(window.Messages.Single(), Does.StartWith("Error 再適用しませんでした"));
+                window.Respawn();
+                Assert.That(window.Messages.Single(), Does.StartWith("Error 出し直しませんでした"));
+                Assert.That(Body.mass, Is.EqualTo(saved + 200f));
             }
             finally
             {
@@ -213,13 +232,13 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 window.WorkingValues.mass = mass + 100f;
                 window.Respawn();
                 Assert.That(window.Messages.Single(), Does.StartWith("出し直しました"), string.Join("\n", window.Messages));
-                _vehicle = window.Targets.Current.Vehicle;
-                _vehicleRoot = _vehicle.gameObject;
                 yield return PhysicsSeconds(0.5f);
                 DrawWindow(window);
+                Assert.That(window.Targets.Current?.Vehicle, Is.Not.Null.And.Not.SameAs(other), window.SceneStatus);
+                _vehicle = window.Targets.Current.Vehicle;
+                _vehicleRoot = _vehicle.gameObject;
 
                 Assert.That((Body.mass, _other.GetComponent<Rigidbody>().mass), Is.EqualTo((mass + 100f, mass)));
-                Assert.That(window.Targets.Current.Vehicle, Is.SameAs(_vehicle));
                 Assert.That(window.PlayRows.Single(row => row.Name == Mass).Applied, Is.EqualTo(mass + 100f));
                 Assert.That(YakimaTankPlayTuning.AppliedTo(other), Is.Null);
 
@@ -239,6 +258,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
             yield return Place(settings: TrackSettings(false));
             const string cycle = nameof(YakimaTankSetupSettingsV0_8.leftTrackCycleMeters);
             float saved = _settings.leftTrackCycleMeters;
+            _other = YakimaTankPlayTuning.Spawn(_prefab, _vehicleRoot.transform.position + new Vector3(30f, 0f, 0f), Quaternion.identity);
+            UdonBehaviour other = YakimaTankRuntimeValues.FindVehicle(_other);
+            yield return WaitReady(other);
             var window = OpenPlayWindow();
             try
             {
@@ -247,6 +269,9 @@ namespace Yakimannzyuu.YakimaTank.Tests.PlayMode
                 Assert.That(window.Messages.Single(), Does.StartWith("再適用しました"), string.Join("\n", window.Messages));
                 DrawWindow(window);
                 Assert.That(Part(typeof(YakimaTankVehicleEffects)).GetProgramVariable(nameof(YakimaTankVehicleEffects.leftTrackCycleMeters)), Is.EqualTo(saved * 2f));
+                Assert.That(YakimaTankRuntimeValues.FindBehaviour(_other, typeof(YakimaTankVehicleEffects))
+                    .GetProgramVariable(nameof(YakimaTankVehicleEffects.leftTrackCycleMeters)), Is.EqualTo(saved), "選んでいない車両にも入った");
+                Assert.That(YakimaTankPlayTuning.AppliedTo(other), Is.Null);
                 Assert.That(window.PlayRows.Single(row => row.Name == cycle).Note, Does.Contain("適用済み"));
                 Assert.That((_settings.leftTrackCycleMeters, EditorUtility.IsDirty(_settings)), Is.EqualTo((saved, false)));
             }
