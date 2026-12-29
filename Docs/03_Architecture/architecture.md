@@ -417,6 +417,57 @@ sequenceDiagram
   U->>S: 変えた項目だけを設定に保存し、Play を抜けて生成し直す
 ```
 
+### セットアップ画面の候補・線・照合
+
+実線は処理の順と書き込み、破線は読むだけの経路。候補と Scene の線は設定とモデルから作り（Play 中の線は作業値から）、確定するまで設定に書かない。画面の「生成」は未保存の設定も保存し、初回の配置は位置と配置 ID を設定に書く（図では省く）。
+
+```mermaid
+flowchart LR
+  settings[(設定アセット)] -.-> plan[候補の案<br/>一括反映・差し替え]
+  model[(元のモデル)] -.-> plan
+  plan -->|確定。Undo 1 回| settings
+  settings -.-> check[検証]
+  check -->|Error なし| generate[生成]
+  generate --> prefab[(生成 Prefab)]
+  generate --> record[(生成の記録<br/>Library)]
+  settings -.-> match{出力は<br/>今の設定か}
+  record -.-> match
+  prefab -.-> match
+  match -->|合う| place[配置]
+  place --> scene[(シーンの車両)]
+  match -.->|合う：車両に重ねる| view[Scene の線]
+  match -.->|合わない：仮表示| view
+  settings -.-> view
+  model -.-> view
+  work -.->|Play 中| view
+  work[Play の作業値] -->|再適用| scene
+  work -->|明示した保存| settings
+```
+
+- 確定の直前に案を作り直し、見せたものと違えば書かない（`YakimaTankBulkPlan`・`YakimaTankModelRebind`）。
+- 照合（`YakimaTankOutputRecord`）が合わない間は、画面からは配置できない。Play で動かせる値だけの違いなら、Play 中の線は車両に重ねたままにする。
+
+### モデルの差し替えから再配置まで
+
+```mermaid
+sequenceDiagram
+  actor U as 利用者
+  participant W as セットアップ画面
+  participant S as 設定アセット
+  participant P as 生成 Prefab
+  participant V as シーンの車両
+  U->>S: 元のモデルを替える（部位は旧参照のまま残る）
+  S-->>W: 旧参照の一覧と新しいモデルの候補
+  Note over W,V: 旧参照が残る間は生成できず、車両は前のモデルのまま
+  U->>W: 行を確かめて反映（分けてもよい）
+  W->>S: 選んだ参照だけを書く（数値・素材・出力先・配置は変えない）
+  U->>W: 生成
+  W->>P: 同じ GUID のまま更新し、記録を残す
+  P-->>V: 置いた車両に新しいモデルが出る
+  U->>W: 配置・更新
+  W->>V: 同じ車両のまま、一覧と開始姿勢を記録し直す
+```
+
 ### 乗車から降車まで
 
 ```mermaid
