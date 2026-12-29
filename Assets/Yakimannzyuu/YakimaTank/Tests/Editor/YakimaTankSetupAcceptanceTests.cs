@@ -18,8 +18,8 @@ using State = Yakimannzyuu.YakimaTank.Editor.YakimaTankOutputState;
 namespace Yakimannzyuu.YakimaTank.Editor.Tests
 {
     /// <summary>
-    /// セットアップ画面の受入（#10 U9）。新規設定・差し替え・Play の保存・再生成・配置の更新を、画面と同じ入口で通す。
-    /// 手順ごとの細かい条件は各手順の試験、見た目と操作感は人が確かめる。
+    /// セットアップ画面の受入（#10 U9）。新規設定・差し替え・Play の保存・再生成・配置の更新を続けて通す。
+    /// 生成・配置・保存は画面のメソッド、反映と差し替えは画面が使う計画を直接呼ぶ（反映先を一時フォルダにするため）。手順ごとの細かい条件は各手順の試験、見た目と操作感は人が確かめる。
     /// </summary>
     public sealed class YakimaTankSetupAcceptanceTests
     {
@@ -177,7 +177,15 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             string text = File.ReadAllText(ReadmePath());
             Dictionary<string, string> labels = YakimaTankFieldLabels.Fields.ToDictionary(field => field.Name, field => field.Label);
-            (string Name, string Before)[] pairs = Regex.Matches(text, @"([^\r\n]*?)」?（`(\w+)`）").Cast<Match>()
+
+            // 固定 1 組の砲塔は、READMEでは番号を付けずに「砲塔」「砲身」「砲口」と書く。
+            string[] turret = { "turrets[0].turret", "turrets[0].barrel", "turrets[0].muzzle" };
+            foreach (string name in turret)
+            {
+                labels.Add(name, YakimaTankFieldLabels.Label(name, false).Split('・').Last());
+            }
+
+            (string Name, string Before)[] pairs = Regex.Matches(text, @"([^\r\n]*?)」?（`([\w\[\].]+)`）").Cast<Match>()
                 .Select(match => (match.Groups[2].Value, match.Groups[1].Value))
                 .Where(pair => labels.ContainsKey(pair.Item1)).ToArray();
 
@@ -185,8 +193,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(pairs.Select(pair => pair.Name), Is.SupersetOf(new[]
             {
                 nameof(Settings.modelPrefab), nameof(Settings.modelRotation), nameof(Settings.body), nameof(Settings.leftWheels), nameof(Settings.rightWheels),
-                nameof(Settings.leftTrackTarget), nameof(Settings.rightTrackTarget), nameof(Settings.outputPrefabPath)
-            }));
+                nameof(Settings.leftTrackTarget), nameof(Settings.rightTrackTarget), nameof(Settings.leftExtraWheels), nameof(Settings.rightExtraWheels),
+                nameof(Settings.outputPrefabPath)
+            }.Concat(turret)));
         }
 
         /// <summary>左右の輪が 3 つずつで、砲塔が車体の下にあり、必須の候補が 1 つに決まるモデル。</summary>

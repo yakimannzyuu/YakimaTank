@@ -419,7 +419,7 @@ sequenceDiagram
 
 ### セットアップ画面の候補・線・照合
 
-実線は書く経路、破線は読むだけの経路。候補と Scene の線は設定とモデルから作り、確定するまで設定に書かない。
+実線は処理の順と書き込み、破線は読むだけの経路。候補と Scene の線は設定とモデルから作り（Play 中の線は作業値から）、確定するまで設定に書かない。画面の「生成」は未保存の設定も保存し、初回の配置は位置と配置 ID を設定に書く（図では省く）。
 
 ```mermaid
 flowchart LR
@@ -438,6 +438,8 @@ flowchart LR
   match -.->|合う：車両に重ねる| view[Scene の線]
   match -.->|合わない：仮表示| view
   settings -.-> view
+  model -.-> view
+  work -.->|Play 中| view
   work[Play の作業値] -->|再適用| scene
   work -->|明示した保存| settings
 ```
