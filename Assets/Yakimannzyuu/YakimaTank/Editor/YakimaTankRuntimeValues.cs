@@ -162,9 +162,26 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return Groups.Where(group => group.Key == behaviour).SelectMany(group => group.Value).ToList();
         }
 
+        /// <summary>設定の、Play 中に再適用できる値の控え。</summary>
+        internal static Dictionary<string, object> Read(YakimaTankSetupSettingsV0_8 settings)
+        {
+            return AllNames.ToDictionary(name => name, name => SettingsField(name).GetValue(settings));
+        }
+
+        /// <summary>値を受ける Udon のうち、車両にない型。</summary>
+        internal static IEnumerable<Type> MissingReceivers(GameObject root)
+        {
+            return Receivers.Where(type => FindBehaviour(root, type) == null);
+        }
+
         public static void Copy(YakimaTankSetupSettingsV0_8 from, YakimaTankSetupSettingsV0_8 to)
         {
-            foreach (string name in AllNames)
+            Copy(from, to, AllNames);
+        }
+
+        internal static void Copy(YakimaTankSetupSettingsV0_8 from, YakimaTankSetupSettingsV0_8 to, IEnumerable<string> names)
+        {
+            foreach (string name in names)
             {
                 FieldInfo field = SettingsField(name);
                 field.SetValue(to, field.GetValue(from));

@@ -72,24 +72,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private void DrawSection(SerializedObject serialized, string title, IEnumerable<YakimaTankFieldInfo> fields, bool compare = true)
+        private void DrawSection(SerializedObject serialized, string title, IEnumerable<YakimaTankFieldInfo> fields)
         {
             EditorGUILayout.Space();
             EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
             foreach (YakimaTankFieldInfo field in fields)
             {
-                DrawField(serialized.FindProperty(field.Name), compare);
-            }
-        }
-
-        /// <summary>Play 中に再適用できる値。設定ではなく作業値の複製を描くので、既定との差の印は付けない。</summary>
-        private void DrawPlayFields(SerializedObject working)
-        {
-            foreach (var section in YakimaTankFieldLabels.Fields
-                .Where(field => PlayFields.Contains(field.Name))
-                .GroupBy(field => (field.Step, field.Section)))
-            {
-                DrawSection(working, section.Key.Section, section, false);
+                DrawField(serialized.FindProperty(field.Name));
             }
         }
 
@@ -97,20 +86,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 1 項目の行。PropertyField を使わないのは、設定クラスの [Header] まで描き、画面の見出しと二重になるため。
         /// 新しい設定の値から変えた数値には、左に青い線を引き、既定の値を添える。
         /// </summary>
-        private void DrawField(SerializedProperty property, bool compare = true)
+        private void DrawField(SerializedProperty property)
         {
-            bool changed = compare && YakimaTankSettingsDefaults.IsChanged(property);
+            bool changed = YakimaTankSettingsDefaults.IsChanged(property);
             using (var row = new EditorGUILayout.HorizontalScope())
             {
-                if (compare)
-                {
-                    MarkRow(property.propertyPath, row.rect);
-                }
-                else
-                {
-                    RecordRow(property.propertyPath, row.rect);
-                }
-
+                MarkRow(property.propertyPath, row.rect);
                 GUIContent label = YakimaTankFieldLabels.Content(property.propertyPath, property.tooltip);
                 Rect rect = EditorGUILayout.GetControlRect(true, EditorGUI.GetPropertyHeight(property.propertyType, label));
                 label = EditorGUI.BeginProperty(rect, label, property);
@@ -123,11 +104,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
-            // Play 中の作業値の行には出さない。診断は設定の値のもので、作業値の検証は Play の画面が受け持つ。
-            if (compare)
-            {
-                DrawRowDiagnostics(property.propertyPath);
-            }
+            DrawRowDiagnostics(property.propertyPath);
         }
 
         private static void DrawValue(Rect rect, GUIContent label, SerializedProperty property)

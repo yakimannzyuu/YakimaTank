@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using UdonSharpEditor;
 using UnityEditor;
@@ -21,6 +22,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// 実行中に Prefab から複製した物は Prefab のインスタンスにならず、元を引けないため、ここで控える。
         /// </summary>
         private static readonly ConditionalWeakTable<GameObject, GameObject> SpawnedFrom = new ConditionalWeakTable<GameObject, GameObject>();
+
+        /// <summary>
+        /// 車両へ最後に適用した値。画面ごとに持たないのは、別の画面や連携から適用したときに、古い記録を見せないため。
+        /// </summary>
+        private static readonly ConditionalWeakTable<UdonBehaviour, Dictionary<string, object>> Applied =
+            new ConditionalWeakTable<UdonBehaviour, Dictionary<string, object>>();
 
         /// <summary>
         /// 設定の作業値を、選んだ車両に書いてよいか。よければ null、だめなら理由。
@@ -97,34 +104,68 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
         }
 
-        /// <summary>設定と車両の対応を確かめてから再適用する。合わなければ何も書かずに理由を返す（成功なら null）。</summary>
+        /// <summary>車両へ最後に適用した値。この Play で適用した記録がなければ null。</summary>
+        internal static IReadOnlyDictionary<string, object> AppliedTo(UdonBehaviour vehicle)
+        {
+            return vehicle != null && Applied.TryGetValue(vehicle, out Dictionary<string, object> values) ? values : null;
+        }
+
+        /// <summary>
+        /// 作業値を使えない理由（共通の検証の Error）。使えれば null。Play で動かせる項目の Error だけを見る。
+        /// 部位や出力先の Error は Play 中に直せず、それで止めると、試した値を保存できないまま Play の終了で失うため。
+        /// </summary>
+        internal static string ValueProblem(YakimaTankSetupSettingsV0_8 values)
+        {
+            var names = new HashSet<string>(YakimaTankRuntimeValues.AllNames);
+            string[] errors = YakimaTankSetupValidator.Validate(values)
+                .Where(diagnostic => diagnostic.Severity == SetupSeverity.Error && names.Contains(diagnostic.Field))
+                .Select(diagnostic => $"{YakimaTankFieldLabels.Label(diagnostic.Field)}：{diagnostic.Message}")
+                .ToArray();
+            return errors.Length == 0 ? null : string.Join("\n", errors);
+        }
+
+        /// <summary>値を受ける部品が車両に足りない理由。書ける分だけ書くと、一部の値が入っていないのに適用済みに見える。</summary>
+        private static string ReceiverProblem(GameObject root)
+        {
+            string[] missing = YakimaTankRuntimeValues.MissingReceivers(root).Select(type => type.Name).ToArray();
+            return missing.Length == 0 ? null : $"値を受ける部品が {root.name} にありません（{string.Join("・", missing)}）。生成し直してください。";
+        }
+
+        /// <summary>
+        /// 作業値・設定と車両の対応・値を受ける部品を確かめてから再適用する。合わなければ何も書かずに理由を返す（成功なら null）。
+        /// </summary>
         public static string ReapplyFor(YakimaTankSetupSettingsV0_8 settings, UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
         {
-            string problem = TargetProblem(vehicle, settings) ?? TargetProblem(vehicle, values, false, out _);
+            string problem = TargetProblem(vehicle, settings) ?? TargetProblem(vehicle, values, false, out _) ??
+                             ReceiverProblem(vehicle.gameObject) ?? ValueProblem(values);
             if (problem != null)
             {
                 return problem;
             }
 
             ApplyValues(vehicle, values);
-            return null;
+            return AppliedTo(vehicle) == null ? "値を書きましたが、" + NotReady : null;
         }
 
+        private const string NotReady = "車両が動き出せる状態になりませんでした。適用できたかは分かりません。Console を確かめてください。";
+
         /// <summary>
-        /// 設定と車両の対応を確かめてから、設定の生成 Prefab で出し直す。合わなければ何もせずに理由を返す（成功なら null）。
+        /// 再適用と同じことを確かめてから、設定の生成 Prefab で出し直す。合わなければ何もせずに理由を返す（成功なら null）。
+        /// 置き換えた車両が動き出せないときは、理由と一緒に respawned も返す（前の車両はもうない）。
         /// </summary>
         public static string RespawnFor(YakimaTankSetupSettingsV0_8 settings, UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values,
             out GameObject respawned)
         {
             respawned = null;
-            string problem = TargetProblem(vehicle, settings, true, out GameObject prefab) ?? TargetProblem(vehicle, values, false, out _);
+            string problem = TargetProblem(vehicle, settings, true, out GameObject prefab) ?? TargetProblem(vehicle, values, false, out _) ??
+                             ReceiverProblem(prefab) ?? ValueProblem(values);
             if (problem != null)
             {
                 return problem;
             }
 
             respawned = ReplaceVehicle(vehicle.gameObject, prefab, values);
-            return null;
+            return AppliedTo(YakimaTankRuntimeValues.FindVehicle(respawned)) == null ? "車両は置き換えましたが、" + NotReady : null;
         }
 
         public static void Reapply(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
@@ -147,6 +188,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private static void ApplyValues(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
         {
             RequirePlaying();
+
+            // 途中で失敗したら「未確認」に見せる。前の記録を残すと、一部だけ書いた車両が前の値のままに見える。
+            Applied.Remove(vehicle);
             WriteAll(values, vehicle.gameObject);
             vehicle.SendCustomEvent(nameof(YakimaTankVehicle._ApplySettingsAndReset));
 
@@ -156,6 +200,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (effects != null)
             {
                 effects.SendCustomEvent(nameof(YakimaTankVehicleEffects._ResetDriveDisplay));
+            }
+
+            RememberApplied(vehicle, values);
+        }
+
+        /// <summary>適用した値を控える。車両が動き出せないか、書けない部品があったときは控えない（「未確認」に見せる）。</summary>
+        private static void RememberApplied(UdonBehaviour vehicle, YakimaTankSetupSettingsV0_8 values)
+        {
+            if (vehicle.GetProgramVariable(nameof(YakimaTankVehicle.isReady)) is bool ready && ready &&
+                !YakimaTankRuntimeValues.MissingReceivers(vehicle.gameObject).Any())
+            {
+                Applied.Add(vehicle, YakimaTankRuntimeValues.Read(values));
             }
         }
 
@@ -254,6 +310,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 panel.SetProgramVariable(nameof(YakimaTankDebugPanel.vehicle), vehicle);
             }
 
+            RememberApplied(vehicle, values);
             return clone;
         }
 
@@ -383,6 +440,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// </summary>
         public static string SaveWorkingValues(YakimaTankSetupSettingsV0_8 working, YakimaTankSetupSettingsV0_8 asset)
         {
+            return SaveWorkingValues(working, asset, YakimaTankRuntimeValues.AllNames.ToArray());
+        }
+
+        /// <summary>names の項目だけを保存する。ほかの項目は、作業値が古くても今の設定のまま残す。</summary>
+        internal static string SaveWorkingValues(YakimaTankSetupSettingsV0_8 working, YakimaTankSetupSettingsV0_8 asset, IReadOnlyCollection<string> names)
+        {
             // 保存先の型と設定版を最初に確かめる（RF-01）。未知の版の設定には書かない。
             string unsupported = YakimaTankSetupValidator.UnsupportedSettingsProblem(asset);
             if (unsupported != null)
@@ -390,11 +453,32 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return unsupported;
             }
 
+            // 書いた後の設定の形で検証する。装填の時間と送る間隔のように、書かない項目との組で決まる Error があるため。
+            YakimaTankSetupSettingsV0_8 result = Object.Instantiate(asset);
+            try
+            {
+                YakimaTankRuntimeValues.Copy(working, result, names);
+                string problem = ValueProblem(result);
+                if (problem != null)
+                {
+                    return problem;
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(result);
+            }
+
             Undo.RecordObject(asset, "YakimaTank の作業値を保存");
-            YakimaTankRuntimeValues.Copy(working, asset);
+            YakimaTankRuntimeValues.Copy(working, asset, names);
             EditorUtility.SetDirty(asset);
+
+            // 保存の後に Undo が確定すると、保存したばかりの設定がまた未保存に見える。
+            Undo.FlushUndoRecordObjects();
             AssetDatabase.SaveAssetIfDirty(asset);
-            return null;
+            return EditorUtility.IsDirty(asset)
+                ? "設定のファイルに書けませんでした。値は設定に入っていますが、まだ未保存です。ファイルが読み取り専用でないか確かめ、Unity の File → Save Project でもう一度保存してください。"
+                : null;
         }
 
         private static void RequirePlaying()
