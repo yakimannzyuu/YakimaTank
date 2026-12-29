@@ -56,6 +56,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
         // 最後に画面へ描いた一覧。押す直前の Layout が一覧を取り直すと、見せていない一覧で保存してしまうので、押したときはこれと比べる。
         [NonSerialized] private YakimaTankSavePlan _drawnPlan;
 
+        // 設定に未保存の変更がなかった最後の時点の、ファイルの中身。一覧に持たせると、一覧を開き直すたびに外での変更を忘れる。
+        [NonSerialized] private Settings _cleanSettings;
+        [NonSerialized] private string _cleanFileHash;
+
         /// <summary>右に「Play で調整」を出しているか。false なら手順の中身（Play 中は閲覧だけ）。</summary>
         internal bool ShowsPlay => EditorApplication.isPlaying && playPanel;
 
@@ -69,11 +73,20 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static bool IsPlayChanging => EditorApplication.isPlaying != EditorApplication.isPlayingOrWillChangePlaymode;
 
-        /// <summary>作業値を今の設定に合わせ、比較と検証をやり直す。描画では Layout だけで呼ぶ。</summary>
-        internal void UpdatePlay()
+        /// <summary>
+        /// 作業値を今の設定に合わせ、比較と検証をやり直す。描画（drawing）では Layout だけで呼ぶ。
+        /// 描画では、入力中の欄を合わせない。打つ途中で一瞬だけ元の値と同じになったときに、欄の文字と中身が食い違うため。
+        /// </summary>
+        internal void UpdatePlay(bool drawing = false)
         {
             Settings working = _working.For(settings);
-            _working.Follow();
+            _working.Follow(drawing && EditorGUIUtility.editingTextField ? _focusedName : null);
+            if (_cleanSettings != settings || !EditorUtility.IsDirty(settings))
+            {
+                _cleanSettings = settings;
+                _cleanFileHash = SettingsFileHash();
+            }
+
             IReadOnlyDictionary<string, object> applied = YakimaTankPlayTuning.AppliedTo(targets.Current?.Vehicle);
             _hasApplied = applied != null;
             _playRows = _working.Rows(applied);
@@ -92,14 +105,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
             YakimaTankSavePlan now = CreateSavePlan();
             if (!now.SameAs(_savePlan))
             {
-                now.OverwritesFile = EditorUtility.IsDirty(settings) && (_savePlan.OverwritesFile || now.FileHash != _savePlan.FileHash);
                 _savePlan = now.Rows.Length > 0 && now.Settings == _savePlan.Settings ? now : null;
                 _savePlanRenewed = true;
             }
         }
 
+        private string SettingsFileHash()
+        {
+            return EditorUtility.IsPersistent(settings) ? YakimaTankSetupService.FileHash(AssetDatabase.GetAssetPath(settings)) : null;
+        }
+
         private YakimaTankSavePlan CreateSavePlan()
         {
+            string file = SettingsFileHash();
             YakimaTankPlayRow[] rows = _playRows.Where(row => row.Changed).ToArray();
             return new YakimaTankSavePlan
             {
@@ -108,7 +126,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Rows = rows,
                 Others = _unsaved.Except(rows.Select(row => row.Name)).ToArray(),
                 SettingsJson = EditorJsonUtility.ToJson(settings),
-                FileHash = EditorUtility.IsPersistent(settings) ? YakimaTankSetupService.FileHash(AssetDatabase.GetAssetPath(settings)) : null
+                FileHash = file,
+                OverwritesFile = EditorUtility.IsDirty(settings) && file != _cleanFileHash
             };
         }
 

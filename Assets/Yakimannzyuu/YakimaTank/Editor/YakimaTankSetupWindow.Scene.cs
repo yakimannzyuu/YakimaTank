@@ -189,7 +189,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (EditorApplication.isPlaying)
             {
                 // 線の形より先に合わせる。後にすると、設定が外から変わった直後に、古い作業値の線を描く。
-                UpdatePlay();
+                UpdatePlay(true);
             }
 
             _shownSceneProblem = _sceneProblem;

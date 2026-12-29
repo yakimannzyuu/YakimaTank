@@ -178,9 +178,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             WithWindow(window =>
             {
                 window.WorkingValues.maxTurnRate += 5f;
+                window.UpdatePlay();
                 _settings.mass += 100f;
                 EditorUtility.SetDirty(_settings);
                 window.AskSave();
+                Assert.That(window.SavePlan.OverwritesFile, Is.False, "前提：ファイルはまだ変わっていない");
                 YakimaTankSavePlan shown = window.SavePlan;
                 File.AppendAllText(_path, "\n");
                 string file = TestWorkspace.Hash(_path);
@@ -189,6 +191,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
                 Assert.That(TestWorkspace.Hash(_path), Is.EqualTo(file));
                 Assert.That(window.SavePlan.OverwritesFile, Is.True);
+                window.CancelSave();
+                window.AskSave();
+                Assert.That(window.SavePlan.OverwritesFile, Is.True, "一覧を開き直すと、警告が消えた");
             });
         }
 

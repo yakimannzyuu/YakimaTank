@@ -477,7 +477,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             Undo.FlushUndoRecordObjects();
             AssetDatabase.SaveAssetIfDirty(asset);
             return EditorUtility.IsDirty(asset)
-                ? "設定のファイルに書けませんでした。値は設定に入っていますが、まだ未保存です。ファイルが読み取り専用でないか確かめ、Unity の保存（Ctrl+S）でもう一度保存してください。"
+                ? "設定のファイルに書けませんでした。値は設定に入っていますが、まだ未保存です。ファイルが読み取り専用でないか確かめ、Unity の File → Save Project でもう一度保存してください。"
                 : null;
         }
 
