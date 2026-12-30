@@ -391,7 +391,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 string stem = DefaultOutput(_model);
                 stem = stem.Substring(0, stem.Length - ".prefab".Length);
                 FreeOutput = Enumerable.Range(1, 99).Select(number => number == 1 ? $"{stem}.prefab" : $"{stem} {number}.prefab")
-                    .FirstOrDefault(path => YakimaTankOutputOccupancy.Evaluate(Target, path).IsFree);
+                    .FirstOrDefault(path => YakimaTankOutputOccupancy.IsFreePath(Target, path));
             }
         }
 

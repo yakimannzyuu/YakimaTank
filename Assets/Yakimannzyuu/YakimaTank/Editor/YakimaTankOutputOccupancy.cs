@@ -76,19 +76,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             var result = new YakimaTankOutputOccupancy(target, outputPath);
             try
             {
-                string[] present = new[] { outputPath, YakimaTankTrackDisplay.ControllerPath(outputPath) }
-                    .Where(path => !string.IsNullOrEmpty(path) && Exists(path)).ToArray();
-                Settings[] all = AssetDatabase.FindAssets("t:" + nameof(YakimaTankSetupSettingsV0_8))
-                    .Select(LoadSettings).Where(settings => settings != null).ToArray();
-
-                // まだ生成していない設定も、同じ出力先を予約している。後から生成した方が、もう一方の車両を上書きしかねない。
-                result.Reservations = all
-                    .Where(other => other != target && !string.IsNullOrEmpty(outputPath) &&
-                                    string.Equals(other.outputPrefabPath, outputPath, StringComparison.OrdinalIgnoreCase))
-                    .Select(AssetDatabase.GetAssetPath).ToArray();
-                if (present.Length > 0)
+                Settings[] all = AllSettings();
+                result.Reservations = ReservedBy(all, target, outputPath);
+                if (Targets(outputPath).Any(Exists))
                 {
-                    result.Inspect(present, all);
+                    result.Inspect(all);
                 }
 
                 result._signature = string.Join("\n", result.Files.Select(file =>
@@ -101,6 +93,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             return result;
+        }
+
+        /// <summary>空いているか。空きの候補を続けて探すときに、持ち主まで調べないための軽い判定。</summary>
+        internal static bool IsFreePath(Settings target, string outputPath)
+        {
+            return !Targets(outputPath).Any(Exists) && ReservedBy(AllSettings(), target, outputPath).Length == 0;
         }
 
         /// <summary>使用中の理由と、次にできること。</summary>
@@ -124,7 +122,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
             else if (Files.Count > 0)
             {
-                lines.Add("持ち主を確かめられない物があるので、自動では消しません。要らない物なら Project で手で消すか、別の出力先にしてください。");
+                lines.Add("消せない物があるので、リセットでは何も消しません。理由を確かめるか、別の出力先にしてください。");
             }
 
             if (Reservations.Count > 0)
@@ -142,7 +140,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return "次の生成物をごみ箱へ移します。\n" + string.Join("\n", Files.Select(file => $"{file.Path}\n　作った設定：{file.Owner}")) +
                    "\n\n同じ出力先を使う別の設定：" + List(Reservations) +
                    "\n\n開いているシーンの配置（Prefab を消すと参照切れになります）：" + List(Placements) +
-                   "\n\n閉じているシーンと、ほかのアセットからの参照は調べていません。設定の値・元のモデル・共用の材質は残します。Undo では戻せません。戻すときは、ごみ箱から .meta と一緒に戻してください。";
+                   "\n\n生成の後に Prefab へ手で足した物も一緒に移ります。閉じているシーンと、ほかのアセットからの参照は調べていません。設定の値・元のモデル・共用の材質は残します。Undo では戻せません。戻すときは、ごみ箱から .meta と一緒に戻してください。";
         }
 
         /// <summary>
@@ -164,6 +162,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             YakimaTankOutputOccupancy current = Evaluate(shown.Target, shown.OutputPath);
+            if (current._problem != null)
+            {
+                return Refuse(shown, current._problem);
+            }
+
             if (shown.Target == null || current._signature != shown._signature)
             {
                 return Refuse(current, "確認の後に、出力先の状態が変わりました。確かめ直してください。");
@@ -205,10 +208,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private static YakimaTankOutputResetResult Refuse(YakimaTankOutputOccupancy occupancy, string reason)
         {
+            string[] remaining = occupancy.Files.Select(file => file.Path).ToArray();
             return new YakimaTankOutputResetResult
             {
-                Error = reason + "\n何も消していません。",
-                Remaining = occupancy.Files.Select(file => file.Path).ToArray()
+                Error = reason + "\n何も消していません。" + (remaining.Length == 0 ? string.Empty : "残っているファイル：" + string.Join("、", remaining)),
+                Remaining = remaining
             };
         }
 
@@ -236,6 +240,32 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return AssetDatabase.LoadMainAssetAtPath(path) != null || File.Exists(Path.GetFullPath(path));
         }
 
+        private static string[] Targets(string outputPath)
+        {
+            return new[] { outputPath, YakimaTankTrackDisplay.ControllerPath(outputPath) }.Where(path => !string.IsNullOrEmpty(path)).ToArray();
+        }
+
+        private static Settings[] AllSettings()
+        {
+            return AssetDatabase.FindAssets("t:" + nameof(YakimaTankSetupSettingsV0_8)).Select(LoadSettings).Where(settings => settings != null).ToArray();
+        }
+
+        /// <summary>まだ生成していない設定も、同じ出力先を予約している。後から生成した方が、もう一方の車両を上書きしかねない。</summary>
+        private static string[] ReservedBy(Settings[] all, Settings target, string outputPath)
+        {
+            return all
+                .Where(other => other != target && !string.IsNullOrEmpty(outputPath) &&
+                                string.Equals(other.outputPrefabPath, outputPath, StringComparison.OrdinalIgnoreCase))
+                .Select(AssetDatabase.GetAssetPath).ToArray();
+        }
+
+        /// <summary>手で入れたパスは、大文字と小文字が実体と違うことがある。使用と配置を見逃さないよう、AssetDatabase のパスに揃える。</summary>
+        private static string ActualPath(string path)
+        {
+            string actual = AssetDatabase.GUIDToAssetPath(AssetDatabase.AssetPathToGUID(path));
+            return string.IsNullOrEmpty(actual) ? path : actual;
+        }
+
         private string OwnerText(YakimaTankOccupant file)
         {
             return file.Owner == null ? "作った設定は不明"
@@ -243,21 +273,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 : "作った設定：" + file.Owner;
         }
 
-        private void Inspect(string[] present, Settings[] all)
+        private void Inspect(Settings[] all)
         {
             var files = new List<YakimaTankOccupant>();
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(OutputPath);
             string[] prefabOwners = new string[0];
-            foreach (string path in present)
+            foreach (string target in Targets(OutputPath).Where(Exists))
             {
-                bool isPrefab = path == OutputPath;
+                bool isPrefab = target == OutputPath;
+                string path = ActualPath(target);
                 var file = new YakimaTankOccupant { Path = path, Kind = isPrefab ? "出力 Prefab" : "履帯の表示用 Controller" };
                 files.Add(file);
                 string[] owners;
                 if (isPrefab)
                 {
-                    file.KeepReason = prefab == null ? "Unity が Prefab として読めないファイルです。"
-                        : !YakimaTankGenerationPlan.IsGeneratedVehicle(prefab) ? "このツールで作った車両ではありません。"
+                    file.KeepReason = prefab == null ? "Unity が Prefab として読めないファイルです。要らなければ手で消してください。"
+                        : !YakimaTankGenerationPlan.IsGeneratedVehicle(prefab) ? "このツールで作った車両ではありません。中身を確かめ、要らなければ手で消してください。"
                         : null;
                     if (file.KeepReason == null)
                     {
@@ -274,8 +305,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     var controller = AssetDatabase.LoadMainAssetAtPath(path) as AnimatorController;
                     string edited = controller == null ? null : YakimaTankTrackDisplay.UnmanagedEdit(controller);
-                    file.KeepReason = controller == null ? "Unity が Controller として読めないファイルです。"
-                        : edited != null ? $"生成で作る形から変わっています（{edited}）。手で編集した内容を消しません。"
+                    file.KeepReason = controller == null ? "Unity が Controller として読めないファイルです。要らなければ手で消してください。"
+                        : edited != null ? $"生成で作る形から変わっています（{edited}）。手で編集した内容を消さないので、残すなら移し、要らなければ手で消してください。"
                         : null;
                     Animator user = prefab == null ? null : prefab.GetComponent<Animator>();
                     owners = controller == null ? new string[0]
@@ -287,12 +318,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 if (file.KeepReason == null)
                 {
                     Settings source = all.Append(Target).FirstOrDefault(settings => settings != null && Uses(settings, path));
-                    file.KeepReason = source == null ? null : $"設定（{AssetDatabase.GetAssetPath(source)}）が素材として使っています。";
+                    file.KeepReason = source == null ? null : $"設定（{AssetDatabase.GetAssetPath(source)}）が素材として使っています。使っている間は消さないでください。";
                 }
             }
 
             Files = files;
-            Placements = prefab == null ? new string[0] : YakimaTankGenerationPlan.PlacementReferencesFor(OutputPath);
+            Placements = prefab == null ? new string[0] : YakimaTankGenerationPlan.PlacementReferencesFor(ActualPath(OutputPath));
         }
 
         private void FindOwner(YakimaTankOccupant file, string[] guids)
@@ -307,8 +338,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (owners.Length == 0)
             {
                 file.KeepReason = guids.Length == 0
-                    ? "どの設定が作ったか、対応のラベルでも生成の記録でも確かめられません。"
-                    : "作った設定アセットが、もうありません。";
+                    ? "どの設定が作ったか、対応のラベルでも生成の記録でも確かめられません。要らなければ手で消してください。"
+                    : "作った設定アセットが、もうありません。要らなければ手で消してください。";
             }
             else if (owners.Any(owner => owner != Target))
             {

@@ -220,6 +220,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(plan.Find(Output).State, Is.EqualTo(State.Choose));
             Assert.That(plan.CanApply, Is.False);
             Assert.That(plan.FreeOutput, Is.EqualTo($"Assets/YakimaTank Generated/{model.name} 2.prefab"));
+            Assert.That(Draw(settings, settings).Occupancy, Is.Not.Null, "使用中の理由がある候補も描ける");
             Assert.That(YakimaTankBulkPlan.Apply(YakimaTankBulkPlan.Create(settings, plan.FreeOutput)), Is.Null);
             Assert.That(settings.outputPrefabPath, Is.EqualTo(plan.FreeOutput));
         }

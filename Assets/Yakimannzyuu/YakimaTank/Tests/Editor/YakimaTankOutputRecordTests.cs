@@ -521,13 +521,42 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             Generate();
             yield return TestWorkspace.WaitForDelayCalls();
-            YakimaTankOutputOccupancy.TrashForTests = _ => true;
+            var called = new System.Collections.Generic.List<string>();
+            YakimaTankOutputOccupancy.TrashForTests = path =>
+            {
+                called.Add(path);
+                return true;
+            };
 
             YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(YakimaTankOutputOccupancy.Evaluate(_settings, _settings.outputPrefabPath));
 
             Assert.That(result.Succeeded, Is.False);
             Assert.That(result.Removed, Is.Empty);
+            Assert.That(called, Is.EqualTo(new[] { YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath) }), "Controller に失敗したら Prefab に触らない");
             Assert.That(result.Remaining, Is.EqualTo(new[] { _settings.outputPrefabPath, YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath) }));
+        }
+
+        [UnityTest]
+        public IEnumerator 画面を描いた後に配置してもリセットの確認には今の配置が出て消せなくなれば確認に進まない()
+        {
+            Generate();
+            yield return TestWorkspace.WaitForDelayCalls();
+            WithWindow(window =>
+            {
+                Draw(window);
+                Assert.That(window.Occupancy.Placements, Is.Empty);
+                YakimaTankScenePlacement.Place(_settings, _scene);
+
+                YakimaTankOutputOccupancy current = window.RefreshForReset(window.Occupancy);
+
+                Assert.That(current.Placements.Count, Is.EqualTo(1));
+                Assert.That(current.Confirmation(), Does.Contain(current.Placements[0]));
+
+                AssetDatabase.SetLabels(AssetDatabase.LoadMainAssetAtPath(_settings.outputPrefabPath), new string[0]);
+                File.Delete(YakimaTankOutputRecord.PathFor(YakimaTankGenerationPlan.SettingsGuid(_settings)));
+                Assert.That(window.RefreshForReset(window.Occupancy), Is.Null);
+                Assert.That(window.Messages.Single(), Does.StartWith("Error リセット：").And.Contain("何も消していません"));
+            });
         }
 
         [UnityTest]

@@ -58,14 +58,40 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            if (EditorUtility.DisplayDialog("生成物のリセット", shown.Confirmation(), "ごみ箱へ移す", "取消"))
+            YakimaTankOutputOccupancy current = RefreshForReset(shown);
+            if (current != null)
             {
-                ResetOutput(shown);
-                return;
+                if (EditorUtility.DisplayDialog("生成物のリセット", current.Confirmation(), "ごみ箱へ移す", "取消"))
+                {
+                    ResetOutput(current);
+                }
+                else
+                {
+                    _messages.Clear();
+                    _messages.Add("リセットを取り消しました。何も消していません。");
+                }
             }
 
+            // このイベントの残りを描くと、ダイアログの間に変わった行の数が Layout と合わなくなる。
+            GUIUtility.ExitGUI();
+        }
+
+        /// <summary>
+        /// 確認に見せる内容。シーンの配置とほかの設定の変更は画面の控えに入らないので、押した時点で調べ直す。
+        /// 消せなくなっていれば理由を出して null。
+        /// </summary>
+        internal YakimaTankOutputOccupancy RefreshForReset(YakimaTankOutputOccupancy shown)
+        {
+            YakimaTankOutputOccupancy current = YakimaTankOutputOccupancy.Evaluate(shown.Target, shown.OutputPath);
+            if (current.CanReset)
+            {
+                return current;
+            }
+
+            ForgetInputs();
             _messages.Clear();
-            _messages.Add("リセットを取り消しました。何も消していません。");
+            _messages.Add("Error リセット：" + (current.IsFree ? "出力先はもう空いています。" : current.Describe()) + "\n何も消していません。");
+            return null;
         }
 
         /// <summary>確認の後の、リセットの処理。</summary>
