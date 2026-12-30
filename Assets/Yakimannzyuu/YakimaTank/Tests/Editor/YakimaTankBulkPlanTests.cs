@@ -163,6 +163,48 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void メッシュのない転輪のボーンを左右の親ではなく1つずつ入れ入れた後は候補に残さない()
+        {
+            Settings settings = EmptySettings(_workspace.CreateBoneWheelModel());
+
+            // 半径はメッシュから求められないので、指定してある設定で確かめる。
+            settings.wheelRadius = TestWorkspace.WheelRadius;
+
+            YakimaTankBulkPlan plan = Create(settings);
+
+            Assert.That(plan.CanApply, Is.True, Describe(plan));
+            Assert.That(plan.Unused, Is.Empty, "末端のボーンと左右の親を、使わない輪として数えない");
+            Assert.That(YakimaTankBulkPlan.Apply(plan), Is.Null);
+            AssertBoneWheels(settings, LeftWheels, settings.leftWheels, TestWorkspace.LeftWheelsRootPath);
+            AssertBoneWheels(settings, RightWheels, settings.rightWheels, TestWorkspace.RightWheelsRootPath);
+            Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False);
+        }
+
+        private static void AssertBoneWheels(Settings settings, string field, Transform[] wheels, string parent)
+        {
+            Transform root = settings.modelPrefab.transform;
+            Assert.That(wheels, Is.EqualTo(new[] { "Wheel.001", "Wheel.002", "Wheel.003" }.Select(name => root.Find(parent + "/" + name)).ToArray()));
+            var (rest, note) = new YakimaTankPartCandidates(settings.modelPrefab, Vector3.zero).ToAdd(field, settings);
+            Assert.That(rest, Is.Empty);
+            Assert.That(note, Is.Null);
+        }
+
+        [Test]
+        public void 輪の親がもう入っていれば残りの輪を使わない理由に出す()
+        {
+            GameObject model = _workspace.CreateBoneWheelModel();
+            Settings settings = EmptySettings(model);
+            settings.leftWheels = new[] { model.transform.Find(TestWorkspace.LeftWheelsRootPath) };
+
+            YakimaTankBulkPlan plan = Create(settings);
+
+            Assert.That(plan.Find(LeftWheels).State, Is.EqualTo(State.Keep));
+            Assert.That(plan.Unused.Select(unused => unused.Info.Path), Is.EqualTo(new[] { "Wheel.001", "Wheel.002", "Wheel.003" }
+                .Select(name => TestWorkspace.LeftWheelsRootPath + "/" + name)), Describe(plan));
+            Assert.That(plan.Unused.All(unused => unused.Reason.Contains("leftWheels[0]")), Is.True, Describe(plan));
+        }
+
+        [Test]
         public void 砲塔と砲身の組が1つに決まらなければ全体を反映しない()
         {
             Settings settings = EmptySettings(TestWorkspace.EditModel(UniqueModel(), root =>

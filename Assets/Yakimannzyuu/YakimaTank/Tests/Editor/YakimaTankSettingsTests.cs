@@ -539,6 +539,21 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 転輪が親子で重なると側をまたいでもErrorになり重なる輪の行をすべて示す()
+        {
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            Transform parent = _model.transform.Find("Left");
+            settings.rightWheels = settings.rightWheels.Concat(new[] { parent }).ToArray();
+
+            SetupDiagnostic[] errors = YakimaTankSetupValidator.Validate(settings).Where(d => d.Severity == SetupSeverity.Error).ToArray();
+
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Field, Is.EqualTo(nameof(settings.rightWheels)));
+            Assert.That(errors[0].Message, Does.Contain("親子").And.Contain("Left/Wheel[0]"));
+            Assert.That(errors[0].Places.Select(place => place.Field), Is.EqualTo(new[] { "rightWheels[3]", "leftWheels[0]", "leftWheels[1]", "leftWheels[2]" }));
+        }
+
+        [Test]
         public void 輪に車体か砲塔か砲身かその祖先を指定するとその輪の項目がErrorになる(
             [Values(nameof(YakimaTankSetupSettingsV0_8.leftWheels), nameof(YakimaTankSetupSettingsV0_8.rightWheels),
                 nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels), nameof(YakimaTankSetupSettingsV0_8.rightExtraWheels))] string field,

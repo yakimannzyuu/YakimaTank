@@ -20,6 +20,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private GameObject _partsModel;
         private Vector3 _partsRotation;
         private Hash128 _partsHash;
+        private readonly Dictionary<string, (IReadOnlyList<YakimaTankPartInfo> Parts, string Note)> _toAdd =
+            new Dictionary<string, (IReadOnlyList<YakimaTankPartInfo> Parts, string Note)>();
 
         // 確かめているだけの部位。割り当てるまで設定には書かない。
         private string _checkField;
@@ -58,7 +60,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             // モデルを入れたときには拾わず、押したときだけ拾う。セットアップ画面 SPEC の「候補は押したときだけ入る」
             // （0.1.0 からの「対応を自動で推測しない」）を守るため。
-            if (GUILayout.Button($"左右の転輪を {YakimaTankWheelPicker.RootName} の階層から拾う"))
+            if (GUILayout.Button(new GUIContent("左右の転輪をモデルの階層から拾う",
+                    $"{YakimaTankWheelPicker.RootName} の左右のサスペンションの下か、{YakimaTankWheelPicker.LeftRootName}・{YakimaTankWheelPicker.RightRootName} の直下の転輪を、階層の順で入れます。今の左右の転輪は置き換わります。")))
             {
                 serialized.ApplyModifiedProperties();
                 PickWheels();
@@ -235,13 +238,24 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
-            IReadOnlyList<YakimaTankPartInfo> candidates = _parts.For(field, settings);
+            // 理由の行は出たり消えたりする。描く途中で別の列に入れても行数が変わらないよう、Layout で決めた内容を使う。
+            if (Event.current.type == EventType.Layout || !_toAdd.ContainsKey(field))
+            {
+                _toAdd[field] = _parts.ToAdd(field, settings);
+            }
+
+            (IReadOnlyList<YakimaTankPartInfo> candidates, string note) = _toAdd[field];
             using (new EditorGUI.DisabledScope(candidates.Count == 0))
             {
                 if (GUILayout.Button($"候補から{YakimaTankPartCandidates.Text(side)}に {candidates.Count} 個入れる"))
                 {
                     AssignParts(settings, field, candidates.Select(info => info.Part).ToArray());
                 }
+            }
+
+            if (note != null)
+            {
+                EditorGUILayout.LabelField(note, EditorStyles.wordWrappedMiniLabel);
             }
         }
 

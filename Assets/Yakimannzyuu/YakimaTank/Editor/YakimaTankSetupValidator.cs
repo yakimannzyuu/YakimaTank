@@ -297,6 +297,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     At(nameof(settings.leftWheels), Array.IndexOf(left, shared)), At(nameof(settings.rightWheels), Array.IndexOf(right, shared)));
             }
 
+            ValidateNestedWheels(left, right, model, modelPath, error, At);
+
             int leftCount = settings.leftWheels?.Length ?? 0;
             int rightCount = settings.rightWheels?.Length ?? 0;
             if (leftCount > 0 && rightCount > 0 && leftCount != rightCount)
@@ -393,6 +395,31 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 else if (first < index)
                 {
                     error(field, $"同じ転輪が 2 回あります: {YakimaTankModelPaths.GetPath(wheel, model.transform)}", at(field, first), at(field, index));
+                }
+            }
+        }
+
+        /// <summary>
+        /// 転輪の中に別の転輪があれば止める。輪をまとめる親と中の輪を両方入れると、同じ輪が 2 つの転輪になるため。
+        /// 回すだけの輪は見ない。物理の輪が増えず、今までの設定が生成できなくなるため（候補からは外す）。
+        /// </summary>
+        private static void ValidateNestedWheels(Transform[] left, Transform[] right, GameObject model, string modelPath, Report error,
+            Func<string, int, YakimaTankDiagnosticPlace> at)
+        {
+            var wheels = left.Select((wheel, index) => (Wheel: wheel, Field: nameof(YakimaTankSetupSettingsV0_8.leftWheels), Index: index))
+                .Concat(right.Select((wheel, index) => (Wheel: wheel, Field: nameof(YakimaTankSetupSettingsV0_8.rightWheels), Index: index)))
+                .Where(item => BelongsTo(item.Wheel, model, modelPath))
+                .GroupBy(item => item.Wheel).Select(same => same.First()).ToArray();
+            string PathOf(Transform wheel) => wheel == model.transform ? model.name : YakimaTankModelPaths.GetPath(wheel, model.transform);
+
+            foreach (var parent in wheels)
+            {
+                var inner = wheels.Where(item => item.Wheel != parent.Wheel && item.Wheel.IsChildOf(parent.Wheel)).ToArray();
+                if (inner.Length > 0)
+                {
+                    error(parent.Field, $"転輪が親子で重なっています: 「{PathOf(parent.Wheel)}」の中に、別の転輪（{string.Join("、", inner.Select(item => PathOf(item.Wheel)))}）があります。" +
+                                        "親か、中の輪のどちらかを外してください。",
+                        new[] { parent }.Concat(inner).Select(item => at(item.Field, item.Index)).ToArray());
                 }
             }
         }

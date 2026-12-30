@@ -96,6 +96,59 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
         }
 
+        /// <summary>メッシュのない転輪のボーンを持つモデル（<see cref="CreateBoneWheelModel"/>）の、左右の輪の親。</summary>
+        public const string LeftWheelsRootPath = "Armature/Wheels_Root.L";
+        public const string RightWheelsRootPath = "Armature/Wheels_Root.R";
+
+        /// <summary>
+        /// 左右の親の直下に、起動輪・誘導輪・転輪 3 つ（Wheel.001〜003。前から順）のボーンが並ぶモデル。
+        /// 起動輪と誘導輪の下にだけメッシュがあり、どのボーンの先にも末端のボーン（…_end）が付く。
+        /// </summary>
+        public GameObject CreateBoneWheelModel(string name = "BoneTank")
+        {
+            return EditModel(CreateModel(name), root =>
+            {
+                Transform armature = Bone("Armature", root, Vector3.zero);
+                foreach ((string side, string letter, float x) in new[] { ("Left", "L", -1.15f), ("Right", "R", 1.15f) })
+                {
+                    Transform old = root.Find(side);
+                    Transform[] meshes = Children(old);
+                    Transform parent = Bone("Wheels_Root." + letter, armature, Vector3.zero);
+                    AddRim(parent, "DriveSprocket." + letter, new Vector3(x, 0.6f, 2f), meshes[0]);
+                    AddRim(parent, "IdlerWheel." + letter, new Vector3(x, 0.6f, -2f), meshes[1]);
+                    for (int number = 1; number <= 3; number++)
+                    {
+                        AddEnds(Bone($"Wheel.{number:000}", parent, new Vector3(x, WheelRadius, 1.2f * (2 - number))));
+                    }
+
+                    Object.DestroyImmediate(old.gameObject);
+                }
+            });
+        }
+
+        private static void AddRim(Transform parent, string name, Vector3 position, Transform mesh)
+        {
+            Transform bone = Bone(name, parent, position);
+            AddEnds(bone);
+            mesh.name = "Radius";
+            mesh.SetParent(bone, false);
+            mesh.localPosition = Vector3.zero;
+        }
+
+        private static void AddEnds(Transform bone)
+        {
+            Transform end = Bone(bone.name + "_end", bone, new Vector3(0f, 0.1f, 0f));
+            Bone(end.name + "_end", end, new Vector3(0f, 0.1f, 0f));
+        }
+
+        private static Transform Bone(string name, Transform parent, Vector3 position)
+        {
+            Transform bone = new GameObject(name).transform;
+            bone.SetParent(parent, false);
+            bone.localPosition = position;
+            return bone;
+        }
+
         /// <summary>メッシュのない親のモデルで、車体のメッシュの前端と上端。</summary>
         public const float MeshlessHullFront = 2f;
         public const float MeshlessHullTop = 1.3f;
