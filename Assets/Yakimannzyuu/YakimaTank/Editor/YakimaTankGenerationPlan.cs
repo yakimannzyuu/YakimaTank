@@ -315,6 +315,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
                    AssetDatabase.GetLabels(existing).Contains(AdoptionLabelPrefix + guid);
         }
 
+        /// <summary>出力 Prefab のラベルが指す設定の GUID。</summary>
+        internal static string[] AdoptedSettings(GameObject existing)
+        {
+            return AssetDatabase.GetLabels(existing).Where(label => label.StartsWith(AdoptionLabelPrefix))
+                .Select(label => label.Substring(AdoptionLabelPrefix.Length)).ToArray();
+        }
+
+        /// <summary>このツールで生成した車両の Prefab か。</summary>
+        internal static bool IsGeneratedVehicle(GameObject prefab)
+        {
+            return HasUdon<YakimaTankVehicle>(prefab);
+        }
+
         /// <summary>
         /// 生成の成功（保存後の再検査まで通過）後に、出力 Prefab とこの設定の対応と、同期形式3で生成したことを記録する。
         /// ほかの設定の対応の記録は外し、利用者が付けた無関係のラベルは残す。
@@ -343,7 +356,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         }
 
         /// <summary>開いているシーンで出力 Prefab を参照するインスタンスの一覧（配置の入れ物名を含む）。</summary>
-        private static IReadOnlyList<string> PlacementReferencesFor(string outputPath)
+        internal static IReadOnlyList<string> PlacementReferencesFor(string outputPath)
         {
             var references = new List<string>();
             for (int index = 0; index < SceneManager.sceneCount; index++)

@@ -646,6 +646,86 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(modelResult.Succeeded, Is.False);
         }
 
+        [UnityTest]
+        public IEnumerator 持ち主を確かめられない物が混じる出力先はリセットで何も消さない([Values(
+            "旧出力", "別設定の生成物", "手で編集したController", "設定アセットがない", "素材として使用中", "大文字違いの素材", "別物のPrefab", "読めないファイル")] string kind)
+        {
+            GenerateOrFail();
+            yield return TestWorkspace.WaitForDelayCalls();
+            string output = _settings.outputPrefabPath;
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(output);
+            string record = YakimaTankOutputRecord.PathFor(YakimaTankGenerationPlan.SettingsGuid(_settings));
+            YakimaTankSetupSettingsV0_8 target = _settings;
+            string typed = output;
+            string reason = null;
+            switch (kind)
+            {
+                case "旧出力":
+                    MakeLegacy();
+                    File.Delete(record);
+                    reason = "確かめられません";
+                    break;
+                case "別設定の生成物":
+                    target = _workspace.CreateSettings(_model, "OtherSettings");
+                    reason = "ほかの設定";
+                    break;
+                case "手で編集したController":
+                    var controller = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath);
+                    controller.AddParameter("HandAdded", AnimatorControllerParameterType.Float);
+                    AssetDatabase.SaveAssetIfDirty(controller);
+                    reason = "手で編集";
+                    break;
+                case "設定アセットがない":
+                    target = _workspace.CreateSettings(_model, "OtherSettings");
+                    AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(_settings));
+                    reason = "もうありません";
+                    break;
+                case "素材として使用中":
+                case "大文字違いの素材":
+                    // 保存していない割り当ても見る。
+                    _workspace.CreateSettings(_model, "OtherSettings").impactEffectPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(output);
+                    typed = kind == "大文字違いの素材" ? output.Replace("Vehicle.prefab", "VEHICLE.prefab") : output;
+                    reason = "素材として使って";
+                    break;
+                case "別物のPrefab":
+                    AssetDatabase.DeleteAsset(output);
+                    var plain = new GameObject("Plain");
+                    PrefabUtility.SaveAsPrefabAsset(plain, output);
+                    Object.DestroyImmediate(plain);
+                    AssetDatabase.SetLabels(AssetDatabase.LoadMainAssetAtPath(output),
+                        new[] { YakimaTankGenerationPlan.AdoptionLabelPrefix + YakimaTankGenerationPlan.SettingsGuid(_settings) });
+                    reason = "このツールで作った車両ではありません";
+                    break;
+                case "読めないファイル":
+                    AssetDatabase.DeleteAsset(output);
+                    File.WriteAllText(output, "not a prefab");
+                    reason = "読めないファイル";
+                    break;
+            }
+
+            string[] before = { TestWorkspace.Hash(output), TestWorkspace.Hash(controllerPath) };
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            try
+            {
+                YakimaTankOutputOccupancy shown = YakimaTankOutputOccupancy.Evaluate(target, typed);
+                YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(shown);
+
+                Assert.That(shown.CanReset, Is.False, shown.Describe());
+                Assert.That(shown.Files.Any(file => file.KeepReason != null && file.KeepReason.Contains(reason)), Is.True, "残す理由が違う: " + shown.Describe());
+                Assert.That(result.Succeeded, Is.False);
+                Assert.That(result.Removed, Is.Empty);
+                Assert.That(new[] { TestWorkspace.Hash(output), TestWorkspace.Hash(controllerPath) }, Is.EqualTo(before));
+            }
+            finally
+            {
+                YakimaTankOutputOccupancy.TrashForTests = null;
+                if (File.Exists(record))
+                {
+                    File.Delete(record);
+                }
+            }
+        }
+
         [Test]
         public void 画面経由でも確認がなければ前段も含めて書き込まない()
         {

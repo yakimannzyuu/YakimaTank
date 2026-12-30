@@ -9,7 +9,7 @@ using UnityEngine.SceneManagement;
 namespace Yakimannzyuu.YakimaTank.Editor
 {
     /// <summary>
-    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）・Output.cs（出力の状態と配置）・SpawnPose.cs（シーンの車両の一覧と開始姿勢）・Scene.cs（Scene の線と対象の車両）・Play.cs（Play で調整）。
+    /// セットアップウィンドウの枠（上の帯・手順・下の帯）。手順の中身は YakimaTankSetupWindow.Steps.cs・Parts.cs（手順 1 の部位）・Rebind.cs（手順 1 の差し替え）・Bulk.cs（手順 1 の一括反映）・TrackClips.cs（手順 6 の履帯）・Diagnostics.cs（検証の結果と移動）・Output.cs（出力の状態と配置）・Reset.cs（使用中の理由とリセット）・SpawnPose.cs（シーンの車両の一覧と開始姿勢）・Scene.cs（Scene の線と対象の車両）・Play.cs（Play で調整）。
     /// 検証・生成・配置は共通の処理（YakimaTankSetupService など）を呼ぶだけで、ここに別の手順を持たない。
     /// </summary>
     public sealed partial class YakimaTankSetupWindow : EditorWindow
@@ -88,6 +88,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (Event.current.type == EventType.Layout)
             {
                 UpdateDiagnostics();
+                UpdateOccupancy();
                 UpdateGenerateNote();
                 UpdateUnsaved();
                 UpdateSceneState();

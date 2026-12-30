@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using UnityEditor;
@@ -81,6 +80,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         /// <summary>出力先が使われているときの、空いている別のパス。</summary>
         internal string FreeOutput { get; private set; }
+
+        /// <summary>空の出力先に入れたいパスが使用中のときの、残っている物と持ち主。空いていれば null。</summary>
+        internal YakimaTankOutputOccupancy Occupancy { get; private set; }
 
         /// <summary>空欄のどれか 1 つでも決まらなければ、全体を反映しない。</summary>
         internal bool CanApply => _problems.Count == 0 && Assigned.Any() && _items.All(item => item.State != YakimaTankBulkState.Choose);
@@ -372,52 +374,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Output = output ?? DefaultOutput(_model);
-            string occupied = OccupiedReason(Output);
+            YakimaTankOutputOccupancy occupancy = YakimaTankOutputOccupancy.Evaluate(Target, Output);
+
+            // この設定が前に作った物でも、空きとはみなさない。使い続けるかリセットするかは、人が決める。
+            Occupancy = occupancy.IsFree ? null : occupancy;
             _items.Add(new YakimaTankBulkItem
             {
                 Field = OutputField,
-                State = occupied == null ? YakimaTankBulkState.Assign : YakimaTankBulkState.Choose,
+                State = occupancy.IsFree ? YakimaTankBulkState.Assign : YakimaTankBulkState.Choose,
                 Text = Output,
-                Reason = occupied ?? "空いている出力先"
+                Reason = occupancy.IsFree ? "空いている出力先" : occupancy.Describe()
             });
 
-            if (occupied != null)
+            if (!occupancy.IsFree)
             {
                 string stem = DefaultOutput(_model);
                 stem = stem.Substring(0, stem.Length - ".prefab".Length);
                 FreeOutput = Enumerable.Range(1, 99).Select(number => number == 1 ? $"{stem}.prefab" : $"{stem} {number}.prefab")
-                    .FirstOrDefault(path => OccupiedReason(path) == null);
+                    .FirstOrDefault(path => YakimaTankOutputOccupancy.IsFreePath(Target, path));
             }
-        }
-
-        /// <summary>新しい出力先として使えない理由。このツールの生成物でも、この設定の物とは限らないので空きとみなさない。</summary>
-        private string OccupiedReason(string path)
-        {
-            try
-            {
-                foreach (string target in new[] { path, YakimaTankTrackDisplay.ControllerPath(path) }.Where(target => !string.IsNullOrEmpty(target)))
-                {
-                    if (AssetDatabase.LoadMainAssetAtPath(target) != null || File.Exists(Path.GetFullPath(target)))
-                    {
-                        return $"{target} はもう使われています。別の出力先にしてください。";
-                    }
-                }
-            }
-            catch (Exception exception)
-            {
-                return $"出力先が空いているか確かめられません（{exception.Message}）。別の出力先にしてください。";
-            }
-
-            // まだ生成していない設定も、同じ出力先を予約している。後から生成した方が、もう一方の車両を上書きしかねない。
-            string user = AssetDatabase.FindAssets("t:" + nameof(YakimaTankSetupSettingsV0_8))
-                .Select(AssetDatabase.GUIDToAssetPath)
-                .FirstOrDefault(asset =>
-                {
-                    var other = AssetDatabase.LoadAssetAtPath<Settings>(asset);
-                    return other != null && other != Target && path.Length > 0 &&
-                           string.Equals(other.outputPrefabPath, path, StringComparison.OrdinalIgnoreCase);
-                });
-            return user == null ? null : $"別の設定（{user}）が同じ出力先を使っています。別の出力先にしてください。";
         }
 
         /// <summary>複製に案を重ねて共通の検証に通す。反映しない欄に前からある Error は、部位の反映の妨げにしない。</summary>

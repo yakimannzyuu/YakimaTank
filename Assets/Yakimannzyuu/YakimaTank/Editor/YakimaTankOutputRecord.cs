@@ -148,6 +148,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 : YakimaTankOutputState.Unverified);
         }
 
+        /// <summary>生成の記録と、パス・GUID・中身がすべて今の出力と一致する設定の GUID。設定アセットがもうない記録も含む。</summary>
+        internal static string[] FindOwners(string outputAsset)
+        {
+            if (!Directory.Exists(RecordRoot))
+            {
+                return new string[0];
+            }
+
+            string value = OutputValue(outputAsset);
+            return Directory.GetFiles(RecordRoot, "*.json").Select(Path.GetFileNameWithoutExtension)
+                .Where(guid => Load(guid)?.files.Any(file => file.value == value && string.Equals(file.name, outputAsset, StringComparison.OrdinalIgnoreCase)) == true)
+                .ToArray();
+        }
+
+        private static string OutputValue(string path)
+        {
+            return AssetDatabase.AssetPathToGUID(path) + ":" + YakimaTankSetupService.FileHash(path);
+        }
+
         private static Data Load(string settingsGuid)
         {
             if (string.IsNullOrEmpty(settingsGuid) || !File.Exists(PathFor(settingsGuid)))
@@ -173,7 +192,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             // 出力の .meta は比べない。対応のラベルは Unity が後から書くので、生成の直後と中身が変わる。
             IEnumerable<Entry> outputs = new[] { output, controller }
-                .Select(path => new Entry { name = path, value = AssetDatabase.AssetPathToGUID(path) + ":" + YakimaTankSetupService.FileHash(path) });
+                .Select(path => new Entry { name = path, value = OutputValue(path) });
             return new Data
             {
                 format = CurrentFormat,

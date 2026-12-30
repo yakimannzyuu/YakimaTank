@@ -210,5 +210,31 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 "Error があるのに出力 Prefab が作られた");
         }
 
+        [UnityTest]
+        public IEnumerator Controllerだけ残った出力先は競合になりリセットの後は新規作成の計画に戻る()
+        {
+            SetupResult generated = YakimaTankSetupService.Generate(_settings);
+            Assert.That(generated.Succeeded, Is.True, generated.Error);
+            yield return TestWorkspace.WaitForDelayCalls();
+            AssetDatabase.DeleteAsset(_settings.outputPrefabPath);
+            Assert.That(YakimaTankSetupService.Plan(_settings).Conflicts.Select(conflict => conflict.Path),
+                Has.Member(YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath)));
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            try
+            {
+                YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(
+                    YakimaTankOutputOccupancy.Evaluate(_settings, _settings.outputPrefabPath));
+                Assert.That(result.Succeeded, Is.True, result.Error);
+            }
+            finally
+            {
+                YakimaTankOutputOccupancy.TrashForTests = null;
+            }
+
+            YakimaTankGenerationPlan after = YakimaTankSetupService.Plan(_settings);
+            Assert.That(after.Conflicts, Is.Empty);
+            Assert.That(after.CanWrite, Is.True, after.Describe());
+            Assert.That(after.Ownership, Is.EqualTo(YakimaTankGenerationOwnership.None));
+        }
     }
 }

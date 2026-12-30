@@ -1,8 +1,10 @@
 using System;
+using System.Collections;
 using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 using Settings = Yakimannzyuu.YakimaTank.Editor.YakimaTankSetupSettingsV0_8;
 using State = Yakimannzyuu.YakimaTank.Editor.YakimaTankBulkState;
@@ -218,8 +220,61 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(plan.Find(Output).State, Is.EqualTo(State.Choose));
             Assert.That(plan.CanApply, Is.False);
             Assert.That(plan.FreeOutput, Is.EqualTo($"Assets/YakimaTank Generated/{model.name} 2.prefab"));
+            Assert.That(Draw(settings, settings).Occupancy, Is.Not.Null, "使用中の理由がある候補も描ける");
             Assert.That(YakimaTankBulkPlan.Apply(YakimaTankBulkPlan.Create(settings, plan.FreeOutput)), Is.Null);
             Assert.That(settings.outputPrefabPath, Is.EqualTo(plan.FreeOutput));
+        }
+
+        [Test]
+        public void 出力先が使用中なら残っている物と使っている設定の両方を理由に出し持ち主の分からない物は消さない()
+        {
+            Settings other = EmptySettings(UniqueModel("OtherTank"), "Other");
+            other.outputPrefabPath = _workspace.OutputPath;
+            Settings settings = EmptySettings(UniqueModel());
+            AssetDatabase.CreateFolder(_workspace.Folder, "Generated");
+            string controller = YakimaTankTrackDisplay.ControllerPath(_workspace.OutputPath);
+            UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(controller);
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            try
+            {
+                YakimaTankBulkPlan plan = Create(settings);
+
+                Assert.That(plan.Find(Output).State, Is.EqualTo(State.Choose));
+                Assert.That(plan.Find(Output).Reason, Does.Contain(controller).And.Contain(AssetDatabase.GetAssetPath(other)));
+                Assert.That(plan.Occupancy.CanReset, Is.False);
+                Assert.That(YakimaTankOutputOccupancy.Reset(plan.Occupancy).Succeeded, Is.False);
+                Assert.That(System.IO.File.Exists(controller), Is.True);
+            }
+            finally
+            {
+                YakimaTankOutputOccupancy.TrashForTests = null;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator 出力先が空の設定で前に自分が作った物はリセットすると同じ出力先を反映できる()
+        {
+            Settings settings = _workspace.CreateSettings(_workspace.CreateModel());
+            Assert.That(YakimaTankSetupService.Generate(settings).Succeeded, Is.True);
+            yield return TestWorkspace.WaitForDelayCalls();
+            settings.outputPrefabPath = string.Empty;
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            try
+            {
+                YakimaTankBulkPlan plan = Create(settings);
+                Assert.That(plan.Find(Output).State, Is.EqualTo(State.Choose));
+                Assert.That(plan.Occupancy.CanReset, Is.True, plan.Occupancy.Describe());
+
+                YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(plan.Occupancy);
+
+                Assert.That(result.Succeeded, Is.True, result.Error);
+                Assert.That(settings.outputPrefabPath, Is.Empty, "リセットは設定に書かない");
+                Assert.That(Create(settings).Find(Output).State, Is.EqualTo(State.Assign));
+            }
+            finally
+            {
+                YakimaTankOutputOccupancy.TrashForTests = null;
+            }
         }
 
         [TestCase("Packages/x/y.prefab")]
