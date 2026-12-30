@@ -646,6 +646,69 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(modelResult.Succeeded, Is.False);
         }
 
+        [UnityTest]
+        public IEnumerator 持ち主を確かめられない物が混じる出力先はリセットで何も消さない([Values(
+            "旧出力", "別設定の生成物", "手で編集したController", "設定アセットがない", "素材として使用中", "別物のPrefab")] string kind)
+        {
+            GenerateOrFail();
+            yield return TestWorkspace.WaitForDelayCalls();
+            string output = _settings.outputPrefabPath;
+            string controllerPath = YakimaTankTrackDisplay.ControllerPath(output);
+            string record = YakimaTankOutputRecord.PathFor(YakimaTankGenerationPlan.SettingsGuid(_settings));
+            YakimaTankSetupSettingsV0_8 target = _settings;
+            switch (kind)
+            {
+                case "旧出力":
+                    MakeLegacy();
+                    File.Delete(record);
+                    break;
+                case "別設定の生成物":
+                    target = _workspace.CreateSettings(_model, "OtherSettings");
+                    break;
+                case "手で編集したController":
+                    var controller = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(controllerPath);
+                    controller.AddParameter("HandAdded", AnimatorControllerParameterType.Float);
+                    AssetDatabase.SaveAssetIfDirty(controller);
+                    break;
+                case "設定アセットがない":
+                    target = _workspace.CreateSettings(_model, "OtherSettings");
+                    AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(_settings));
+                    break;
+                case "素材として使用中":
+                    // 保存していない割り当ても見る。
+                    _workspace.CreateSettings(_model, "OtherSettings").impactEffectPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(output);
+                    break;
+                case "別物のPrefab":
+                    AssetDatabase.DeleteAsset(output);
+                    var plain = new GameObject("Plain");
+                    PrefabUtility.SaveAsPrefabAsset(plain, output);
+                    Object.DestroyImmediate(plain);
+                    break;
+            }
+
+            string[] before = { TestWorkspace.Hash(output), TestWorkspace.Hash(controllerPath) };
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            try
+            {
+                YakimaTankOutputOccupancy shown = YakimaTankOutputOccupancy.Evaluate(target, output);
+                YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(shown);
+
+                Assert.That(shown.CanReset, Is.False, shown.Describe());
+                Assert.That(shown.Files.Any(file => file.KeepReason != null), Is.True, "残す理由がない");
+                Assert.That(result.Succeeded, Is.False);
+                Assert.That(result.Removed, Is.Empty);
+                Assert.That(new[] { TestWorkspace.Hash(output), TestWorkspace.Hash(controllerPath) }, Is.EqualTo(before));
+            }
+            finally
+            {
+                YakimaTankOutputOccupancy.TrashForTests = null;
+                if (File.Exists(record))
+                {
+                    File.Delete(record);
+                }
+            }
+        }
+
         [Test]
         public void 画面経由でも確認がなければ前段も含めて書き込まない()
         {

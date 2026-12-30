@@ -47,6 +47,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _rebindJson = null;
             _diagnosticsJson = null;
             _generateNoteInput = null;
+            _occupancyInput = null;
         }
 
         internal void OnProjectChange()
@@ -170,6 +171,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 GUIUtility.keyboardControl = 0;
                 SetBulkOutput(_bulk.FreeOutput);
             }
+
+            DrawResetOutput(_bulk.Occupancy);
         }
 
         private void SetBulkOutput(string output)

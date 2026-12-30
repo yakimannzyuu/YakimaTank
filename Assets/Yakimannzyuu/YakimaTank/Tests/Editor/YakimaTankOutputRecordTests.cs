@@ -423,8 +423,164 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankSceneRegistry.FindVehicles(_scene).Count, Is.EqualTo(1));
         }
 
+        [UnityTest]
+        public IEnumerator Prefabだけ消した後に残ったControllerを画面のリセットで消すと設定と材質を残して生成し直せる()
+        {
+            Generate();
+            yield return TestWorkspace.WaitForDelayCalls();
+            string output = _settings.outputPrefabPath;
+            string controller = YakimaTankTrackDisplay.ControllerPath(output);
+            Assert.That(AssetDatabase.DeleteAsset(output), Is.True);
+            Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(_settings)), Is.True, "前提：残った Controller で生成できない");
+            string before = EditorJsonUtility.ToJson(_settings);
+            string[] materials = YakimaTankSetupService.MaterialPaths(output).ToArray();
+            Assert.That(materials.All(File.Exists), Is.True, "前提：共用の材質がある");
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+
+            WithWindow(window =>
+            {
+                Draw(window);
+                Assert.That(window.Occupancy.Files.Select(file => file.Path), Is.EqualTo(new[] { controller }));
+                Assert.That(window.Occupancy.Files[0].Owner, Is.EqualTo(AssetDatabase.GetAssetPath(_settings)));
+                Assert.That(window.Occupancy.CanReset, Is.True, window.Occupancy.Describe());
+                Assert.That(window.Occupancy.Confirmation(), Does.Contain(controller).And.Contain(AssetDatabase.GetAssetPath(_settings)));
+
+                window.ResetOutput(window.Occupancy);
+
+                Assert.That(window.Messages, Has.None.StartsWith("Error"), string.Join("\n", window.Messages));
+                Assert.That(window.Messages, Has.Some.Contains(controller));
+                Draw(window);
+                Assert.That(window.Occupancy.IsFree, Is.True, window.Occupancy.Describe());
+                Assert.That(window.CanGenerate, Is.True);
+            });
+
+            Assert.That(File.Exists(controller), Is.False);
+            Assert.That(EditorJsonUtility.ToJson(_settings), Is.EqualTo(before), "設定の値は変えない");
+            Assert.That(materials.All(File.Exists), Is.True, "共用の材質は残す");
+            Assert.That(_model != null, Is.True);
+            Generate();
+        }
+
+        [UnityTest]
+        public IEnumerator ラベルがなくても生成記録と一致すれば持ち主が分かり記録もなければ消さない([Values] bool recorded)
+        {
+            Generate();
+            yield return TestWorkspace.WaitForDelayCalls();
+            string output = _settings.outputPrefabPath;
+            AssetDatabase.SetLabels(AssetDatabase.LoadMainAssetAtPath(output), new string[0]);
+            if (!recorded)
+            {
+                File.Delete(YakimaTankOutputRecord.PathFor(YakimaTankGenerationPlan.SettingsGuid(_settings)));
+            }
+
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            YakimaTankOutputOccupancy shown = YakimaTankOutputOccupancy.Evaluate(_settings, output);
+            YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(shown);
+
+            Assert.That(shown.Files.Count, Is.EqualTo(2));
+            Assert.That(shown.CanReset, Is.EqualTo(recorded), shown.Describe());
+            Assert.That(result.Succeeded, Is.EqualTo(recorded), result.Error);
+            Assert.That(File.Exists(output), Is.EqualTo(!recorded));
+            Assert.That(File.Exists(YakimaTankTrackDisplay.ControllerPath(output)), Is.EqualTo(!recorded));
+        }
+
+        [UnityTest]
+        public IEnumerator リセットの一部が失敗したら理由と残りを示して成功と言わずもう一度押せば終わる([Values] bool throws)
+        {
+            Generate();
+            yield return TestWorkspace.WaitForDelayCalls();
+            string output = _settings.outputPrefabPath;
+            string controller = YakimaTankTrackDisplay.ControllerPath(output);
+            YakimaTankOutputOccupancy.TrashForTests = path =>
+                path != output ? AssetDatabase.DeleteAsset(path) : throws ? throw new IOException("テストの失敗") : false;
+
+            WithWindow(window =>
+            {
+                Draw(window);
+                window.ResetOutput(window.Occupancy);
+
+                string error = window.Messages.Single(message => message.StartsWith("Error リセット："));
+                Assert.That(error, Does.Contain(output).And.Contain("もう一度"));
+                Assert.That(!throws || error.Contains("テストの失敗"), Is.True, error);
+                Assert.That(window.Messages, Has.None.Contains("空きました"));
+                Assert.That(window.Messages, Has.Some.StartsWith("ごみ箱へ移しました").And.Some.Contains(controller));
+                Assert.That(File.Exists(output), Is.True);
+
+                YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+                Draw(window);
+                Assert.That(window.Occupancy.CanReset, Is.True, window.Occupancy.Describe());
+                window.ResetOutput(window.Occupancy);
+                Assert.That(window.Messages, Has.Some.Contains("空きました"));
+            });
+
+            Assert.That(File.Exists(output), Is.False);
+        }
+
+        [UnityTest]
+        public IEnumerator 消えたと報告されてもファイルが残っていればリセットを失敗にして続きを消さない()
+        {
+            Generate();
+            yield return TestWorkspace.WaitForDelayCalls();
+            YakimaTankOutputOccupancy.TrashForTests = _ => true;
+
+            YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(YakimaTankOutputOccupancy.Evaluate(_settings, _settings.outputPrefabPath));
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Removed, Is.Empty);
+            Assert.That(result.Remaining, Is.EqualTo(new[] { _settings.outputPrefabPath, YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath) }));
+        }
+
+        [UnityTest]
+        public IEnumerator 確認の後に対象かほかの設定の出力先が変わったら何も消さない([Values] bool file)
+        {
+            Generate();
+            yield return TestWorkspace.WaitForDelayCalls();
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            YakimaTankOutputOccupancy shown = YakimaTankOutputOccupancy.Evaluate(_settings, _settings.outputPrefabPath);
+            Assert.That(shown.CanReset, Is.True, shown.Describe());
+
+            if (file)
+            {
+                TestWorkspace.EditModel(AssetDatabase.LoadAssetAtPath<GameObject>(_settings.outputPrefabPath), root => new GameObject("Added").transform.SetParent(root, false));
+            }
+            else
+            {
+                _workspace.CreateSettings(_model, "Other");
+            }
+
+            YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(shown);
+
+            Assert.That(result.Error, Does.Contain("何も消していません"));
+            Assert.That(result.Removed, Is.Empty);
+            Assert.That(File.Exists(_settings.outputPrefabPath), Is.True);
+            Assert.That(File.Exists(YakimaTankTrackDisplay.ControllerPath(_settings.outputPrefabPath)), Is.True);
+        }
+
+        [UnityTest]
+        public IEnumerator リセットの確認に開いているシーンの配置を示し消しても別の設定が同じ出力先なら空いたと言わない()
+        {
+            Generate();
+            YakimaTankScenePlacement.Place(_settings, _scene);
+            yield return TestWorkspace.WaitForDelayCalls();
+            Settings other = _workspace.CreateSettings(_model, "Other");
+            YakimaTankOutputOccupancy.TrashForTests = AssetDatabase.DeleteAsset;
+            YakimaTankOutputOccupancy shown = YakimaTankOutputOccupancy.Evaluate(_settings, _settings.outputPrefabPath);
+
+            Assert.That(shown.Placements.Count, Is.EqualTo(1));
+            Assert.That(shown.Confirmation(), Does.Contain(shown.Placements[0]).And.Contain(AssetDatabase.GetAssetPath(other)));
+
+            // 配置の参照切れのログは人の確認で見る。ここでは車両を先に外す。
+            TestWorkspace.OpenEmptyScene();
+            YakimaTankOutputResetResult result = YakimaTankOutputOccupancy.Reset(YakimaTankOutputOccupancy.Evaluate(_settings, _settings.outputPrefabPath));
+
+            Assert.That(result.Remaining, Is.Empty);
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Error, Does.Contain(AssetDatabase.GetAssetPath(other)));
+        }
+
         private static void ClearHooks()
         {
+            YakimaTankOutputOccupancy.TrashForTests = null;
             YakimaTankSetupService.AfterSaveForTests = null;
             YakimaTankSetupService.BeforeRestoreForTests = null;
             YakimaTankSetupValidator.LayerLookupForTests = null;
