@@ -183,6 +183,71 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(reason, Is.Not.Empty);
         }
 
+        /// <summary>左右の親の直下に、起動輪・誘導輪と、names の輪を並べる。返すのは輪。</summary>
+        private Transform[] SideRoot(string side, params string[] names)
+        {
+            Transform parent = Node("Wheels_Root." + side, _root);
+            Node("DriveSprocket." + side, parent);
+            Node("IdlerWheel." + side, parent);
+            Transform[] wheels = names.Select(name => Node(name, parent)).ToArray();
+            foreach (Transform wheel in wheels)
+            {
+                Node(wheel.name + "_end", wheel);
+            }
+
+            Node("Wheels_Root." + side + "_end", parent);
+            return wheels;
+        }
+
+        [Test]
+        public void 左右の親の直下に並ぶ形では転輪だけを兄弟の並び順で拾い親と起動輪と誘導輪と末端のボーンは拾わない()
+        {
+            Transform[] rightWheels = SideRoot("R", "Wheel.R.002", "Wheel.R.010", "Wheel.R.001");
+            Transform[] leftWheels = SideRoot("L", "Wheel.002", "Wheel.010", "Wheel.001");
+
+            Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
+            Assert.That(left, Is.EqualTo(leftWheels));
+            Assert.That(right, Is.EqualTo(rightWheels));
+        }
+
+        [Test]
+        public void 左右の親が片方しかないか2つあるか片方に転輪がなければ拾わずに理由を返す()
+        {
+            SideRoot("L", "Wheel.001");
+            AssertNotPicked("Wheels_Root.R");
+
+            Transform empty = Node("Wheels_Root.R", _root);
+            AssertNotPicked("右 0");
+
+            Node("Wheel.001", empty);
+            Assert.That(Pick(out _, out _, out string reason), Is.True, reason);
+
+            SideRoot("L", "Wheel.001");
+            AssertNotPicked("Wheels_Root.L");
+        }
+
+        [Test]
+        public void 両方の形があればWheelsRootの形を先に使う()
+        {
+            SideRoot("L", "Wheel.001");
+            SideRoot("R", "Wheel.001");
+            Transform wheelsRoot = WheelsRoot();
+            Transform leftWheel = Suspension(wheelsRoot, "LeftSuspension1");
+            Transform rightWheel = Suspension(wheelsRoot, "RightSuspension1");
+
+            Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.True, reason);
+            Assert.That(left, Is.EqualTo(new[] { leftWheel }));
+            Assert.That(right, Is.EqualTo(new[] { rightWheel }));
+        }
+
+        private void AssertNotPicked(string expected)
+        {
+            Assert.That(Pick(out Transform[] left, out Transform[] right, out string reason), Is.False);
+            Assert.That(left, Is.Empty);
+            Assert.That(right, Is.Empty);
+            Assert.That(reason, Does.Contain(expected));
+        }
+
         // ---- Writer の経路 ----
 
         /// <summary>WheelsRoot の下に、左右 2 つずつのサスペンションと輪を持つモデルを保存する。</summary>

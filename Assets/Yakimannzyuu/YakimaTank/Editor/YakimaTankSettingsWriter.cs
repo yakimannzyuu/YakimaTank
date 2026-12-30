@@ -324,7 +324,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     {
                         target.leftWheels = left;
                         target.rightWheels = right;
-                        result.Notes.Add($"転輪を {YakimaTankWheelPicker.RootName} の階層から拾いました（左 {left.Length}・右 {right.Length}）。");
+                        result.Notes.Add($"転輪をモデルの階層から拾いました（左 {left.Length}・右 {right.Length}）。");
                     });
                 }
                 else

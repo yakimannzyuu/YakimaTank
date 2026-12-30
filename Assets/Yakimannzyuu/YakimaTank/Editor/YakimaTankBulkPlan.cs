@@ -290,8 +290,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 };
             }
 
-            // WheelsRoot の階層から拾えたときは、その輪と並びだけを使う。拾った輪の一部が除かれたときに残りの候補で列を作ると、
-            // WheelsRoot の外の予備輪などが転輪に混じるので、列ごと人に戻す。
+            // 決まった形の階層から拾えたときは、その輪と並びだけを使う。拾った輪の一部が除かれたときに残りの候補で列を作ると、
+            // 階層の外の予備輪などが転輪に混じるので、列ごと人に戻す。
             Transform[] wheels = accepted.Select(info => info.Part).ToArray();
             string order = "前から順";
             if (picked != null)
@@ -302,12 +302,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     {
                         Field = field,
                         State = YakimaTankBulkState.Choose,
-                        Reason = $"{YakimaTankWheelPicker.RootName} の階層の輪に、名前か位置の判定と合わない物があります（理由は「使わない転輪の候補」か「部位を確かめる」）。"
+                        Reason = "モデルの階層から拾った輪に、名前か位置の判定と合わない物があります（理由は「使わない転輪の候補」か「部位を確かめる」）。"
                     };
                 }
 
                 wheels = picked;
-                order = $"{YakimaTankWheelPicker.RootName} の階層の順";
+                order = "モデルの階層の順";
             }
             else if (accepted.Zip(accepted.Skip(1), (front, back) => front.Center.z - back.Center.z).Any(distance => distance <= OrderTolerance))
             {
@@ -338,7 +338,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return "同じ名前の兄弟がある";
             }
 
-            YakimaTankPartInfo related = candidates.FirstOrDefault(other => other != info && (other.Part.IsChildOf(part) || part.IsChildOf(other.Part)));
+            YakimaTankPartInfo related = YakimaTankPartCandidates.Overlapping(info, candidates);
             if (related != null)
             {
                 return $"親子の両方が候補になっている（{related.DisplayPath}）";

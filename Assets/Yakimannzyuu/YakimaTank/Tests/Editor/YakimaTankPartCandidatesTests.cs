@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -139,6 +140,95 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 左右の親の直下の転輪はメッシュがなくても候補にし親と末端のボーンは候補にしない()
+        {
+            GameObject model = _workspace.CreateBoneWheelModel();
+            Settings settings = ModelOnly(model);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            Assert.That(Paths(candidates, LeftWheels, settings), Is.EqualTo(BoneWheels(TestWorkspace.LeftWheelsRootPath)));
+            Assert.That(Paths(candidates, RightWheels, settings), Is.EqualTo(BoneWheels(TestWorkspace.RightWheelsRootPath)));
+            Assert.That(Paths(candidates, nameof(Settings.leftExtraWheels), settings),
+                Is.EqualTo(new[] { TestWorkspace.LeftWheelsRootPath + "/DriveSprocket.L", TestWorkspace.LeftWheelsRootPath + "/IdlerWheel.L" }));
+            StringAssert.Contains("まとめる", candidates.Explain(Info(candidates, model, TestWorkspace.LeftWheelsRootPath), LeftWheels, settings).Reason);
+            (bool isCandidate, string reason) = candidates.Explain(Info(candidates, model, TestWorkspace.LeftWheelsRootPath + "/Wheel.001"), LeftWheels, settings);
+            Assert.That(isCandidate, Is.True);
+            Assert.That(reason, Does.Not.Contain("メッシュがあり"));
+        }
+
+        [Test]
+        public void WheelsRootの左右のサスペンションの直下でWheelで始まる部位もメッシュがなくても候補にする()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform suspension = Add(Add(root, "WheelsRoot", Vector3.zero), "LeftSuspension1", new Vector3(-1.15f, 0.4f, 0f));
+                Add(suspension, "Wheel.001", Vector3.zero);
+                Add(suspension, "RoadWheel", Vector3.zero);
+                Object.DestroyImmediate(root.Find("Left").gameObject);
+            });
+            Settings settings = ModelOnly(model);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            Assert.That(Paths(candidates, LeftWheels, settings), Is.EqualTo(new[] { "WheelsRoot/LeftSuspension1/Wheel.001" }));
+            StringAssert.Contains("Wheel で始まる", candidates.Explain(Info(candidates, model, "WheelsRoot/LeftSuspension1/RoadWheel"), LeftWheels, settings).Reason);
+        }
+
+        [Test]
+        public void 親か子が輪の欄に入っている輪は候補から外し理由を示す()
+        {
+            GameObject bones = _workspace.CreateBoneWheelModel();
+            Settings settings = ModelOnly(bones);
+            var candidates = new YakimaTankPartCandidates(bones, Vector3.zero);
+            settings.leftWheels = new[] { bones.transform.Find(TestWorkspace.LeftWheelsRootPath) };
+
+            Assert.That(Paths(candidates, LeftWheels, settings), Is.Empty, "親が入っている");
+            Assert.That(Paths(candidates, nameof(Settings.leftExtraWheels), settings), Is.Empty, "親が別の輪の欄に入っている");
+            Assert.That(Paths(candidates, RightWheels, settings), Has.Length.EqualTo(3), "反対側には影響しない");
+            StringAssert.Contains("leftWheels[0]",
+                candidates.Explain(Info(candidates, bones, TestWorkspace.LeftWheelsRootPath + "/Wheel.001"), LeftWheels, settings).Reason);
+            (IReadOnlyList<YakimaTankPartInfo> parts, string note) = candidates.ToAdd(LeftWheels, settings);
+            Assert.That(parts, Is.Empty);
+            Assert.That(note, Does.Contain("3 個").And.Contain(TestWorkspace.LeftWheelsRootPath));
+            Assert.That(Paths(candidates, "leftWheels[0]", settings), Is.EqualTo(BoneWheels(TestWorkspace.LeftWheelsRootPath)), "親の行では、選べば親と置き換わる");
+
+            GameObject meshes = TestWorkspace.EditModel(_workspace.CreateModel("Grouped"), root => root.Find("Left").name = "LeftWheelGroup");
+            candidates = new YakimaTankPartCandidates(meshes, Vector3.zero);
+            settings.modelPrefab = meshes;
+            settings.leftWheels = new[] { meshes.transform.Find("LeftWheelGroup").GetChild(0) };
+            Assert.That(Paths(candidates, LeftWheels, settings), Is.EqualTo(new[] { "LeftWheelGroup/Wheel[2]", "LeftWheelGroup/Wheel[1]" }), "子が入っている");
+            StringAssert.Contains("子の「LeftWheelGroup/Wheel[0]」", candidates.Explain(Info(candidates, meshes, "LeftWheelGroup"), LeftWheels, settings).Reason);
+
+            // 車体は輪ではない。車体の下に輪があるモデルでも、候補を出す。
+            settings.leftWheels = new Transform[0];
+            settings.body = meshes.transform;
+            Assert.That(Paths(candidates, RightWheels, settings), Has.Length.EqualTo(3));
+        }
+
+        [Test]
+        public void 親子の両方が候補ならまとめて入れる対象から両方を外し片方を入れれば重ならない輪だけが残る()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform wheel = root.Find("Left").GetChild(0);
+                wheel.name = "WheelA";
+                Object.Instantiate(wheel, wheel).name = "WheelTire";
+            });
+            Settings settings = ModelOnly(model);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            (IReadOnlyList<YakimaTankPartInfo> parts, string note) = candidates.ToAdd(LeftWheels, settings);
+            Assert.That(parts.Select(info => info.Path), Is.EquivalentTo(new[] { "Left/Wheel[0]", "Left/Wheel[1]" }));
+            Assert.That(note, Does.Contain("2 個").And.Contain("Left/WheelA"));
+
+            settings.leftWheels = new[] { model.transform.Find("Left/WheelA") };
+            Assert.That(candidates.ToAdd(LeftWheels, settings).Parts.Select(info => info.Path), Is.EquivalentTo(new[] { "Left/Wheel[0]", "Left/Wheel[1]" }));
+
+            (parts, note) = candidates.ToAdd(RightWheels, settings);
+            Assert.That(parts.Count, Is.EqualTo(3));
+            Assert.That(note, Is.Null);
+        }
+
+        [Test]
         public void 砲塔の候補にはほかの組に入っている部位を出さず砲口の候補は名前から出さない()
         {
             GameObject model = _workspace.CreateModel();
@@ -237,6 +327,19 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(json));
             Assert.That(EditorUtility.IsDirty(settings), Is.False);
             Assert.That(TestWorkspace.Hash(path), Is.EqualTo(before));
+        }
+
+        private Settings ModelOnly(GameObject model)
+        {
+            var settings = ScriptableObject.CreateInstance<Settings>();
+            settings.modelPrefab = model;
+            AssetDatabase.CreateAsset(settings, _workspace.Folder + "/ModelOnly.asset");
+            return settings;
+        }
+
+        private static string[] BoneWheels(string parent)
+        {
+            return new[] { parent + "/Wheel.001", parent + "/Wheel.002", parent + "/Wheel.003" };
         }
 
         private static Transform Add(Transform parent, string name, Vector3 position)

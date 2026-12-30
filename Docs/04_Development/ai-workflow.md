@@ -82,7 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Assets/YakimaTankDev/DevTool
 | `apply-clientsim-audio` | なし | ClientSim が求める音の設定だけを合わせた結果と、変わった ProjectSettings。プラグインがなければ環境の問題として止める |
 
 - `write-settings` の `mapping` は元のモデルの中の階層パスで、キーは `body`・`leftWheels`・`rightWheels`・`turret`・`barrel` と、項目の名前（`leftTrackTarget`・`leftExtraWheels`・`turrets[0].barrel` など）。`assets` は `"項目": "パス"` か、FBX の中の複数のクリップから選ぶときの `{"path":"…","name":"…","localFileId":…}`。どれも、項目を省けば今の値を残し、`null` なら解除する。
-- `write-settings` の `pickWheels` を `true` にすると、左右の転輪をモデルの `WheelsRoot` の階層から拾って書く（`YakimaTankWheelPicker`。ウィンドウのボタンと同じ）。形に合わなければ転輪を変えず、理由を `notes` に返す。`mapping` の `leftWheels`・`rightWheels` と一緒には指定できない。
+- `write-settings` の `pickWheels` を `true` にすると、左右の転輪をモデルの `WheelsRoot` か `Wheels_Root.L`・`Wheels_Root.R` の階層から拾って書く（`YakimaTankWheelPicker`。ウィンドウのボタンと同じ）。形に合わなければ転輪を変えず、理由を `notes` に返す。`mapping` の `leftWheels`・`rightWheels` と一緒には指定できない。
 - 任意の C# の実行・任意の Hierarchy の編集・アップロードは、操作にない。
 - 結果には、コード・設定・モデルの依存・シーン・生成物・ビルド対象の内容のハッシュが付く。報告では要求 ID とハッシュで、どの入力の結果かを示す。
 
