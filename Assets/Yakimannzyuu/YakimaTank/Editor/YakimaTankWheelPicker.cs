@@ -72,10 +72,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return name == RootName || IsSideRoot(name);
         }
 
-        /// <summary>FBX の書き出しが骨の先に足す、末端のボーンの名前。元の骨の名前を含むので、輪の語だけでは輪と見分けられない。</summary>
-        internal static bool IsEndBone(string name)
+        /// <summary>FBX の書き出しが骨の先に足す、末端のボーン。元の骨の名前を含むので、輪の語だけでは輪と見分けられない。</summary>
+        internal static bool IsEndBone(Transform part)
         {
-            return name.EndsWith("_end", System.StringComparison.OrdinalIgnoreCase);
+            return part.name.EndsWith("_end", System.StringComparison.OrdinalIgnoreCase) && !YakimaTankBounds.HasMesh(part);
         }
 
         /// <summary>拾う形の階層の中で、転輪の場所にある部位。メッシュがなくても転輪とみなす根拠にする。</summary>
@@ -89,7 +89,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (IsSideRoot(parent.name))
             {
-                return !IsEndBone(part.name) && YakimaTankPartCandidates.KindOf(part.name) == YakimaTankPartKind.RoadWheel;
+                return !IsEndBone(part) && YakimaTankPartCandidates.KindOf(part.name) == YakimaTankPartKind.RoadWheel;
             }
 
             return parent.parent != null && parent.parent.name == RootName && SuspensionPattern.IsMatch(parent.name) &&

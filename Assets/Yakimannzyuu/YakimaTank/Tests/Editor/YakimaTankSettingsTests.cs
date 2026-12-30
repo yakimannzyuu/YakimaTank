@@ -554,6 +554,15 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 回すだけの輪が親子で重なっても今まで生成できた設定なので止めない()
+        {
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            settings.leftExtraWheels = new[] { _model.transform.Find("Left"), settings.leftWheels[0] };
+
+            Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False);
+        }
+
+        [Test]
         public void 輪に車体か砲塔か砲身かその祖先を指定するとその輪の項目がErrorになる(
             [Values(nameof(YakimaTankSetupSettingsV0_8.leftWheels), nameof(YakimaTankSetupSettingsV0_8.rightWheels),
                 nameof(YakimaTankSetupSettingsV0_8.leftExtraWheels), nameof(YakimaTankSetupSettingsV0_8.rightExtraWheels))] string field,

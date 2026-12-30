@@ -132,10 +132,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             (YakimaTankPartKind kind, YakimaTankPartSide? side) = Wanted(field);
             Dictionary<Transform, List<string>> assigned = Assignments(settings);
             YakimaTankPartInfo[] held = Parts.Where(info => info.Kind == kind && (side == null || info.Side == side) && HasShape(info, kind) &&
-                                                           !assigned.ContainsKey(info.Part) && AssignedParent(info.Part, assigned) != null).ToArray();
+                                                           !assigned.ContainsKey(info.Part) && AssignedParent(info.Part, field, assigned) != null).ToArray();
             if (held.Length > 0)
             {
-                notes.Add($"ほかの {held.Length} 個は、親がもう入っているので候補にしません（{held[0].DisplayPath}：{AssignedParent(held[0].Part, assigned)}）。");
+                notes.Add($"ほかの {held.Length} 個は、親がもう入っているので候補にしません（{held[0].DisplayPath}：{AssignedParent(held[0].Part, field, assigned)}）。");
             }
 
             return (parts, notes.Count == 0 ? null : string.Join("\n", notes));
@@ -188,7 +188,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 Part = part,
                 Path = YakimaTankModelPaths.GetPath(part, root),
-                Kind = !hasMesh && YakimaTankWheelPicker.IsEndBone(part.name) ? YakimaTankPartKind.None : KindOf(part.name),
+                Kind = YakimaTankWheelPicker.IsEndBone(part) ? YakimaTankPartKind.None : KindOf(part.name),
                 Side = SideOf(center.x, Width),
                 HasMesh = hasMesh,
                 Center = center
@@ -267,25 +267,29 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return info.HasMesh || kind == YakimaTankPartKind.RoadWheel && YakimaTankWheelPicker.IsWheel(info.Part);
         }
 
-        /// <summary>輪の欄に入っている親（祖先）があれば、その説明。車体や砲塔は、輪を子に持ってよいので数えない。</summary>
-        private static string AssignedParent(Transform part, IReadOnlyDictionary<Transform, List<string>> assigned)
+        /// <summary>
+        /// 輪の欄に入っている親（祖先）があれば、その説明。車体や砲塔は、輪を子に持ってよいので数えない。
+        /// target の欄の今の値も数えない。選べば置き換わるので、重ならないため。
+        /// </summary>
+        private static string AssignedParent(Transform part, string target, IReadOnlyDictionary<Transform, List<string>> assigned)
         {
-            return AssignedWheel(assigned, wheel => part.IsChildOf(wheel) && part != wheel, "親");
+            return AssignedWheel(target, assigned, wheel => part.IsChildOf(wheel) && part != wheel, "親");
         }
 
-        private static string AssignedChild(Transform part, IReadOnlyDictionary<Transform, List<string>> assigned)
+        private static string AssignedChild(Transform part, string target, IReadOnlyDictionary<Transform, List<string>> assigned)
         {
-            return AssignedWheel(assigned, wheel => wheel.IsChildOf(part) && part != wheel, "子");
+            return AssignedWheel(target, assigned, wheel => wheel.IsChildOf(part) && part != wheel, "子");
         }
 
-        private static string AssignedWheel(IReadOnlyDictionary<Transform, List<string>> assigned, System.Func<Transform, bool> isRelated, string relation)
+        private static string AssignedWheel(string target, IReadOnlyDictionary<Transform, List<string>> assigned, System.Func<Transform, bool> isRelated, string relation)
         {
             foreach (KeyValuePair<Transform, List<string>> pair in assigned)
             {
-                string field = pair.Value.FirstOrDefault(name => name.Contains("Wheels["));
+                string field = pair.Value.FirstOrDefault(name => name.Contains("Wheels[") && name != target);
                 if (field != null && isRelated(pair.Key))
                 {
-                    return $"{relation}の「{YakimaTankModelPaths.GetPath(pair.Key, pair.Key.root)}」が輪の欄に入っている（{field}）";
+                    string path = YakimaTankModelPaths.GetPath(pair.Key, pair.Key.root);
+                    return $"{relation}の「{(path.Length == 0 ? pair.Key.name : path)}」が輪の欄に入っている（{field}）";
                 }
             }
 
@@ -319,7 +323,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (!HasShape(info, kind))
             {
                 reasons.Add("自身にも子孫にもメッシュがない" + (kind == YakimaTankPartKind.RoadWheel
-                    ? $"（メッシュのない転輪は、{YakimaTankWheelPicker.LeftRootName}・{YakimaTankWheelPicker.RightRootName} の直下か、{YakimaTankWheelPicker.RootName} のサスペンションの下にあるときだけ候補にする）"
+                    ? $"（メッシュがなくても候補にするのは、{YakimaTankWheelPicker.LeftRootName}・{YakimaTankWheelPicker.RightRootName} の直下の、末端のボーンではない転輪の名前の部位と、" +
+                      $"{YakimaTankWheelPicker.RootName} の左右のサスペンションの直下の、Wheel で始まる部位だけ）"
                     : string.Empty));
             }
 
@@ -327,7 +332,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 reasons.Add($"もう入っている（{string.Join("・", fields)}）");
             }
-            else if (isWheel && (AssignedParent(info.Part, assigned) ?? AssignedChild(info.Part, assigned)) is string nested)
+            else if (isWheel && (AssignedParent(info.Part, field, assigned) ?? AssignedChild(info.Part, field, assigned)) is string nested)
             {
                 reasons.Add(nested);
             }

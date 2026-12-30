@@ -157,6 +157,23 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void WheelsRootの左右のサスペンションの直下でWheelで始まる部位もメッシュがなくても候補にする()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform suspension = Add(Add(root, "WheelsRoot", Vector3.zero), "LeftSuspension1", new Vector3(-1.15f, 0.4f, 0f));
+                Add(suspension, "Wheel.001", Vector3.zero);
+                Add(suspension, "RoadWheel", Vector3.zero);
+                Object.DestroyImmediate(root.Find("Left").gameObject);
+            });
+            Settings settings = ModelOnly(model);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            Assert.That(Paths(candidates, LeftWheels, settings), Is.EqualTo(new[] { "WheelsRoot/LeftSuspension1/Wheel.001" }));
+            StringAssert.Contains("Wheel で始まる", candidates.Explain(Info(candidates, model, "WheelsRoot/LeftSuspension1/RoadWheel"), LeftWheels, settings).Reason);
+        }
+
+        [Test]
         public void 親か子が輪の欄に入っている輪は候補から外し理由を示す()
         {
             GameObject bones = _workspace.CreateBoneWheelModel();
@@ -172,12 +189,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             (IReadOnlyList<YakimaTankPartInfo> parts, string note) = candidates.ToAdd(LeftWheels, settings);
             Assert.That(parts, Is.Empty);
             Assert.That(note, Does.Contain("3 個").And.Contain(TestWorkspace.LeftWheelsRootPath));
+            Assert.That(Paths(candidates, "leftWheels[0]", settings), Is.EqualTo(BoneWheels(TestWorkspace.LeftWheelsRootPath)), "親の行では、選べば親と置き換わる");
 
             GameObject meshes = TestWorkspace.EditModel(_workspace.CreateModel("Grouped"), root => root.Find("Left").name = "LeftWheelGroup");
             candidates = new YakimaTankPartCandidates(meshes, Vector3.zero);
             settings.modelPrefab = meshes;
             settings.leftWheels = new[] { meshes.transform.Find("LeftWheelGroup").GetChild(0) };
             Assert.That(Paths(candidates, LeftWheels, settings), Is.EqualTo(new[] { "LeftWheelGroup/Wheel[2]", "LeftWheelGroup/Wheel[1]" }), "子が入っている");
+            StringAssert.Contains("子の「LeftWheelGroup/Wheel[0]」", candidates.Explain(Info(candidates, meshes, "LeftWheelGroup"), LeftWheels, settings).Reason);
 
             // 車体は輪ではない。車体の下に輪があるモデルでも、候補を出す。
             settings.leftWheels = new Transform[0];
