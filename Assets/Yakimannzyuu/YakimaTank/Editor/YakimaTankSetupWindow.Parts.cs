@@ -122,6 +122,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 DrawPart(first?.FindPropertyRelative(nameof(YakimaTankTurretEntry.muzzle)), YakimaTankSetupValidator.MuzzleField, model, "（任意）");
             }
 
+            DrawMuzzleFixes(turrets.serializedObject);
             DrawMuzzleSource();
             if (turrets.arraySize > 1)
             {
@@ -140,16 +141,33 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            EditorGUILayout.LabelField($"砲口の位置：{Text(source)}　{Text(position)}", EditorStyles.wordWrappedMiniLabel);
+            EditorGUILayout.LabelField($"砲口の位置：{YakimaTankMuzzle.Text(source)}{Text(position)}", EditorStyles.wordWrappedMiniLabel);
         }
 
-        private static string Text(YakimaTankMuzzleSource source)
+        /// <summary>砲口が砲身の下にない Error の直し方。押したときだけ反映し、選べない直し方はボタンの代わりに理由を出す。</summary>
+        private void DrawMuzzleFixes(SerializedObject serialized)
         {
-            switch (source)
+            foreach (YakimaTankMuzzleFix fix in _muzzleFixes)
             {
-                case YakimaTankMuzzleSource.Assigned: return "指定した砲口";
-                case YakimaTankMuzzleSource.Marker: return $"砲身の下の、名前に {YakimaTankSetupService.MuzzleMarker} を含む部位";
-                default: return "砲身のメッシュの前の端";
+                string title = fix.Field == YakimaTankSetupValidator.BarrelField ? "共通の親を砲身にする" : "砲口の指定を外す";
+                EditorGUILayout.LabelField($"直し方「{title}」：{fix.Problem ?? fix.Effect}", EditorStyles.wordWrappedMiniLabel);
+                if (fix.Problem != null)
+                {
+                    continue;
+                }
+
+                if (GUILayout.Button(new GUIContent(fix.Part == null ? title : $"共通の親 {fix.Part.name} を砲身にする", "Undo で戻せます。")))
+                {
+                    serialized.ApplyModifiedProperties();
+                    ShowAssignError(fix.Field, YakimaTankMuzzle.Apply(settings, fix));
+                    serialized.Update();
+
+                    // モデルの階層だけが変わって断ったときは、設定が同じなので、次の描画でも古い直し方が残る。
+                    _diagnosticsJson = null;
+                    Repaint();
+                }
+
+                RecordRow(OfferRow(fix.Field), GUILayoutUtility.GetLastRect());
             }
         }
 

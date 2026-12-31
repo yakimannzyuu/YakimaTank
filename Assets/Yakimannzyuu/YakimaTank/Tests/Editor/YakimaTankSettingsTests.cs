@@ -305,6 +305,147 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             }
 
             Assert.That(ErrorFields(settings), Is.EqualTo(new[] { YakimaTankSetupValidator.MuzzleField }));
+            Assert.That(YakimaTankMuzzle.Fixes(settings).Any(), Is.EqualTo(invalid == "砲身の外" || invalid == "砲身そのもの"), "直し方は、砲身の下にないときだけ出す");
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void 砲身の兄弟の砲口は共通の親を砲身にするか砲口を外すと直り見るだけでは書かずUndo1回で戻る(bool parent)
+        {
+            YakimaTankSetupSettingsV0_8 settings = SiblingMuzzleSettings();
+            Transform gun = _model.transform.Find(TestWorkspace.GunPath);
+            string before = EditorJsonUtility.ToJson(settings);
+            YakimaTankSetupSettingsV0_8 copy = Object.Instantiate(settings);
+            copy.name = settings.name;
+            if (parent)
+            {
+                copy.FirstTurret.barrel = gun;
+            }
+            else
+            {
+                copy.FirstTurret.muzzle = null;
+            }
+
+            string expected = EditorJsonUtility.ToJson(copy);
+            Object.DestroyImmediate(copy);
+            Assert.That(ErrorFields(settings), Is.EqualTo(new[] { YakimaTankSetupValidator.MuzzleField }), "前提");
+
+            var fixes = YakimaTankMuzzle.Fixes(settings);
+
+            Assert.That(fixes.Select(fix => (fix.Field, fix.Part, fix.Problem)), Is.EqualTo(new[]
+            {
+                (YakimaTankSetupValidator.BarrelField, gun, (string)null),
+                (YakimaTankSetupValidator.MuzzleField, null, null)
+            }));
+            Assert.That(fixes[0].Effect, Does.Contain(TestWorkspace.GunPath));
+            Assert.That(fixes[1].Effect, Does.Contain("メッシュの前の端"));
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before), "見るだけでは書かない");
+
+            Assert.That(YakimaTankMuzzle.Apply(settings, fixes[parent ? 0 : 1]), Is.Null);
+
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(expected), "その 1 欄だけが変わる");
+            Assert.That(ErrorFields(settings), Is.Empty);
+            Assert.That(YakimaTankMuzzle.Fixes(settings), Is.Empty);
+
+            Undo.PerformUndo();
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before));
+        }
+
+        [TestCase("砲塔そのもの", "砲塔そのもの")]
+        [TestCase("砲塔の外", "砲塔の下にない")]
+        [TestCase("砲塔が空", "砲塔を選んで")]
+        [TestCase("砲身そのもの", "砲身を含む部位")]
+        [TestCase("砲身の親", "砲身を含む部位")]
+        [TestCase("モデルのルート", "砲身を含む部位")]
+        public void 共通の親を砲身にできなければ理由を示し反映しても書かず砲口を外す直し方は残る(string kind, string reason)
+        {
+            YakimaTankSetupSettingsV0_8 settings = SiblingMuzzleSettings();
+            switch (kind)
+            {
+                case "砲塔そのもの":
+                    _model = TestWorkspace.EditModel(_model, root => root.Find(TestWorkspace.GunPath + "/Tip").SetParent(root.Find(TestWorkspace.TurretPath), false));
+                    break;
+                case "砲塔の外":
+                    settings.FirstTurret.muzzle = _model.transform.Find("Left");
+                    break;
+                case "砲塔が空":
+                    settings.FirstTurret.turret = null;
+                    break;
+                case "砲身そのもの":
+                    settings.FirstTurret.muzzle = settings.FirstTurret.barrel;
+                    break;
+                case "砲身の親":
+                    settings.FirstTurret.muzzle = _model.transform.Find(TestWorkspace.GunPath);
+                    break;
+                default:
+                    settings.FirstTurret.muzzle = _model.transform;
+                    break;
+            }
+
+            string before = EditorJsonUtility.ToJson(settings);
+            var fixes = YakimaTankMuzzle.Fixes(settings);
+
+            Assert.That(fixes.Select(fix => fix.Problem == null), Is.EqualTo(new[] { false, true }));
+            Assert.That(fixes[0].Problem, Does.Contain(reason));
+            Assert.That(YakimaTankMuzzle.Apply(settings, fixes[0]), Is.Not.Null);
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void 砲口を外す直し方は砲身の下の印があればそれを使うと示し印もメッシュもなければ理由を示す(bool marker)
+        {
+            GameObject rigged = TestWorkspace.EditModel(_workspace.CreateRiggedModel(), root =>
+            {
+                Transform pivot = root.Find("Armature/TurretPivot");
+                if (!marker)
+                {
+                    root.Find("Armature/TurretPivot/GunPivot/MuzzlePosition").name = "Other";
+                }
+
+                new GameObject("Tip").transform.SetParent(pivot, false);
+            });
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateRiggedSettings(rigged);
+            settings.FirstTurret.muzzle = rigged.transform.Find("Armature/TurretPivot/Tip");
+
+            YakimaTankMuzzleFix clear = YakimaTankMuzzle.Fixes(settings).Single(fix => fix.Field == YakimaTankSetupValidator.MuzzleField);
+
+            Assert.That(clear.Problem == null, Is.EqualTo(marker));
+            Assert.That(marker ? clear.Effect : clear.Problem, Does.Contain(marker ? "名前に Muzzle を含む部位" : "位置を決められません"));
+            Assert.That(YakimaTankMuzzle.Apply(settings, clear) == null, Is.EqualTo(marker));
+            Assert.That(ErrorFields(settings), Is.EqualTo(marker ? new string[0] : new[] { YakimaTankSetupValidator.MuzzleField }));
+        }
+
+        [Test]
+        public void 見せた後に設定が変わった直し方は反映せず理由を返す()
+        {
+            YakimaTankSetupSettingsV0_8 settings = SiblingMuzzleSettings();
+            var shown = YakimaTankMuzzle.Fixes(settings);
+            Assert.That(shown.Count, Is.EqualTo(2), "前提");
+            settings.FirstTurret.turret = _model.transform.Find(TestWorkspace.GunPath);
+            string before = EditorJsonUtility.ToJson(settings);
+
+            Assert.That(YakimaTankMuzzle.Apply(settings, shown[0]), Does.Contain("変わりました"));
+
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void 砲身が今のモデルの外なら砲身を選び直すのが先なので砲口の直し方を出さない()
+        {
+            YakimaTankSetupSettingsV0_8 settings = SiblingMuzzleSettings();
+            Assert.That(YakimaTankMuzzle.Fixes(settings), Is.Not.Empty, "前提");
+            settings.FirstTurret.barrel = _workspace.CreateModel("OtherTank").transform.Find(TestWorkspace.BarrelPath);
+
+            Assert.That(YakimaTankMuzzle.Fixes(settings), Is.Empty);
+        }
+
+        private YakimaTankSetupSettingsV0_8 SiblingMuzzleSettings()
+        {
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);
+            _model = TestWorkspace.AddSiblingMuzzle(_model);
+            settings.FirstTurret.muzzle = _model.transform.Find(TestWorkspace.GunPath + "/Tip");
+            return settings;
         }
 
         private static string[] ErrorFields(YakimaTankSetupSettingsV0_8 settings)

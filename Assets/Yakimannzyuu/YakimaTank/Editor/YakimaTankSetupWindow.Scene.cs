@@ -633,11 +633,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return parts;
         }
 
-        /// <summary>ボタンの行に出している推奨か、まとめて入れる輪。</summary>
+        /// <summary>ボタンの行に出している推奨か、まとめて入れる輪か、砲身にできる共通の親。</summary>
         private IEnumerable<Transform> OffersOf(string row)
         {
             return _recommended.SelectMany(item => item.Value.Options.Where((_, index) => OfferRow(item.Key, index) == row).Select(option => option.Info.Part))
-                .Concat(_toAdd.Where(item => OfferRow(item.Key) == row).SelectMany(item => item.Value.Parts.Select(info => info.Part)));
+                .Concat(_toAdd.Where(item => OfferRow(item.Key) == row).SelectMany(item => item.Value.Parts.Select(info => info.Part)))
+                .Concat(_muzzleFixes.Where(fix => fix.Problem == null && OfferRow(fix.Field) == row).Select(fix => fix.Part));
         }
 
         private static string BulkRow(string field)
