@@ -209,7 +209,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> options, string note) = parts.Recommend(field, Target);
             return options.Count == 0
                 ? note
-                : $"下の部位の欄の{(options.Count == 1 ? "推奨" : $"候補 {options.Count} 個")}から選べます：{string.Join("、", options.Select(option => $"{option.Info.DisplayPath}（{option.Reason}）"))}";
+                : $"下の部位の欄の{(options.Count == 1 ? "推奨" : $"候補 {options.Count} 個")}から選べます：{string.Join("、", options.Take(YakimaTankPartCandidates.ShownOptions).Select(option => $"{option.Info.DisplayPath}（{option.Reason}）"))}" +
+                  (options.Count > YakimaTankPartCandidates.ShownOptions ? $"、ほか {options.Count - YakimaTankPartCandidates.ShownOptions} 個" : string.Empty);
         }
 
         private YakimaTankBulkItem Single(YakimaTankPartCandidates parts, string field, Transform current, IEnumerable<Transform> options, string condition)

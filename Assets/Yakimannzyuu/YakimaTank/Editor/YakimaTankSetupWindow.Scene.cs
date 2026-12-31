@@ -636,7 +636,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>ボタンの行に出している推奨か、まとめて入れる輪。</summary>
         private IEnumerable<Transform> OffersOf(string row)
         {
-            return _recommended.Where(item => OfferRow(item.Key) == row).SelectMany(item => item.Value.Options.Select(option => option.Info.Part))
+            return _recommended.SelectMany(item => item.Value.Options.Where((_, index) => OfferRow(item.Key, index) == row).Select(option => option.Info.Part))
                 .Concat(_toAdd.Where(item => OfferRow(item.Key) == row).SelectMany(item => item.Value.Parts.Select(info => info.Part)));
         }
 
@@ -645,10 +645,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return "bulk:" + field;
         }
 
-        /// <summary>まだ入れていない推奨と、まとめて入れる輪のボタンの行。</summary>
-        internal static string OfferRow(string field)
+        /// <summary>まだ入れていない推奨（index 番目）と、まとめて入れる輪のボタンの行。</summary>
+        internal static string OfferRow(string field, int index = 0)
         {
-            return "offer:" + field;
+            return $"offer:{field}:{index}";
         }
 
         /// <summary>今の行の並びと選択から、Scene の線を決め直す。形は作り直さない。</summary>
@@ -690,10 +690,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _scene.Show(lines);
         }
 
-        /// <summary>行の名前。候補の行（bulk:・rebind:）は、欄の名前にする。</summary>
+        /// <summary>行の名前。候補の行（bulk:・rebind:・offer:）は、欄の名前にする。</summary>
         private static string RowLabel(string row)
         {
-            return YakimaTankFieldLabels.Label(row.Substring(row.IndexOf(':') + 1));
+            string[] names = row.Split(':');
+            return YakimaTankFieldLabels.Label(names.Length == 1 ? row : names[1]);
         }
 
         private void SetSceneProblem(string problem)

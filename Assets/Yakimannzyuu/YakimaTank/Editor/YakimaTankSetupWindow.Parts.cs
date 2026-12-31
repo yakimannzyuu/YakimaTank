@@ -23,9 +23,6 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private readonly Dictionary<string, (IReadOnlyList<YakimaTankPartInfo> Parts, string Note)> _toAdd =
             new Dictionary<string, (IReadOnlyList<YakimaTankPartInfo> Parts, string Note)>();
 
-        // 名前の合う部位が多いモデルで、候補のボタンが次の欄を画面の外へ押し出さない数。残りは一覧で選べる。
-        private const int ShownOptions = 5;
-
         private readonly Dictionary<string, (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> Options, string Note)> _recommended =
             new Dictionary<string, (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> Options, string Note)>();
 
@@ -189,20 +186,22 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 EditorGUILayout.LabelField($"候補が {options.Count} 個あり、1 つに決まりません。理由を比べて選んでください。", EditorStyles.wordWrappedMiniLabel);
             }
 
-            foreach ((YakimaTankPartInfo info, string reason) in options.Take(ShownOptions))
+            int shown = Mathf.Min(options.Count, YakimaTankPartCandidates.ShownOptions);
+            for (int index = 0; index < shown; index++)
             {
+                (YakimaTankPartInfo info, string reason) = options[index];
                 EditorGUILayout.LabelField($"{info.DisplayPath}：{reason}", EditorStyles.wordWrappedMiniLabel);
                 if (GUILayout.Button(new GUIContent($"{(options.Count == 1 ? "推奨" : "候補")}の {info.Part.name} を{YakimaTankFieldLabels.Label(field)}に入れる", info.DisplayPath)))
                 {
                     AssignParts(settings, field, info.Part);
                 }
 
-                RecordRow(OfferRow(field), GUILayoutUtility.GetLastRect());
+                RecordRow(OfferRow(field, index), GUILayoutUtility.GetLastRect());
             }
 
-            if (options.Count > ShownOptions)
+            if (options.Count > shown)
             {
-                note = $"ほかの {options.Count - ShownOptions} 個は、欄を押すと出る一覧の「候補」にあります。";
+                note = $"ほかの {options.Count - shown} 個は、欄を押すと出る一覧の「候補」にあります。";
             }
 
             if (note != null)

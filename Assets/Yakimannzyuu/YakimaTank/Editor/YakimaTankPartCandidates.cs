@@ -71,6 +71,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>砲塔のいちばん前との差が、自分の長さのこの割合以内なら「いちばん前まで伸びている」。</summary>
         private const float BarrelFrontRatio = 0.1f;
 
+        /// <summary>並べて見せる推奨の数。名前の合う部位が多いモデルで、次の欄を画面の外へ押し出さないため。残りは一覧で選べる。</summary>
+        internal const int ShownOptions = 5;
+
         private static readonly string[] ExtraWheelWords = { "idler", "sprocket", "roller", "return" };
         private static readonly string[] RoadWheelWords = { "wheel", "road" };
 
@@ -141,11 +144,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             (YakimaTankPartInfo Info, string Reason)[] options;
             if (field == nameof(Settings.body))
             {
-                // 砲塔がまだなら、薦める砲塔で確かめる。砲塔の中の部位を車体に薦めないため。
-                (YakimaTankPartInfo Info, string Reason)[] turrets = turret == null ? Turrets(barrel, assigned) : new (YakimaTankPartInfo, string)[0];
-                Transform expected = turrets.Length == 1 ? turrets[0].Info.Part : turret;
-                options = For(field, settings).Where(info => IsBody(info.Part, expected, barrel))
-                    .Select(info => (info, "名前が「車体」で、砲塔のほかにメッシュがある")).ToArray();
+                // 砲塔がまだなら、薦める砲塔のどれになっても車体にできる部位だけにする。砲塔の中の部位を車体に薦めないため。
+                Transform[] turrets = turret != null ? new[] { turret } : Turrets(barrel, assigned).Select(option => option.Info.Part).ToArray();
+                options = For(field, settings).Where(info => turrets.Length == 0 ? IsBody(info.Part, null, barrel) : turrets.All(other => IsBody(info.Part, other, barrel)))
+                    .Select(info => (info, "名前が「車体」で、" + (turrets.Length == 0 ? "メッシュがある" : "砲塔のほかにメッシュがある"))).ToArray();
             }
             else if (field == YakimaTankSetupValidator.TurretField)
             {
@@ -173,11 +175,20 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             // 名前からの候補はあるのに薦めないのは、砲塔・砲身との親子の関係が合わないときだけ。
             YakimaTankPartInfo unfit = For(field, settings).FirstOrDefault();
-            string reason = field == YakimaTankSetupValidator.BarrelField ? "砲塔の下に、名前・形・砲口の印から砲身と分かる部位がありません。"
+            string reason = field == YakimaTankSetupValidator.BarrelField ? NoBarrel(turret, assigned)
                 : unfit == null ? NoCandidate(field, assigned)
                 : field == nameof(Settings.body) ? $"名前が「車体」の部位はありますが、砲塔の中にあるか、砲塔のほかにメッシュがありません（{unfit.DisplayPath}）。"
                 : $"名前が「砲塔」の部位はありますが、選んである砲身が下にありません（{unfit.DisplayPath}）。";
             return (options, reason + "階層から選んでください。");
+        }
+
+        /// <summary>砲塔の下に薦める砲身がない理由。名前の合う部位があれば、その 1 つを外した理由を示す。</summary>
+        private string NoBarrel(Transform turret, IReadOnlyDictionary<Transform, List<string>> assigned)
+        {
+            YakimaTankPartInfo named = Parts.FirstOrDefault(info => info.Kind == YakimaTankPartKind.Barrel && info.Part != turret && info.Part.IsChildOf(turret));
+            return named == null ? "砲塔の下に、名前・形・砲口の印から砲身と分かる部位がありません。"
+                : $"砲塔の下に名前が「砲身」の部位はありますが、薦められません（{named.DisplayPath}：" +
+                  (assigned.TryGetValue(named.Part, out List<string> fields) ? $"もう入っている（{string.Join("・", fields)}）" : "メッシュも砲口の印も下にない") + "）。";
         }
 
         /// <summary>一覧のいちばん上に出す部位。薦める部位、名前からの候補の順。</summary>
