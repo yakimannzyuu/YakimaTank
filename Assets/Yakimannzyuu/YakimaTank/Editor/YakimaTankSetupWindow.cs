@@ -263,6 +263,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             scroll = Vector2.zero;
             _marked = null;
             _revealMarked = false;
+            _focusRow = null;
             ForgetRows();
 
             // 入力中の欄を離れないと、次の手順の同じ位置の欄に入力の途中の文字が移って見える。
@@ -272,13 +273,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DrawContent(SerializedObject serialized, float width)
         {
+            _labelWidth = Mathf.Clamp(width * 0.45f, 120f, 240f);
             BeginRows();
             using (new EditorGUILayout.VerticalScope())
             {
                 using (var view = new EditorGUILayout.ScrollViewScope(scroll))
                 {
                     scroll = view.scrollPosition;
-                    EditorGUIUtility.labelWidth = Mathf.Clamp(width * 0.45f, 120f, 240f);
+                    EditorGUIUtility.labelWidth = _labelWidth;
                     EditorGUIUtility.wideMode = width >= 360f;
                     if (ShowsPlay)
                     {

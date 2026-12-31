@@ -49,6 +49,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             UpdateParts(model, serialized.FindProperty(nameof(Settings.modelRotation)).vector3Value);
             HasDrawnParts = true;
+
+            // 半径で中身が変わる候補と部位の欄より上に、いつも出す。下に置くか、要るときだけ出すと、入力の途中で欄からフォーカスが外れる。
+            DrawField(serialized.FindProperty(nameof(Settings.wheelRadius)));
+            EditorGUILayout.LabelField("左右のすべての転輪に使う、手順 2 と同じ値です。0 なら転輪のメッシュから求めます。メッシュのない転輪があるときは入れてください。", EditorStyles.wordWrappedMiniLabel);
             DrawRebind(serialized, model);
             DrawBulk(serialized);
             EditorGUILayout.Space();
@@ -488,25 +492,32 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return false;
             }
 
-            SelectStep(found);
-            if (found == YakimaTankSetupStep.Model && settings.modelPrefab == null &&
-                identifier != nameof(Settings.modelPrefab) && identifier != nameof(Settings.modelRotation))
-            {
-                _messages.Add($"「{identifier}」の行は、元のモデルを選ぶと出ます。");
-                Repaint();
-                return true;
-            }
-
-            Mark(identifier == nameof(Settings.turrets) ? YakimaTankSetupValidator.TurretField : identifier);
+            OpenRow(found, identifier);
             return true;
         }
 
-        /// <summary>今の手順の行に印を付け、次に描くときにその位置まで送る。</summary>
+        /// <summary>手順を開き、設定の項目の行へ移る。手順を受け取るのは、転輪の半径の行が手順 1 と 2 の両方にあるため。</summary>
+        private void OpenRow(YakimaTankSetupStep target, string row)
+        {
+            SelectStep(target);
+            if (target == YakimaTankSetupStep.Model && settings.modelPrefab == null &&
+                row != nameof(Settings.modelPrefab) && row != nameof(Settings.modelRotation))
+            {
+                _messages.Add($"「{row}」の行は、元のモデルを選ぶと出ます。");
+                Repaint();
+                return;
+            }
+
+            Mark(row == nameof(Settings.turrets) ? YakimaTankSetupValidator.TurretField : row);
+        }
+
+        /// <summary>今の手順の行に印を付け、次に描くときにその位置まで送り、欄にフォーカスする。</summary>
         private void Mark(string row)
         {
             _marked = row;
             _selectedRow = row;
             _revealMarked = true;
+            _focusRow = row;
             Repaint();
         }
 

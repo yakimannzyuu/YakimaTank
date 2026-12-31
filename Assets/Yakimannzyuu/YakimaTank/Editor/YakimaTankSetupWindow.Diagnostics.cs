@@ -161,13 +161,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
         internal void GoTo(YakimaTankDiagnosticEntry entry, YakimaTankDiagnosticPlace place)
         {
             YakimaTankDiagnosticTarget target = YakimaTankDiagnosticNavigation.Resolve(settings, entry.Diagnostic, place);
+            _messages.Clear();
             if (YakimaTankFieldLabels.StepOf(target.Row) != null)
             {
-                GoTo(target.Row);
+                OpenRow(target.Step, target.Row);
                 return;
             }
 
-            _messages.Clear();
             _rebindMatchesOpen = true;
             SelectStep(target.Step);
             Mark(target.Row);

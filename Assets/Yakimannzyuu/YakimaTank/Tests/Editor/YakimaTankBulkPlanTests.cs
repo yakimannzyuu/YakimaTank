@@ -180,6 +180,21 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False);
         }
 
+        [Test]
+        public void 半径のない設定の一括反映は半径の問題1件だけで止まり半径を入れれば反映できる()
+        {
+            Settings settings = EmptySettings(_workspace.CreateBoneWheelModel());
+
+            YakimaTankBulkPlan plan = Create(settings);
+            Assert.That(plan.CanApply, Is.False);
+            Assert.That(plan.Problems, Has.Count.EqualTo(1), Describe(plan));
+            Assert.That(plan.Problems[0], Does.Contain("転輪の半径").And.Contain("6 個"));
+
+            settings.wheelRadius = TestWorkspace.WheelRadius;
+            Assert.That(YakimaTankBulkPlan.Apply(Create(settings)), Is.Null);
+            Assert.That(YakimaTankSetupValidator.Validate(settings), Is.Empty);
+        }
+
         private static void AssertBoneWheels(Settings settings, string field, Transform[] wheels, string parent)
         {
             Transform root = settings.modelPrefab.transform;

@@ -184,16 +184,132 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 転輪にメッシュがない診断は半径の手順だけに数え輪の行へも移れる()
+        public void 転輪にメッシュがない診断は手順1だけに数え半径と輪の行の両方に出る()
         {
             _model = TestWorkspace.EditModel(_model, root => new GameObject("Empty").transform.SetParent(root.Find("Left"), false));
             _settings.leftWheels = new[] { _settings.leftWheels[0], _settings.leftWheels[1], _model.transform.Find("Left/Empty") };
 
             YakimaTankDiagnosticEntry entry = Navigation.Collect(_settings).Single();
 
-            Assert.That(entry.Step, Is.EqualTo(Step.Drive));
-            Assert.That(entry.Rows, Is.EqualTo(new[] { "wheelRadius" }));
+            Assert.That(entry.Step, Is.EqualTo(Step.Model));
+            Assert.That(entry.Rows, Is.EqualTo(new[] { "wheelRadius", "leftWheels[2]" }));
             Assert.That(entry.Places.Select(place => place.Field), Is.EqualTo(new[] { "wheelRadius", "leftWheels[2]" }));
+        }
+
+        [Test]
+        public void メッシュのない転輪が何個あっても手順1のError1件で最初の問題から手順1の半径の欄に入力できる()
+        {
+            Settings settings = _workspace.CreateBoneWheelSettings(_workspace.CreateBoneWheelModel());
+
+            IReadOnlyList<YakimaTankDiagnosticEntry> entries = Navigation.Collect(settings);
+
+            Assert.That(entries.Single().Rows, Is.EqualTo(new[] { "wheelRadius", "leftWheels", "rightWheels" }));
+            Assert.That(Navigation.Mark(entries, Step.Model, null), Is.EqualTo("（Error 1）"));
+            Assert.That(Navigation.Mark(entries, Step.Drive, 0), Is.EqualTo("（既定）"));
+            WithShownWindow(settings, window =>
+            {
+                window.GoTo(window.Diagnostics[0], window.Diagnostics[0].Places[0]);
+                Draw(window);
+                Assert.That(StepOf(window), Is.EqualTo(Step.Model));
+                Assert.That(window.FocusedRow, Is.EqualTo("wheelRadius"));
+
+                Type(window, "0.4");
+
+                Assert.That(settings.wheelRadius, Is.EqualTo(0.4f));
+                Assert.That(window.FocusedRow, Is.EqualTo("wheelRadius"), "Error が消えて下の行が減っても、入力中の欄から外れない");
+                Assert.That(window.CanGenerate, Is.True);
+
+                Assert.That(window.GoTo("wheelRadius"), Is.True);
+                Assert.That(StepOf(window), Is.EqualTo(Step.Drive), "識別子からは手順 2 の同じ項目へ移る");
+                Draw(window);
+                Type(window, "0.5");
+                Assert.That(settings.wheelRadius, Is.EqualTo(0.5f));
+            });
+        }
+
+        [Test]
+        public void 元のモデルがなければ使えない半径の診断は欄のある手順2へ移る()
+        {
+            _settings.wheelRadius = -1f;
+            Assert.That(Navigation.Collect(_settings).Single().Step, Is.EqualTo(Step.Model));
+
+            _settings.modelPrefab = null;
+
+            Assert.That(Navigation.Collect(_settings).Single(entry => entry.Diagnostic.Field == "wheelRadius").Step, Is.EqualTo(Step.Drive));
+        }
+
+        [TestCase("mass")]
+        [TestCase("modelRotation")]
+        [TestCase("outputPrefabPath")]
+        [TestCase("body")]
+        [TestCase("leftWheels[1]")]
+        [TestCase("turrets[0].barrel")]
+        [TestCase("leftTrackTarget")]
+        public void 行へ移ると欄にフォーカスし次に別の行へ移ればそちらへ移る(string row)
+        {
+            WithShownWindow(_settings, window =>
+            {
+                foreach (string target in new[] { row, "maxHealth" })
+                {
+                    Assert.That(window.GoTo(target), Is.True);
+                    Draw(window);
+                    Draw(window);
+                    Assert.That(window.FocusedRow, Is.EqualTo(target));
+                }
+            });
+        }
+
+        [Test]
+        public void 入力欄のない見出しへ移ったときは印だけを付ける()
+        {
+            WithShownWindow(_settings, window =>
+            {
+                window.GoTo("mass");
+                Draw(window);
+                window.GoTo("leftWheels");
+                Draw(window);
+
+                Assert.That(window.Marked, Is.EqualTo("leftWheels"));
+                Assert.That(window.FocusedRow, Is.Empty);
+            });
+        }
+
+        [TestCase(Step.Model, "wheelRadius")]
+        [TestCase(Step.Model, "body")]
+        [TestCase(Step.Model, "leftWheels[1]")]
+        [TestCase(Step.Drive, "mass")]
+        [TestCase(Step.Drive, "centerOfMassOffset")]
+        public void 項目の名前を押すと欄にフォーカスする(object step, string row)
+        {
+            WithShownWindow(_settings, window =>
+            {
+                window.GoTo((Step)step == Step.Model ? "modelPrefab" : "driveTorque");
+                Draw(window);
+                Draw(window);
+                Assert.That(window.FocusedRow, Is.Not.EqualTo(row), "前提");
+
+                Vector2 label = window.PointOf(row, true);
+                Press(window, label, label);
+                Assert.That(window.FocusedRow, Is.EqualTo(row));
+                if (row == "wheelRadius" || row == "mass")
+                {
+                    Type(window, "7");
+                    Assert.That(new SerializedObject(_settings).FindProperty(row).floatValue, Is.EqualTo(7f), "続けて入力でき、前の値を置き換える");
+                }
+            });
+        }
+
+        [Test]
+        public void 項目の名前を引いて値を動かしたときは文字の入力を始めない()
+        {
+            WithShownWindow(_settings, window =>
+            {
+                window.GoTo("driveTorque");
+                Draw(window);
+                Vector2 label = window.PointOf("mass", true);
+                Press(window, label, label + Vector2.right * 30f);
+                Assert.That(EditorGUIUtility.editingTextField, Is.False, "名前を引いて値を変える操作と両立する");
+            });
         }
 
         [TestCase("leftExtraWheels[0]", "leftExtraWheels[0]")]
@@ -419,6 +535,49 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         {
             window.SendEvent(new Event { type = EventType.Layout });
             window.SendEvent(new Event { type = EventType.Repaint });
+        }
+
+        private static void Press(YakimaTankSetupWindow window, Vector2 from, Vector2 to)
+        {
+            window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = from });
+            if (from != to)
+            {
+                window.SendEvent(new Event { type = EventType.MouseDrag, mousePosition = to, delta = to - from });
+            }
+
+            window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = to });
+            Draw(window);
+        }
+
+        /// <summary>フォーカスのある欄に、キーボードから 1 文字ずつ入れる。</summary>
+        private static void Type(YakimaTankSetupWindow window, string text)
+        {
+            foreach (char character in text)
+            {
+                window.SendEvent(new Event { type = EventType.KeyDown, character = character });
+                Draw(window);
+            }
+        }
+
+        private static void WithShownWindow(Settings settings, Action<YakimaTankSetupWindow> use)
+        {
+            WithWindow(settings, window =>
+            {
+                window.ShowPopup();
+                window.position = new Rect(20f, 20f, 760f, 1100f);
+                window.Focus();
+                try
+                {
+                    Draw(window);
+                    use(window);
+                }
+                finally
+                {
+                    GUIUtility.keyboardControl = 0;
+                    EditorGUIUtility.editingTextField = false;
+                    window.Close();
+                }
+            });
         }
 
         private static Step StepOf(YakimaTankSetupWindow window)
