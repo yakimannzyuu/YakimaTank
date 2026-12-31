@@ -273,6 +273,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void DrawContent(SerializedObject serialized, float width)
         {
+            _contentWidth = width;
             _labelWidth = Mathf.Clamp(width * 0.45f, 120f, 240f);
             BeginRows();
             using (new EditorGUILayout.VerticalScope())

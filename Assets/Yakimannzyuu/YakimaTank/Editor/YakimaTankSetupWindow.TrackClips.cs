@@ -40,12 +40,33 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return edit;
             }
 
-            if (stored?.model == null || !stored.model.SameAs(YakimaTankAssetIdentity.Of(settings.modelPrefab)))
+            return YakimaTankTrackClipSetup.Suggest(candidates, side, YakimaTankTrackClipGenerator.Target(settings, side), StoredForModel(settings, stored));
+        }
+
+        /// <summary>レシピの片側。別のモデルで確かめた物なら null。</summary>
+        private static YakimaTankTrackClipSideRecipe StoredForModel(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipSideRecipe stored)
+        {
+            return stored?.model != null && stored.model.SameAs(YakimaTankAssetIdentity.Of(settings.modelPrefab)) ? stored : null;
+        }
+
+        /// <summary>クリップが空の側に出す文。自動で作る候補か、作らない理由。</summary>
+        internal static string TrackClipText(YakimaTankSetupSettingsV0_8 settings,
+            IReadOnlyList<YakimaTankTrackTargetCandidate> candidates, YakimaTankTrackClipSideRecipe stored,
+            Sides side, YakimaTankTrackClipChoice edit)
+        {
+            YakimaTankTrackClipChoice selection = TrackSelection(settings, candidates, stored, side, edit);
+            string reason = YakimaTankTrackClipSetup.NoClipReason(settings.modelPrefab, side, selection, StoredForModel(settings, stored), edit != null);
+            if (reason != null)
             {
-                stored = null;
+                return $"クリップなし。この側の履帯は動きません。\n自動で作らない理由：{reason}\n" + (candidates.Count == 0
+                    ? "動かすには、シェイプキーのある履帯を持つモデルにするか、手で作ったクリップを割り当ててください。"
+                    : "作るときは「クリップ作成」で対象と前進シェイプを選んでください。");
             }
 
-            return YakimaTankTrackClipSetup.Suggest(candidates, side, YakimaTankTrackClipGenerator.Target(settings, side), stored);
+            YakimaTankTrackTargetCandidate target = candidates.FirstOrDefault(candidate => candidate.Renderer == selection.target);
+            return target == null
+                ? "クリップなし。この側の履帯は動きません。「クリップ作成」で対象と前進シェイプを選び直してください。"
+                : $"クリップなし。作成の候補は {target.BindingPath} / {selection.shape}。作成済みのクリップがなければ、次の「生成」で作って割り当てます。作らないときは「クリップ作成」で「使わない」を選んでください。";
         }
 
         /// <summary>設定かモデルが替わったら、前のモデルの部位を指す選択を捨てる。</summary>
@@ -121,17 +142,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
+            DrawFullPath(targetName, target.Options[target.Index], EditorStyles.label, 100f);
+
             if (YakimaTankTrackClipGenerator.Clip(settings, side) != null)
             {
                 return;
             }
 
-            YakimaTankTrackClipChoice selection = TrackSelection(settings, candidates, stored, side, edit);
-            var candidateRow = candidates.FirstOrDefault(candidate => candidate.Renderer == selection.target);
-            EditorGUILayout.HelpBox(candidateRow == null || string.IsNullOrEmpty(selection.shape)
-                ? "クリップなし。この側の履帯は動きません。作るときは「クリップ作成」で対象と前進シェイプを選んでください。"
-                : $"クリップなし。作成の候補は {candidateRow.BindingPath} / {selection.shape}。作成済みのクリップがなければ、次の「生成」で作って割り当てます。作らないときは「クリップ作成」で「使わない」を選んでください。",
-                MessageType.None);
+            EditorGUILayout.HelpBox(TrackClipText(settings, candidates, stored, side, edit), MessageType.None);
         }
 
         /// <summary>次に作るクリップの作業選択。設定には保存しない。</summary>
@@ -155,6 +173,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                         shape = target == null ? null : YakimaTankTrackClipSetup.SuggestShape(target.Shapes)
                     };
                 }
+
+                DrawFullPath("create:" + (side == Sides.Left ? nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget) : nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget)),
+                    options[rendererIndex + 1], EditorStyles.popup, 0f);
 
                 var activeTarget = rendererIndex < 0 ? null : choices[rendererIndex];
                 if (activeTarget != null)

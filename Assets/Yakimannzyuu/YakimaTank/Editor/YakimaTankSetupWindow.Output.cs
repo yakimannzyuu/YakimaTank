@@ -126,10 +126,19 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
-            string[] created = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right).FrontStageWrites
+            YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
+            string[] created = plan.FrontStageWrites
                 .Where(change => change.Target == YakimaTankGenerationTargetKind.TrackClip).Select(change => change.Path).ToArray();
+
+            // 候補があっても、正規のクリップがもうあるなどの理由で作らない側は、計画の診断に理由がある。
+            string skipped = string.Concat(plan.Diagnostics.Where(item =>
+                (item.Field == nameof(settings.leftTrackClip) && settings.leftTrackClip == null) ||
+                (item.Field == nameof(settings.rightTrackClip) && settings.rightTrackClip == null)).Select(item => item.Message));
+            string[] undecided = new[] { (Clip: settings.leftTrackClip, Choice: left, Name: "左"), (Clip: settings.rightTrackClip, Choice: right, Name: "右") }
+                .Where(side => side.Clip == null && string.IsNullOrEmpty(side.Choice.shape)).Select(side => side.Name).ToArray();
             _generateNote = "履帯のクリップ：" +
-                            (created.Length == 0 ? "新しく作りません。" : $"作って割り当てます（{string.Join("、", created.Select(System.IO.Path.GetFileName))}）。");
+                            (created.Length == 0 ? "新しく作りません。" : $"作って割り当てます（{string.Join("、", created.Select(System.IO.Path.GetFileName))}）。") +
+                            skipped + (undecided.Length == 0 ? string.Empty : $"{string.Join("・", undecided)}の履帯は作りません（理由は手順 6 の「履帯」）。");
         }
 
         /// <summary>下の帯の、出力・配置・生成の行。設定の診断とは別に出す。</summary>

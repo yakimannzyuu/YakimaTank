@@ -71,22 +71,126 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         internal static string SuggestShape(IEnumerable<string> shapes)
         {
-            // Unity may expose an FBX channel with its deformer name as a prefix.
-            var matches = shapes.Where(shape =>
-            {
-                string channel = shape.Substring(shape.LastIndexOf('.') + 1);
-                return string.Equals(channel, "toward", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(channel, "forward", StringComparison.OrdinalIgnoreCase);
-            }).Take(2).ToArray();
+            var matches = shapes.Where(IsForwardShape).Take(2).ToArray();
             return matches.Length == 1 ? matches[0] : null;
+        }
+
+        private static bool IsForwardShape(string shape)
+        {
+            // Unity may expose an FBX channel with its deformer name as a prefix.
+            string channel = shape.Substring(shape.LastIndexOf('.') + 1);
+            return string.Equals(channel, "toward", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(channel, "forward", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// <see cref="Suggest"/> か利用者の選択でシェイプが決まらず、クリップを自動で作らない理由。作る候補があれば null。
+        /// <paramref name="chosen"/> は、利用者が「クリップ作成」で選んだ結果か。
+        /// </summary>
+        internal static string NoClipReason(GameObject model, Sides side, YakimaTankTrackClipChoice selection,
+            YakimaTankTrackClipSideRecipe stored, bool chosen)
+        {
+            if (!string.IsNullOrEmpty(selection.shape))
+            {
+                return null;
+            }
+
+            YakimaTankTrackTargetCandidate[] candidates = Candidates(model);
+            if (selection.target != null)
+            {
+                var candidate = candidates.FirstOrDefault(item => item.Renderer == selection.target);
+                string shape = candidate == null ? null : ShapeProblem(candidate.Shapes);
+                return candidate == null ? UnusableTargetReason(model, selection.target)
+                    : chosen && shape == null ? "「クリップ作成」で「使わない」を選んでいます。"
+                    : !chosen && stored != null && stored.IsConfirmed ? $"前に作ったときの対象・メッシュ・シェイプと、今の対象（{candidate.BindingPath}）が合いません。"
+                    : $"対象（{candidate.BindingPath}）の前進のシェイプが、名前から決まりません。{shape}{ShapeRule}";
+            }
+
+            if (chosen)
+            {
+                return "「クリップ作成」で対象を「未選択」にしています。";
+            }
+
+            if (candidates.Length == 0)
+            {
+                string[] unusable = YakimaTankTrackClipGenerator.ListTargets(model).Where(item => item.Shapes.Length > 0)
+                    .Select(item => $"\n・{item.BindingPath}：{item.PathProblem ?? "同じパスの部位がほかにあります"}").ToArray();
+                return unusable.Length == 0
+                    ? "元のモデルに、シェイプキーのある SkinnedMeshRenderer がありません。"
+                    : "シェイプキーのある部位はありますが、アニメーションのパスで 1 つに決まりません。" + Shown(unusable, string.Empty);
+            }
+
+            string label = YakimaTankTrackClipGenerator.Label(side);
+            string[] matches = candidates.Where(candidate => IsSideTrack(candidate.ModelPath, side)).Select(candidate => candidate.BindingPath).ToArray();
+            if (matches.Length > 0)
+            {
+                return $"名前が{label}の履帯に合う対象が {matches.Length} 個あり、1 つに決まりません（{Shown(matches, "、")}）。";
+            }
+
+            // 対象を選んだ後に同じ側がシェイプの名前でも外れることを、先に分かるようにする。
+            return $"名前が{label}の履帯に合う対象がありません。モデルの中のパスに、履帯の語（Track・Tread・Caterpillar）と、" +
+                $"{label}の語（{(side == Sides.Left ? "Left・L" : "Right・R")}）が、区切られた語として要ります。" +
+                Shown(candidates.Select(candidate => $"\n・{candidate.BindingPath}：{SideTrackProblem(candidate.ModelPath, side)}。{ShapeProblem(candidate.Shapes)}").ToArray(), string.Empty) +
+                (candidates.Any(candidate => ShapeProblem(candidate.Shapes) != null) ? "\n" + ShapeRule : string.Empty);
+        }
+
+        private const int ShownItems = 5;
+        private const string ShapeRule = "前進のシェイプは、名前の最後の「.」より後が Toward か Forward の物が 1 つだけのときに選びます。";
+
+        private static string Shown(string[] items, string separator)
+        {
+            return string.Join(separator, items.Take(ShownItems)) + (items.Length > ShownItems ? $"{separator}（ほか {items.Length - ShownItems} 個）" : string.Empty);
+        }
+
+        /// <summary>前進のシェイプが 1 つに決まらない理由。決まれば null。</summary>
+        private static string ShapeProblem(string[] shapes)
+        {
+            if (SuggestShape(shapes) != null)
+            {
+                return null;
+            }
+
+            string[] matches = shapes.Where(IsForwardShape).ToArray();
+            return matches.Length == 0
+                ? $"前進の名前のシェイプがありません（今のシェイプ：{Shown(shapes, "、")}）。"
+                : $"前進の名前のシェイプが {matches.Length} 個あります（{Shown(matches, "、")}）。";
+        }
+
+        private static string UnusableTargetReason(GameObject model, SkinnedMeshRenderer target)
+        {
+            var item = YakimaTankTrackClipGenerator.ListTargets(model).FirstOrDefault(candidate => candidate.Renderer == target);
+            return item == null ? $"対象（{target.name}）が、今のモデルの中にありません。"
+                : item.Shapes.Length == 0 ? $"対象（{item.BindingPath}）に、シェイプキーがありません。"
+                : $"対象（{item.BindingPath}）は、アニメーションのパスで 1 つに決まりません。{item.PathProblem ?? "同じパスの部位がほかにあります"}。";
         }
 
         private static bool IsSideTrack(string path, Sides side)
         {
+            return SideTrackProblem(path, side) == null;
+        }
+
+        /// <summary>パスの語が、その側の履帯と合わない理由。合えば null。</summary>
+        private static string SideTrackProblem(string path, Sides side)
+        {
             string[] words = WordBoundary.Split(CamelCase.Replace(path ?? string.Empty, "$1 $2").ToLowerInvariant());
             bool left = words.Contains("left") || words.Contains("l");
             bool right = words.Contains("right") || words.Contains("r");
-            return left != right && left == (side == Sides.Left) && words.Any(TrackWords.Contains);
+            var problems = new List<string>();
+            if (!words.Any(TrackWords.Contains))
+            {
+                problems.Add("履帯の語がない");
+            }
+
+            if (left == right)
+            {
+                problems.Add(left ? "左と右の語が両方ある" : "左右の語がない");
+            }
+            else if (left != (side == Sides.Left))
+            {
+                problems.Add(left ? "左の語がある" : "右の語がある");
+            }
+
+            return problems.Count == 0 ? null : string.Join("・", problems);
         }
 
         /// <summary>
