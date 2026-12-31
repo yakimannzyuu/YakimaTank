@@ -24,7 +24,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         internal static YakimaTankTrackTargetCandidate[] Candidates(GameObject model)
         {
-            return YakimaTankTrackClipGenerator.ListTargets(model)
+            return Candidates(YakimaTankTrackClipGenerator.ListTargets(model));
+        }
+
+        /// <summary>調べ済みの対象（<see cref="YakimaTankTrackClipGenerator.ListTargets"/>）のうち、クリップを作れる物。</summary>
+        internal static YakimaTankTrackTargetCandidate[] Candidates(IReadOnlyList<YakimaTankTrackTargetCandidate> targets)
+        {
+            return targets
                 .Where(candidate => candidate.PathProblem == null && candidate.Shapes.Length > 0)
                 .GroupBy(candidate => candidate.BindingPath)
                 .Where(group => group.Count() == 1)
@@ -85,9 +91,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         /// <summary>
         /// <see cref="Suggest"/> か利用者の選択でシェイプが決まらず、クリップを自動で作らない理由。作る候補があれば null。
-        /// <paramref name="chosen"/> は、利用者が「クリップ作成」で選んだ結果か。
+        /// <paramref name="targets"/> は今のモデルの対象の全部、<paramref name="chosen"/> は、利用者が「クリップ作成」で選んだ結果か。
         /// </summary>
-        internal static string NoClipReason(GameObject model, Sides side, YakimaTankTrackClipChoice selection,
+        internal static string NoClipReason(IReadOnlyList<YakimaTankTrackTargetCandidate> targets, Sides side, YakimaTankTrackClipChoice selection,
             YakimaTankTrackClipSideRecipe stored, bool chosen)
         {
             if (!string.IsNullOrEmpty(selection.shape))
@@ -95,12 +101,12 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return null;
             }
 
-            YakimaTankTrackTargetCandidate[] candidates = Candidates(model);
+            YakimaTankTrackTargetCandidate[] candidates = Candidates(targets);
             if (selection.target != null)
             {
                 var candidate = candidates.FirstOrDefault(item => item.Renderer == selection.target);
                 string shape = candidate == null ? null : ShapeProblem(candidate.Shapes);
-                return candidate == null ? UnusableTargetReason(model, selection.target)
+                return candidate == null ? UnusableTargetReason(targets, selection.target)
                     : chosen && shape == null ? "「クリップ作成」で「使わない」を選んでいます。"
                     : !chosen && stored != null && stored.IsConfirmed ? $"前に作ったときの対象・メッシュ・シェイプと、今の対象（{candidate.BindingPath}）が合いません。"
                     : $"対象（{candidate.BindingPath}）の前進のシェイプが、名前から決まりません。{shape}{ShapeRule}";
@@ -113,7 +119,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (candidates.Length == 0)
             {
-                string[] unusable = YakimaTankTrackClipGenerator.ListTargets(model).Where(item => item.Shapes.Length > 0)
+                string[] unusable = TracksFirst(targets.Where(item => item.Shapes.Length > 0))
                     .Select(item => $"\n・{item.BindingPath}：{item.PathProblem ?? "同じパスの部位がほかにあります"}").ToArray();
                 return unusable.Length == 0
                     ? "元のモデルに、シェイプキーのある SkinnedMeshRenderer がありません。"
@@ -130,12 +136,23 @@ namespace Yakimannzyuu.YakimaTank.Editor
             // 対象を選んだ後に同じ側がシェイプの名前でも外れることを、先に分かるようにする。
             return $"名前が{label}の履帯に合う対象がありません。モデルの中のパスに、履帯の語（Track・Tread・Caterpillar）と、" +
                 $"{label}の語（{(side == Sides.Left ? "Left・L" : "Right・R")}）が、区切られた語として要ります。" +
-                Shown(candidates.Select(candidate => $"\n・{candidate.BindingPath}：{SideTrackProblem(candidate.ModelPath, side)}。{ShapeProblem(candidate.Shapes)}").ToArray(), string.Empty) +
+                Shown(TracksFirst(candidates).Select(candidate => $"\n・{candidate.BindingPath}：{SideTrackProblem(candidate.ModelPath, side)}。{ShapeProblem(candidate.Shapes)}").ToArray(), string.Empty) +
                 (candidates.Any(candidate => ShapeProblem(candidate.Shapes) != null) ? "\n" + ShapeRule : string.Empty);
         }
 
         private const int ShownItems = 5;
         private const string ShapeRule = "前進のシェイプは、名前の最後の「.」より後が Toward か Forward の物が 1 つだけのときに選びます。";
+
+        /// <summary>履帯の語がある部位を先にし、ほかは階層の順のまま並べる。階層の順だけで切ると、肝心の履帯が「ほか」に隠れる。</summary>
+        private static IEnumerable<YakimaTankTrackTargetCandidate> TracksFirst(IEnumerable<YakimaTankTrackTargetCandidate> items)
+        {
+            return items.OrderByDescending(item => Words(item.ModelPath).Any(TrackWords.Contains));
+        }
+
+        private static string[] Words(string path)
+        {
+            return WordBoundary.Split(CamelCase.Replace(path ?? string.Empty, "$1 $2").ToLowerInvariant());
+        }
 
         private static string Shown(string[] items, string separator)
         {
@@ -156,9 +173,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 : $"前進の名前のシェイプが {matches.Length} 個あります（{Shown(matches, "、")}）。";
         }
 
-        private static string UnusableTargetReason(GameObject model, SkinnedMeshRenderer target)
+        private static string UnusableTargetReason(IReadOnlyList<YakimaTankTrackTargetCandidate> targets, SkinnedMeshRenderer target)
         {
-            var item = YakimaTankTrackClipGenerator.ListTargets(model).FirstOrDefault(candidate => candidate.Renderer == target);
+            var item = targets.FirstOrDefault(candidate => candidate.Renderer == target);
             return item == null ? $"対象（{target.name}）が、今のモデルの中にありません。"
                 : item.Shapes.Length == 0 ? $"対象（{item.BindingPath}）に、シェイプキーがありません。"
                 : $"対象（{item.BindingPath}）は、アニメーションのパスで 1 つに決まりません。{item.PathProblem ?? "同じパスの部位がほかにあります"}。";
@@ -172,7 +189,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>パスの語が、その側の履帯と合わない理由。合えば null。</summary>
         private static string SideTrackProblem(string path, Sides side)
         {
-            string[] words = WordBoundary.Split(CamelCase.Replace(path ?? string.Empty, "$1 $2").ToLowerInvariant());
+            string[] words = Words(path);
             bool left = words.Contains("left") || words.Contains("l");
             bool right = words.Contains("right") || words.Contains("r");
             var problems = new List<string>();

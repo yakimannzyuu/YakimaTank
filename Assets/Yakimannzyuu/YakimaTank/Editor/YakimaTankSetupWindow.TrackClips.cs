@@ -17,6 +17,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         [SerializeReference] private YakimaTankTrackClipChoice rightTrackChoice;
         [SerializeField] private bool showTrackCreation;
 
+        private IReadOnlyList<YakimaTankTrackTargetCandidate> _trackTargets;
+        private GameObject _trackTargetsModel;
+        private Hash128 _trackTargetsHash;
+        private bool _trackTargetsStale;
+
         /// <summary>
         /// 生成とその予定に渡す左右の選択。手順 6 を描いたときの値を使い回さず、そのつど求める。
         /// 使い回すと、手順 6 を開かずに生成したときに、未割当の側の初回作成が抜ける。
@@ -49,16 +54,48 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return stored?.model != null && stored.model.SameAs(YakimaTankAssetIdentity.Of(settings.modelPrefab)) ? stored : null;
         }
 
-        /// <summary>クリップが空の側に出す文。自動で作る候補か、作らない理由。</summary>
+        /// <summary>
+        /// 画面に出す、今のモデルの対象の全部。描くたびに全階層を調べないよう、モデルかアセットの中身が変わったときだけ調べ直す。
+        /// 調べ直しは Layout だけで行う。途中で行が増減すると、Layout と描画の数が合わなくなる。
+        /// 生成と作成に渡す選択（<see cref="TrackSelections"/>）には使わず、そのつど調べる。
+        /// </summary>
+        private IReadOnlyList<YakimaTankTrackTargetCandidate> TrackTargets(GameObject model)
+        {
+            bool changed = _trackTargets == null || _trackTargetsModel != model;
+            if (!changed && Event.current.type != EventType.Layout)
+            {
+                return _trackTargets;
+            }
+
+            Hash128 hash = AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(model));
+            if (changed || _trackTargetsStale || hash != _trackTargetsHash)
+            {
+                _trackTargets = YakimaTankTrackClipGenerator.ListTargets(model);
+                _trackTargetsModel = model;
+                _trackTargetsHash = hash;
+                _trackTargetsStale = false;
+                TrackTargetScans++;
+            }
+
+            return _trackTargets;
+        }
+
+        /// <summary>履帯の対象を調べた回数（描き直しだけでは調べ直さないことを、テストで確かめる）。</summary>
+        internal int TrackTargetScans { get; private set; }
+
+        /// <summary>クリップが空の側に出す文。自動で作る候補か、作らない理由。targets は今のモデルの対象の全部。</summary>
         internal static string TrackClipText(YakimaTankSetupSettingsV0_8 settings,
-            IReadOnlyList<YakimaTankTrackTargetCandidate> candidates, YakimaTankTrackClipSideRecipe stored,
+            IReadOnlyList<YakimaTankTrackTargetCandidate> targets, YakimaTankTrackClipSideRecipe stored,
             Sides side, YakimaTankTrackClipChoice edit)
         {
+            YakimaTankTrackTargetCandidate[] candidates = YakimaTankTrackClipSetup.Candidates(targets);
             YakimaTankTrackClipChoice selection = TrackSelection(settings, candidates, stored, side, edit);
-            string reason = YakimaTankTrackClipSetup.NoClipReason(settings.modelPrefab, side, selection, StoredForModel(settings, stored), edit != null);
+            string reason = YakimaTankTrackClipSetup.NoClipReason(targets, side, selection, StoredForModel(settings, stored), edit != null);
             if (reason != null)
             {
-                return $"クリップなし。この側の履帯は動きません。\n自動で作らない理由：{reason}\n" + (candidates.Count == 0
+                return $"クリップなし。この側の履帯は動きません。\n自動で作らない理由：{reason}\n" + (candidates.Length == 0 && targets.Any(item => item.Shapes.Length > 0)
+                    ? "動かすには、元のモデルで部位の名前を直し、同じ階層に同じ名前が並ばないようにしてください（名前に「/」も使えません）。"
+                    : candidates.Length == 0
                     ? "動かすには、シェイプキーのある履帯を持つモデルにするか、手で作ったクリップを割り当ててください。"
                     : "作るときは「クリップ作成」で対象と前進シェイプを選んでください。");
             }
@@ -87,13 +124,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void DrawTrackClips(SerializedObject serialized)
         {
             ForgetOldTrackChoices();
-            var candidates = YakimaTankTrackClipSetup.Candidates(settings.modelPrefab);
+            IReadOnlyList<YakimaTankTrackTargetCandidate> targets = TrackTargets(settings.modelPrefab);
+            var candidates = YakimaTankTrackClipSetup.Candidates(targets);
             var recipe = YakimaTankTrackClipRecipe.Find(settings);
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField(YakimaTankFieldLabels.TrackSection, EditorStyles.boldLabel);
-            DrawTrackAssignment(serialized, candidates, recipe?.left, Sides.Left, leftTrackChoice);
-            DrawTrackAssignment(serialized, candidates, recipe?.right, Sides.Right, rightTrackChoice);
+            DrawTrackAssignment(serialized, targets, recipe?.left, Sides.Left, leftTrackChoice);
+            DrawTrackAssignment(serialized, targets, recipe?.right, Sides.Right, rightTrackChoice);
             showTrackCreation = EditorGUILayout.Foldout(showTrackCreation, "クリップ作成", true);
             if (!showTrackCreation)
             {
@@ -118,9 +156,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private void DrawTrackAssignment(SerializedObject serialized, IReadOnlyList<YakimaTankTrackTargetCandidate> candidates,
+        private void DrawTrackAssignment(SerializedObject serialized, IReadOnlyList<YakimaTankTrackTargetCandidate> targets,
             YakimaTankTrackClipSideRecipe stored, Sides side, YakimaTankTrackClipChoice edit)
         {
+            YakimaTankTrackTargetCandidate[] candidates = YakimaTankTrackClipSetup.Candidates(targets);
             bool left = side == Sides.Left;
             DrawField(serialized.FindProperty(left
                 ? nameof(YakimaTankSetupSettingsV0_8.leftTrackClip) : nameof(YakimaTankSetupSettingsV0_8.rightTrackClip)));
@@ -136,6 +175,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             {
                 RecordRow(targetName, row.rect);
                 EditorGUILayout.LabelField(YakimaTankFieldLabels.Content(targetName), new GUIContent(target.Options[target.Index]));
+                RecordLabeledField(targetName);
                 if (GUILayout.Button(new GUIContent("手順 1 で選ぶ", targetName), GUILayout.Width(100f)))
                 {
                     GoTo(targetName);
@@ -149,7 +189,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 return;
             }
 
-            EditorGUILayout.HelpBox(TrackClipText(settings, candidates, stored, side, edit), MessageType.None);
+            EditorGUILayout.HelpBox(TrackClipText(settings, targets, stored, side, edit), MessageType.None);
         }
 
         /// <summary>次に作るクリップの作業選択。設定には保存しない。</summary>
@@ -164,6 +204,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 string[] options = new[] { "未選択" }.Concat(choices.Select(item => item.BindingPath)).ToArray();
                 int index = Array.FindIndex(choices, item => item.Renderer == selection.target);
                 int rendererIndex = EditorGUILayout.Popup("生成用 Renderer", index + 1, options) - 1;
+                string pathRow = "create:" + (side == Sides.Left ? nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget) : nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget));
+                RecordLabeledField(pathRow);
                 if (rendererIndex != index)
                 {
                     var target = rendererIndex < 0 ? null : choices[rendererIndex];
@@ -174,8 +216,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     };
                 }
 
-                DrawFullPath("create:" + (side == Sides.Left ? nameof(YakimaTankSetupSettingsV0_8.leftTrackTarget) : nameof(YakimaTankSetupSettingsV0_8.rightTrackTarget)),
-                    options[rendererIndex + 1], EditorStyles.popup, 0f);
+                DrawFullPath(pathRow, options[rendererIndex + 1], EditorStyles.popup, 0f);
 
                 var activeTarget = rendererIndex < 0 ? null : choices[rendererIndex];
                 if (activeTarget != null)

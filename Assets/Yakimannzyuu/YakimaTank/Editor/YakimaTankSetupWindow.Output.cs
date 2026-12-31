@@ -126,7 +126,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             (YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right) = TrackSelections();
-            YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right);
+            _generateNote = TrackClipNote(settings, left, right);
+        }
+
+        /// <summary>「生成」が作る履帯のクリップと、作らない側の理由。root は、テストが開発用の素材に触れないための出力先。</summary>
+        internal static string TrackClipNote(YakimaTankSetupSettingsV0_8 settings, YakimaTankTrackClipChoice left, YakimaTankTrackClipChoice right,
+            string root = YakimaTankTrackClipRecipe.OutputRoot)
+        {
+            YakimaTankGenerationPlan plan = YakimaTankTrackClipSetup.PlanVehicle(settings, left, right, root);
             string[] created = plan.FrontStageWrites
                 .Where(change => change.Target == YakimaTankGenerationTargetKind.TrackClip).Select(change => change.Path).ToArray();
 
@@ -136,9 +143,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 (item.Field == nameof(settings.rightTrackClip) && settings.rightTrackClip == null)).Select(item => item.Message));
             string[] undecided = new[] { (Clip: settings.leftTrackClip, Choice: left, Name: "左"), (Clip: settings.rightTrackClip, Choice: right, Name: "右") }
                 .Where(side => side.Clip == null && string.IsNullOrEmpty(side.Choice.shape)).Select(side => side.Name).ToArray();
-            _generateNote = "履帯のクリップ：" +
-                            (created.Length == 0 ? "新しく作りません。" : $"作って割り当てます（{string.Join("、", created.Select(System.IO.Path.GetFileName))}）。") +
-                            skipped + (undecided.Length == 0 ? string.Empty : $"{string.Join("・", undecided)}の履帯は作りません（理由は手順 6 の「履帯」）。");
+            return "履帯のクリップ：" +
+                   (created.Length == 0 ? "新しく作りません。" : $"作って割り当てます（{string.Join("、", created.Select(System.IO.Path.GetFileName))}）。") +
+                   skipped + (undecided.Length == 0 ? string.Empty : $"{string.Join("・", undecided)}の履帯は作りません（理由は手順 6 の「履帯」）。");
         }
 
         /// <summary>下の帯の、出力・配置・生成の行。設定の診断とは別に出す。</summary>
