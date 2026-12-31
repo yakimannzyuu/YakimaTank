@@ -23,6 +23,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private readonly Dictionary<string, (IReadOnlyList<YakimaTankPartInfo> Parts, string Note)> _toAdd =
             new Dictionary<string, (IReadOnlyList<YakimaTankPartInfo> Parts, string Note)>();
 
+        private readonly Dictionary<string, (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> Options, string Note)> _recommended =
+            new Dictionary<string, (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> Options, string Note)>();
+
         // 確かめているだけの部位。割り当てるまで設定には書かない。
         private string _checkField;
         private Transform _checked;
@@ -164,7 +167,47 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             DrawRowDiagnostics(field);
+            DrawRecommendation(field);
             DrawCheck(field, model);
+        }
+
+        /// <summary>空の欄に薦める部位と理由。押したときだけ入れる。</summary>
+        private void DrawRecommendation(string field)
+        {
+            // 描く途中で欄が埋まっても行数が変わらないよう、Layout で決めた内容を使う。
+            if (Event.current.type == EventType.Layout || !_recommended.ContainsKey(field))
+            {
+                _recommended[field] = YakimaTankPartFields.CurrentId(settings, field) == 0 ? _parts.Recommend(field, settings) : (new (YakimaTankPartInfo, string)[0], null);
+            }
+
+            (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> options, string note) = _recommended[field];
+            if (options.Count > 1)
+            {
+                EditorGUILayout.LabelField($"候補が {options.Count} 個あり、1 つに決まりません。理由を比べて選んでください。", EditorStyles.wordWrappedMiniLabel);
+            }
+
+            int shown = Mathf.Min(options.Count, YakimaTankPartCandidates.ShownOptions);
+            for (int index = 0; index < shown; index++)
+            {
+                (YakimaTankPartInfo info, string reason) = options[index];
+                EditorGUILayout.LabelField($"{info.DisplayPath}：{reason}", EditorStyles.wordWrappedMiniLabel);
+                if (GUILayout.Button(new GUIContent($"{(options.Count == 1 ? "推奨" : "候補")}の {info.Part.name} を{YakimaTankFieldLabels.Label(field)}に入れる", info.DisplayPath)))
+                {
+                    AssignParts(settings, field, info.Part);
+                }
+
+                RecordRow(OfferRow(field, index), GUILayoutUtility.GetLastRect());
+            }
+
+            if (options.Count > shown)
+            {
+                note = $"ほかの {options.Count - shown} 個は、欄を押すと出る一覧の「候補」にあります。";
+            }
+
+            if (note != null)
+            {
+                EditorGUILayout.LabelField(note, EditorStyles.wordWrappedMiniLabel);
+            }
         }
 
         /// <summary>× が押されたら true。</summary>
@@ -249,12 +292,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             (IReadOnlyList<YakimaTankPartInfo> candidates, string note) = _toAdd[field];
-            using (new EditorGUI.DisabledScope(candidates.Count == 0))
+            if (candidates.Count > 0)
             {
+                EditorGUILayout.LabelField($"入れる候補（前から順）：{string.Join("、", candidates.Select(info => info.DisplayPath))}", EditorStyles.wordWrappedMiniLabel);
                 if (GUILayout.Button($"候補から{YakimaTankPartCandidates.Text(side)}に {candidates.Count} 個入れる"))
                 {
                     AssignParts(settings, field, candidates.Select(info => info.Part).ToArray());
                 }
+
+                RecordRow(OfferRow(field), GUILayoutUtility.GetLastRect());
             }
 
             if (note != null)
@@ -333,7 +379,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
         private void OpenPicker(Rect rect, string field, Action<Transform> selected)
         {
-            new YakimaTankPartPicker(_parts.For(field, settings), _parts.Parts, selected).Show(rect);
+            new YakimaTankPartPicker(_parts.Choices(field, settings), _parts.Parts, selected).Show(rect);
         }
 
         /// <summary>選んだ部位を、一覧を開いたときの設定に書く。選ぶ間にウィンドウの設定が替わっても、別の設定には書かない。</summary>

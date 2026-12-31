@@ -185,8 +185,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Transform[] turrets = Options(parts, YakimaTankSetupValidator.TurretField, turret);
                 Transform[] barrels = Options(parts, YakimaTankSetupValidator.BarrelField, barrel);
                 var pairs = turrets.SelectMany(t => barrels.Where(b => b != t && b.IsChildOf(t)).Select(b => (Turret: t, Barrel: b))).ToArray();
-                YakimaTankBulkItem turretItem = Single(YakimaTankSetupValidator.TurretField, turret, pairs.Select(pair => pair.Turret), "砲塔の下に砲身がある組");
-                YakimaTankBulkItem barrelItem = Single(YakimaTankSetupValidator.BarrelField, barrel, pairs.Select(pair => pair.Barrel), "砲塔の下に砲身がある組");
+                YakimaTankBulkItem turretItem = Single(parts, YakimaTankSetupValidator.TurretField, turret, pairs.Select(pair => pair.Turret), "砲塔の下に砲身がある組");
+                YakimaTankBulkItem barrelItem = Single(parts, YakimaTankSetupValidator.BarrelField, barrel, pairs.Select(pair => pair.Barrel), "砲塔の下に砲身がある組");
                 turret = turret != null ? turret : turretItem.Parts.FirstOrDefault();
                 barrel = barrel != null ? barrel : barrelItem.Parts.FirstOrDefault();
                 _items.Add(turretItem);
@@ -194,8 +194,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             IEnumerable<Transform> bodies = Options(parts, nameof(Settings.body), Target.body)
-                .Where(body => (turret == null || !body.IsChildOf(turret)) && YakimaTankBounds.TryGetOwnBounds(body, body, out _, turret, barrel));
-            _items.Insert(0, Single(nameof(Settings.body), Target.body, bodies, "砲塔のほかにメッシュを持つ車体"));
+                .Where(body => YakimaTankPartCandidates.IsBody(body, turret, barrel));
+            _items.Insert(0, Single(parts, nameof(Settings.body), Target.body, bodies, "砲塔のほかにメッシュを持つ車体"));
         }
 
         private Transform[] Options(YakimaTankPartCandidates parts, string field, Transform current)
@@ -203,7 +203,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return current != null ? new[] { current } : parts.For(field, Target).Select(info => info.Part).ToArray();
         }
 
-        private YakimaTankBulkItem Single(string field, Transform current, IEnumerable<Transform> options, string condition)
+        /// <summary>一括では入れない欄に、下の部位の欄で選べる物を示す。</summary>
+        private string Advice(YakimaTankPartCandidates parts, string field)
+        {
+            (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> options, string note) = parts.Recommend(field, Target);
+            return options.Count == 0
+                ? note
+                : $"下の部位の欄の{(options.Count == 1 ? "推奨" : $"候補 {options.Count} 個")}から選べます：{string.Join("、", options.Take(YakimaTankPartCandidates.ShownOptions).Select(option => $"{option.Info.DisplayPath}（{option.Reason}）"))}" +
+                  (options.Count > YakimaTankPartCandidates.ShownOptions ? $"、ほか {options.Count - YakimaTankPartCandidates.ShownOptions} 個" : string.Empty);
+        }
+
+        private YakimaTankBulkItem Single(YakimaTankPartCandidates parts, string field, Transform current, IEnumerable<Transform> options, string condition)
         {
             if (current != null)
             {
@@ -224,7 +234,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Field = field,
                 State = YakimaTankBulkState.Choose,
                 Reason = found.Length == 0
-                    ? $"{condition}の候補がありません。階層から選んでください。"
+                    ? $"{condition}の候補がありません。{Advice(parts, field)}"
                     : $"候補が {found.Length} 個あります：{string.Join("、", found.Select(PathOf))}"
             };
         }

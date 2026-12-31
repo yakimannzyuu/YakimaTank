@@ -255,6 +255,111 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 薦める部位と輪の候補はボタンを押したときだけその欄に入り入れた後はボタンが消えUndoで戻る()
+        {
+            Settings settings = NewSettings();
+            settings.modelPrefab = _model;
+            TestWorkspace.Save(settings);
+            string before = EditorJsonUtility.ToJson(settings);
+            WithWindow(settings, (window, _) =>
+            {
+                window.ShowPopup();
+                try
+                {
+                    window.position = new Rect(20f, 20f, 760f, 1100f);
+                    window.Focus();
+                    Show(window, nameof(Settings.body));
+                    Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(nameof(Settings.body))), Is.True);
+                    Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before), "出すだけでは書かない");
+
+                    PressOffer(window, nameof(Settings.body));
+                    Assert.That(settings.body, Is.SameAs(_model.transform.Find("Hull")));
+                    Assert.That(settings.turrets, Is.Empty);
+                    Assert.That(settings.leftWheels, Is.Empty);
+                    Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(nameof(Settings.body))), Is.False);
+
+                    Undo.PerformUndo();
+                    Assert.That(settings.body == null, Is.True);
+
+                    Transform[] wheels = new YakimaTankPartCandidates(_model, Vector3.zero).ToAdd(nameof(Settings.leftWheels), settings).Parts.Select(info => info.Part).ToArray();
+                    Show(window, nameof(Settings.leftWheels));
+                    PressOffer(window, nameof(Settings.leftWheels));
+                    Assert.That(settings.leftWheels, Is.EqualTo(wheels).And.Not.Empty);
+                    Assert.That(settings.rightWheels, Is.Empty);
+                    Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(nameof(Settings.leftWheels))), Is.False, "入れる物がなければボタンを出さない");
+                    Undo.PerformUndo();
+                    Assert.That(settings.leftWheels, Is.Empty);
+
+                    Show(window, YakimaTankSetupValidator.TurretField);
+                    PressOffer(window, YakimaTankSetupValidator.TurretField);
+                    Assert.That(settings.turrets, Has.Length.EqualTo(1), "砲塔が 0 組でも、押せば 1 組目を作る");
+                    Assert.That(settings.turrets[0].turret, Is.SameAs(_model.transform.Find(TestWorkspace.TurretPath)));
+                    Assert.That(settings.turrets[0].barrel == null, Is.True);
+                }
+                finally
+                {
+                    GUIUtility.keyboardControl = 0;
+                    window.Close();
+                }
+            });
+        }
+
+        [Test]
+        public void 候補が多ければ5個までボタンを出し押したボタンの部位だけが入る()
+        {
+            TestWorkspace.EditModel(_model, root =>
+            {
+                for (int number = 0; number < 6; number++)
+                {
+                    Object.Instantiate(root.Find("Left").GetChild(0), root).name = "BodyPart" + number;
+                }
+            });
+            Settings settings = NewSettings();
+            settings.modelPrefab = _model;
+            var options = new YakimaTankPartCandidates(_model, Vector3.zero).Recommend(nameof(Settings.body), settings).Options;
+            Assert.That(options.Count, Is.EqualTo(7), "前提");
+            WithWindow(settings, (window, _) =>
+            {
+                window.ShowPopup();
+                try
+                {
+                    window.position = new Rect(20f, 20f, 760f, 1100f);
+                    window.Focus();
+                    Show(window, nameof(Settings.body));
+                    Assert.That(Enumerable.Range(0, 7).Select(index => window.IsRowVisible(YakimaTankSetupWindow.OfferRow(nameof(Settings.body), index))),
+                        Is.EqualTo(new[] { true, true, true, true, true, false, false }));
+
+                    PressOffer(window, nameof(Settings.body), 2);
+                    Assert.That(settings.body, Is.SameAs(options[2].Info.Part));
+                }
+                finally
+                {
+                    GUIUtility.keyboardControl = 0;
+                    window.Close();
+                }
+            });
+        }
+
+        private static void Show(YakimaTankSetupWindow window, string field)
+        {
+            window.GoTo(field);
+            for (int count = 0; count < 2; count++)
+            {
+                window.SendEvent(new Event { type = EventType.Layout });
+                window.SendEvent(new Event { type = EventType.Repaint });
+            }
+        }
+
+        private static void PressOffer(YakimaTankSetupWindow window, string field, int index = 0)
+        {
+            Vector2 point = window.PointOf(YakimaTankSetupWindow.OfferRow(field, index));
+            window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = point });
+            window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = point });
+            window.SendEvent(new Event { type = EventType.Layout });
+            window.SendEvent(new Event { type = EventType.Repaint });
+        }
+
+        [Test]
         public void 今のモデルにない部位となくなった欄へは書かず理由を返す()
         {
             Settings settings = _workspace.CreateSettings(_model);

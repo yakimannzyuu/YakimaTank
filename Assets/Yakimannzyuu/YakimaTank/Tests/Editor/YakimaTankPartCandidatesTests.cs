@@ -229,6 +229,185 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 輪を全部入れた後は輪の中の部位を一部として説明しなければ何も言わず候補が初めからなければ理由を示す()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform wheel = root.Find("Left").GetChild(0);
+                wheel.name = "WheelA";
+                Object.Instantiate(wheel, wheel).name = "WheelTire";
+            });
+            Settings settings = ModelOnly(model);
+            settings.leftWheels = TestWorkspace.Children(model.transform.Find("Left"));
+            settings.rightWheels = TestWorkspace.Children(model.transform.Find("Right"));
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            (IReadOnlyList<YakimaTankPartInfo> parts, string note) = candidates.ToAdd(LeftWheels, settings);
+            Assert.That(parts, Is.Empty);
+            Assert.That(note, Does.Contain("1 個").And.Contain("Left/WheelA/WheelTire").And.Contain("一部").And.Contain("leftWheels[0]"));
+
+            (parts, note) = candidates.ToAdd(RightWheels, settings);
+            Assert.That(parts, Is.Empty);
+            Assert.That(note, Is.Null, "全部入れた列には何も出さない");
+
+            (parts, note) = candidates.ToAdd(nameof(Settings.leftExtraWheels), settings);
+            Assert.That(parts, Is.Empty);
+            Assert.That(note, Does.Contain("回すだけの輪").And.Contain("左"));
+        }
+
+        [Test]
+        public void 名前で決まる車体と砲塔と砲身は理由つきで1つずつ薦め砲身は砲塔を選んでから薦める()
+        {
+            GameObject model = _workspace.CreateModel();
+            Settings settings = ModelOnly(model);
+            string json = EditorJsonUtility.ToJson(settings);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            Assert.That(Recommended(candidates, nameof(Settings.body), settings), Is.EqualTo(new[] { "Hull" }));
+            Assert.That(Recommended(candidates, YakimaTankSetupValidator.TurretField, settings), Is.EqualTo(new[] { TestWorkspace.TurretPath }));
+            (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> options, string note) = candidates.Recommend(YakimaTankSetupValidator.BarrelField, settings);
+            Assert.That(options, Is.Empty);
+            Assert.That(note, Does.Contain("先に").And.Contain("砲塔"));
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(json), "薦めるだけでは書かない");
+
+            settings.turrets = TestWorkspace.Turret(model.transform.Find(TestWorkspace.TurretPath), null);
+            Assert.That(Recommended(candidates, YakimaTankSetupValidator.BarrelField, settings), Is.EqualTo(new[] { TestWorkspace.BarrelPath }));
+            Assert.That(candidates.Recommend(YakimaTankSetupValidator.BarrelField, settings).Options[0].Reason, Does.Contain("名前が「砲身」"));
+            Assert.That(Recommended(candidates, YakimaTankSetupValidator.MuzzleField, settings), Is.Empty);
+        }
+
+        [Test]
+        public void 名前が合っても砲塔と砲身の親子に合わない部位は薦めず合わない理由を示す()
+        {
+            GameObject model = _workspace.CreateModel();
+            Settings settings = ModelOnly(model);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            settings.turrets = TestWorkspace.Turret(null, model.transform.Find("Left").GetChild(0));
+            (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> options, string note) = candidates.Recommend(YakimaTankSetupValidator.TurretField, settings);
+            Assert.That(options, Is.Empty);
+            Assert.That(note, Does.Contain(TestWorkspace.TurretPath).And.Contain("砲身が下にありません"));
+
+            settings.turrets = TestWorkspace.Turret(model.transform, null);
+            (options, note) = candidates.Recommend(nameof(Settings.body), settings);
+            Assert.That(options, Is.Empty);
+            Assert.That(note, Does.Contain("Hull").And.Contain("砲塔の中"));
+        }
+
+        [Test]
+        public void 名前で砲身が決まらなければ砲塔の下で前へ長くいちばん前まで伸びる部位だけを薦める()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform turret = root.Find(TestWorkspace.TurretPath);
+                Transform tube = turret.Find("Barrel");
+                tube.name = "Tube01";
+                Transform antenna = Object.Instantiate(tube, turret);
+                antenna.name = "Antenna";
+                antenna.localPosition = new Vector3(0f, 2f, 0f);
+                antenna.localScale = new Vector3(0.05f, 4f, 0.05f);
+                Transform coaxial = Object.Instantiate(tube, turret);
+                coaxial.name = "Coaxial";
+                coaxial.localPosition = new Vector3(0.2f, 0f, 0.8f);
+                coaxial.localScale = new Vector3(0.05f, 0.1f, 0.6f);
+                Object.Instantiate(tube, root).name = "GunRack";
+            });
+            Settings settings = ModelOnly(model);
+            settings.turrets = TestWorkspace.Turret(model.transform.Find(TestWorkspace.TurretPath), null);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+            Assert.That(Paths(candidates, YakimaTankSetupValidator.BarrelField, settings), Is.EqualTo(new[] { "GunRack" }), "前提：名前が合うのは砲塔の外だけ");
+
+            Assert.That(Recommended(candidates, YakimaTankSetupValidator.BarrelField, settings), Is.EqualTo(new[] { "Hull/Turret/Tube01" }));
+            Assert.That(candidates.Recommend(YakimaTankSetupValidator.BarrelField, settings).Options[0].Reason, Does.Contain("前"));
+
+            // 残るのは、上へ長いアンテナと、砲塔の外の名前の合う部位だけ。
+            model = TestWorkspace.EditModel(model, root =>
+            {
+                Object.DestroyImmediate(root.Find("Hull/Turret/Tube01").gameObject);
+                Object.DestroyImmediate(root.Find("Hull/Turret/Coaxial").gameObject);
+            });
+            candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+            (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> options, string note) = candidates.Recommend(YakimaTankSetupValidator.BarrelField, settings);
+            Assert.That(options, Is.Empty);
+            Assert.That(note, Does.Contain("砲身と分かる部位がありません"));
+        }
+
+        [Test]
+        public void 砲塔の下に名前の合う砲身があっても使えなければそのパスと理由を示す()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform turret = root.Find(TestWorkspace.TurretPath);
+                Object.DestroyImmediate(turret.Find("Barrel").gameObject);
+                Add(turret, "Gun", Vector3.zero);
+            });
+            Settings settings = ModelOnly(model);
+            settings.turrets = TestWorkspace.Turret(model.transform.Find(TestWorkspace.TurretPath), null);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            Assert.That(candidates.Recommend(YakimaTankSetupValidator.BarrelField, settings).Note, Does.Contain("Hull/Turret/Gun").And.Contain("メッシュも砲口の印も"));
+
+            settings.FirstTurret.muzzle = model.transform.Find("Hull/Turret/Gun");
+            Assert.That(candidates.Recommend(YakimaTankSetupValidator.BarrelField, settings).Note, Does.Contain("turrets[0].muzzle"));
+        }
+
+        [Test]
+        public void 砲塔が1つに決まらなくても砲塔の中の部位は車体に薦めない()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform turret = root.Find(TestWorkspace.TurretPath);
+                Transform second = Object.Instantiate(turret, root.Find("Hull"));
+                second.name = "SubTurret";
+                Object.Instantiate(root.Find("Left").GetChild(0), second).name = "CrewBody";
+            });
+            Settings settings = ModelOnly(model);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+            Assert.That(Recommended(candidates, YakimaTankSetupValidator.TurretField, settings), Has.Length.EqualTo(2), "前提");
+            Assert.That(YakimaTankPartCandidates.KindOf("CrewBody"), Is.EqualTo(YakimaTankPartKind.Body), "前提");
+
+            Assert.That(Recommended(candidates, nameof(Settings.body), settings), Is.EqualTo(new[] { "Hull" }));
+        }
+
+        [Test]
+        public void 砲身が1つに決まらなければ根拠の多い順にすべてを理由つきで並べる()
+        {
+            GameObject model = TestWorkspace.EditModel(_workspace.CreateModel(), root =>
+            {
+                Transform turret = root.Find(TestWorkspace.TurretPath);
+                Transform mount = Add(turret, "Mount", Vector3.zero);
+                turret.Find("Barrel").SetParent(mount, true);
+                mount.Find("Barrel").name = "Tube01";
+                Add(mount, "MuzzlePoint", new Vector3(0f, 0f, 1.75f));
+            });
+            Settings settings = ModelOnly(model);
+            settings.turrets = TestWorkspace.Turret(model.transform.Find(TestWorkspace.TurretPath), null);
+
+            var options = new YakimaTankPartCandidates(model, Vector3.zero).Recommend(YakimaTankSetupValidator.BarrelField, settings).Options;
+
+            Assert.That(options.Select(option => option.Info.Path), Is.EqualTo(new[] { "Hull/Turret/Mount", "Hull/Turret/Mount/Tube01" }));
+            Assert.That(options[0].Reason, Does.Contain("MuzzlePoint"));
+            Assert.That(options.Select(option => option.Reason), Is.All.Not.Empty);
+        }
+
+        [Test]
+        public void ボーンで回すモデルは砲口の印を根拠に砲塔と砲身のボーンを薦め根拠がなければ理由を示す()
+        {
+            GameObject model = _workspace.CreateRiggedModel();
+            Settings settings = ModelOnly(model);
+            var candidates = new YakimaTankPartCandidates(model, Vector3.zero);
+
+            Assert.That(Recommended(candidates, YakimaTankSetupValidator.TurretField, settings), Is.EqualTo(new[] { "Armature/TurretPivot" }), "砲身の付かないメッシュは薦めない");
+            settings.turrets = TestWorkspace.Turret(model.transform.Find("Armature/TurretPivot"), null);
+            Assert.That(Recommended(candidates, YakimaTankSetupValidator.BarrelField, settings), Is.EqualTo(new[] { "Armature/TurretPivot/GunPivot" }));
+
+            settings.turrets = TestWorkspace.Turret(model.transform.Find("TurretMesh"), null);
+            (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> options, string note) = candidates.Recommend(YakimaTankSetupValidator.BarrelField, settings);
+            Assert.That(options, Is.Empty);
+            Assert.That(note, Does.Contain("階層から"));
+        }
+
+        [Test]
         public void 砲塔の候補にはほかの組に入っている部位を出さず砲口の候補は名前から出さない()
         {
             GameObject model = _workspace.CreateModel();
@@ -353,6 +532,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         private static YakimaTankPartInfo Info(YakimaTankPartCandidates candidates, GameObject model, string path)
         {
             return candidates.Find(model.transform.Find(path));
+        }
+
+        private static string[] Recommended(YakimaTankPartCandidates candidates, string field, Settings settings)
+        {
+            return candidates.Recommend(field, settings).Options.Select(option => option.Info.Path).ToArray();
         }
 
         private static string[] Paths(YakimaTankPartCandidates candidates, string field, Settings settings)
