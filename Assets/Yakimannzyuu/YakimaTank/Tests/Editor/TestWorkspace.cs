@@ -440,6 +440,22 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             return settings;
         }
 
+        /// <summary><see cref="CreateBoneWheelModel"/> の対応を全部埋めた設定。半径は 0（自動）のまま。</summary>
+        public YakimaTankSetupSettingsV0_8 CreateBoneWheelSettings(GameObject model, string name = "BoneSettings")
+        {
+            Transform[] RoadWheels(string parent) => System.Array.FindAll(Children(model.transform.Find(parent)), wheel => wheel.name.StartsWith("Wheel."));
+
+            var settings = ScriptableObject.CreateInstance<YakimaTankSetupSettingsV0_8>();
+            settings.modelPrefab = model;
+            settings.body = model.transform.Find("Hull");
+            settings.leftWheels = RoadWheels(LeftWheelsRootPath);
+            settings.rightWheels = RoadWheels(RightWheelsRootPath);
+            settings.turrets = Turret(model.transform.Find(TurretPath), model.transform.Find(BarrelPath));
+            settings.outputPrefabPath = OutputPath;
+            AssetDatabase.CreateAsset(settings, Folder + "/" + name + ".asset");
+            return settings;
+        }
+
         /// <summary>砲塔 1 組（砲口は空）の砲塔のリスト。</summary>
         public static YakimaTankTurretEntry[] Turret(Transform turret, Transform barrel)
         {

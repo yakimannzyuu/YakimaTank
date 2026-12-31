@@ -167,6 +167,13 @@ namespace Yakimannzyuu.YakimaTank.Editor
             bool manyTurrets = field == nameof(Settings.turrets) && (settings.turrets?.Length ?? 0) > 1;
             if (!manyTurrets && YakimaTankFieldLabels.TryLocate(new SerializedObject(settings), field, out YakimaTankSetupStep step, out _))
             {
+                // 半径の欄は手順 1 にもある。半径を求められない転輪を選んだその場で直せるよう、診断は手順 1 に数える。
+                // 手順 1 の欄は元のモデルを選ぶまで出ないので、その間は手順 2 のまま。
+                if (field == nameof(Settings.wheelRadius) && settings.modelPrefab != null)
+                {
+                    step = YakimaTankSetupStep.Model;
+                }
+
                 return new YakimaTankDiagnosticTarget(step, field == nameof(Settings.turrets) ? YakimaTankSetupValidator.TurretField : field);
             }
 

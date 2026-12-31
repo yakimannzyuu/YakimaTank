@@ -49,7 +49,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        /// <summary>行の下に、その欄の診断を出す。</summary>
+        /// <summary>行の下に、その欄の診断を出す。転輪の半径の診断は手順 1 に数えるが、欄が同じなので手順 2 の行の下にも出す。</summary>
         private void DrawRowDiagnostics(string row)
         {
             foreach (YakimaTankDiagnosticEntry entry in _diagnostics.Where(entry => entry.Rows.Contains(row)))
@@ -151,23 +151,25 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private static string FirstError(IReadOnlyList<YakimaTankDiagnosticEntry> entries)
+        /// <summary>最初の Error の 1 行目。2 行目からの対象の一覧まで出すと、下の帯が手順の中身を押し出す（全文は行の下と手順 8）。</summary>
+        internal static string FirstError(IReadOnlyList<YakimaTankDiagnosticEntry> entries)
         {
             SetupDiagnostic first = entries.First(entry => entry.IsError).Diagnostic;
-            return string.IsNullOrEmpty(first.Field) ? first.Message : $"{YakimaTankFieldLabels.Label(first.Field)}：{first.Message}";
+            string message = first.Message.Split('\n')[0];
+            return string.IsNullOrEmpty(first.Field) ? message : $"{YakimaTankFieldLabels.Label(first.Field)}：{message}";
         }
 
         /// <summary>診断の欄がある手順を開き、行に印を付ける。行き先は、診断を作ったときでなく今の設定で決め直す。</summary>
         internal void GoTo(YakimaTankDiagnosticEntry entry, YakimaTankDiagnosticPlace place)
         {
             YakimaTankDiagnosticTarget target = YakimaTankDiagnosticNavigation.Resolve(settings, entry.Diagnostic, place);
+            _messages.Clear();
             if (YakimaTankFieldLabels.StepOf(target.Row) != null)
             {
-                GoTo(target.Row);
+                OpenRow(target.Step, target.Row);
                 return;
             }
 
-            _messages.Clear();
             _rebindMatchesOpen = true;
             SelectStep(target.Step);
             Mark(target.Row);

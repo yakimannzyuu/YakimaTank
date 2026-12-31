@@ -635,6 +635,25 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void メッシュのない転輪が左右に何個あっても半径のErrorは1件で対象をすべて示し半径を1回決めれば消える()
+        {
+            YakimaTankSetupSettingsV0_8 settings = _workspace.CreateBoneWheelSettings(_workspace.CreateBoneWheelModel());
+
+            SetupDiagnostic error = YakimaTankSetupValidator.Validate(settings).Single();
+
+            Assert.That(error.Severity, Is.EqualTo(SetupSeverity.Error));
+            Assert.That(error.Field, Is.EqualTo(nameof(settings.wheelRadius)));
+            Assert.That(error.Message, Does.Contain("6 個").And.Contain("左 3 個").And.Contain("右 3 個"));
+            foreach (Transform wheel in settings.leftWheels.Concat(settings.rightWheels))
+            {
+                Assert.That(error.Message, Does.Contain(YakimaTankModelPaths.GetPath(wheel, settings.modelPrefab.transform)));
+            }
+
+            settings.wheelRadius = TestWorkspace.WheelRadius;
+            Assert.That(YakimaTankSetupValidator.Validate(settings), Is.Empty);
+        }
+
+        [Test]
         public void 左右の転輪の数が違えばWarningになるが生成は止めない()
         {
             YakimaTankSetupSettingsV0_8 settings = _workspace.CreateSettings(_model);

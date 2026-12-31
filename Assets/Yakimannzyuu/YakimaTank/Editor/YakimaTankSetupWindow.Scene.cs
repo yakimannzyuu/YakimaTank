@@ -23,6 +23,11 @@ namespace Yakimannzyuu.YakimaTank.Editor
         // 直前に描いた行。位置は、中身のスクロール領域の中の座標。
         private readonly List<(string Row, Rect Rect)> _rows = new List<(string, Rect)>();
         private Rect _contentView;
+        private float _labelWidth;
+
+        // 次に描いた後でフォーカスする行と、名前を押している行。
+        [NonSerialized] private string _focusRow;
+        [NonSerialized] private (string Row, Vector2 Mouse) _pressedLabel;
 
         [NonSerialized] private string _selectedRow;
         [NonSerialized] private string _hoverRow;
@@ -417,6 +422,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (Event.current.type == EventType.Repaint)
             {
                 _contentView = GUILayoutUtility.GetLastRect();
+                FocusPendingRow();
                 TrackFocus();
                 UpdateSceneLines();
             }
@@ -433,6 +439,27 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     SelectRow(row);
                 }
+
+                _pressedLabel = (current.button == 0 ? RowAt(current.mousePosition, true) : null, current.mousePosition);
+            }
+            else if (current.type == EventType.MouseDrag)
+            {
+                // 数値の名前は、引くと値が変わる。元の位置へ戻してから離しても、入力は始めない。
+                if ((current.mousePosition - _pressedLabel.Mouse).sqrMagnitude > 16f)
+                {
+                    _pressedLabel = default;
+                }
+            }
+            else if (current.type == EventType.MouseUp)
+            {
+                // 押したときに入力を始めると名前を引けなくなるので、動かさずに離したときだけにする。
+                if (_pressedLabel.Row != null)
+                {
+                    _focusRow = _pressedLabel.Row;
+                    Repaint();
+                }
+
+                _pressedLabel = default;
             }
             else if (current.type == EventType.MouseMove || current.type == EventType.MouseLeaveWindow)
             {
@@ -445,7 +472,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
-        private string RowAt(Vector2 mouse)
+        /// <summary>その位置の行。onLabel なら、行の名前の上だけ（狭い幅の x・y・z の欄は名前の下の段に並ぶので、1 段目だけを見る）。</summary>
+        private string RowAt(Vector2 mouse, bool onLabel = false)
         {
             if (!_contentView.Contains(mouse))
             {
@@ -453,7 +481,45 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
 
             Vector2 point = mouse - _contentView.position + scroll;
-            return _rows.FirstOrDefault(row => row.Rect.Contains(point)).Row;
+            return _rows.FirstOrDefault(row => (onLabel ? new Rect(row.Rect.position, new Vector2(_labelWidth, EditorGUIUtility.singleLineHeight)) : row.Rect).Contains(point)).Row;
+        }
+
+        /// <summary>
+        /// 移った行か、名前を押した行の欄にフォーカスする。名前を付けた部品を描き終えてからでないと、Unity が部品を見つけられない。
+        /// 描いた後は必ず予約を消す。残すと、後で同じ行が出たときに、入力中のほかの欄からフォーカスを奪う。
+        /// </summary>
+        private void FocusPendingRow()
+        {
+            string row = _focusRow;
+            _focusRow = null;
+
+            if (row == null)
+            {
+                return;
+            }
+
+            SerializedProperty property = new SerializedObject(settings).FindProperty(row);
+            bool isText = property != null && (property.propertyType == SerializedPropertyType.Float ||
+                                               property.propertyType == SerializedPropertyType.String ||
+                                               property.propertyType == SerializedPropertyType.Vector3);
+
+            // 候補・診断の一覧の行には入力欄がなく、輪の列の見出しにはキーボードで選べる部品がない（「＋」と「…」は IMGUI の仕様でフォーカスを受けない）。
+            bool isHeading = property != null && property.isArray && !isText;
+            if (isHeading || YakimaTankFieldLabels.StepOf(row) == null || (EditorApplication.isPlayingOrWillChangePlaymode && !ShowsPlay))
+            {
+                // 前の手順の部品の番号が残ると、同じ番号になった別の欄が選ばれる。名前を押しただけのときは、入力中の欄をそのまま残す。
+                if (row == _marked)
+                {
+                    GUIUtility.keyboardControl = 0;
+                    EditorGUIUtility.editingTextField = false;
+                }
+
+                return;
+            }
+
+            GUI.FocusControl(row);
+            EditorGUIUtility.editingTextField = isText;
+            Repaint();
         }
 
         /// <summary>線を強調する欄を選ぶ。null なら、見えている欄の線を控えめに出す。</summary>
@@ -477,11 +543,15 @@ namespace Yakimannzyuu.YakimaTank.Editor
             return row != null && _rows.Any(item => item.Row == row && IsVisible(item.Rect));
         }
 
-        /// <summary>行の中央の、画面の中の座標（テストが、押す所とマウスを置く所に使う）。</summary>
-        internal Vector2 PointOf(string row)
+        /// <summary>行の中央か、行の名前の上の、画面の中の座標（テストが、押す所とマウスを置く所に使う）。</summary>
+        internal Vector2 PointOf(string row, bool onLabel = false)
         {
-            return _rows.First(item => item.Row == row).Rect.center - scroll + _contentView.position;
+            Rect rect = _rows.First(item => item.Row == row).Rect;
+            return (onLabel ? rect.position + new Vector2(30f, 8f) : rect.center) - scroll + _contentView.position;
         }
+
+        /// <summary>フォーカスのある欄の行。なければ空。</summary>
+        internal string FocusedRow => _focusedName;
 
         private bool IsVisible(Rect rect)
         {
@@ -491,7 +561,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>キーボードで移った欄も、押した欄と同じく選ぶ。</summary>
         private void TrackFocus()
         {
-            string name = GUI.GetNameOfFocusedControl() ?? string.Empty;
+            string name = (GUI.GetNameOfFocusedControl() ?? string.Empty).Split(AxisMark)[0];
             if (name == _focusedName)
             {
                 return;

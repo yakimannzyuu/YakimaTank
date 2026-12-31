@@ -309,18 +309,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
             if (settings.wheelRadius <= 0f)
             {
-                foreach ((string field, Transform[] wheels) in new[] { (nameof(settings.leftWheels), left), (nameof(settings.rightWheels), right) })
-                {
-                    for (int index = 0; index < wheels.Length; index++)
-                    {
-                        Transform wheel = wheels[index];
-                        if (BelongsTo(wheel, model, modelPath) && !YakimaTankBounds.HasMesh(wheel))
-                        {
-                            error(nameof(settings.wheelRadius), $"転輪にメッシュがないので半径を求められません: {YakimaTankModelPaths.GetPath(wheel, model.transform)}。半径を指定してください。",
-                                YakimaTankDiagnosticPlace.Of(nameof(settings.wheelRadius)), At(field, index));
-                        }
-                    }
-                }
+                ValidateMeshlessWheels(left, right, model, modelPath, error, At);
             }
 
             if (first != null && turret == null)
@@ -421,6 +410,42 @@ namespace Yakimannzyuu.YakimaTank.Editor
                                         "親か、中の輪のどちらかを外してください。",
                         new[] { parent }.Concat(inner).Select(item => at(item.Field, item.Index)).ToArray());
                 }
+            }
+        }
+
+        /// <summary>
+        /// 半径を求められない転輪。半径は全部の転輪で 1 つの値なので、輪の数だけ並べず 1 件にまとめる。
+        /// 輪の行は、その側に 1 個だけならその要素、2 個以上なら列の見出しを指す。同じ文を輪の数だけ並べないため。
+        /// </summary>
+        private static void ValidateMeshlessWheels(Transform[] left, Transform[] right, GameObject model, string modelPath, Report error,
+            Func<string, int, YakimaTankDiagnosticPlace> at)
+        {
+            var places = new List<YakimaTankDiagnosticPlace> { YakimaTankDiagnosticPlace.Of(nameof(YakimaTankSetupSettingsV0_8.wheelRadius)) };
+            var sides = new List<string>();
+            int count = 0;
+            foreach ((string field, string side, Transform[] wheels) in new[]
+                     {
+                         (nameof(YakimaTankSetupSettingsV0_8.leftWheels), "左", left),
+                         (nameof(YakimaTankSetupSettingsV0_8.rightWheels), "右", right)
+                     })
+            {
+                int[] meshless = Enumerable.Range(0, wheels.Length)
+                    .Where(index => BelongsTo(wheels[index], model, modelPath) && !YakimaTankBounds.HasMesh(wheels[index])).ToArray();
+                if (meshless.Length == 0)
+                {
+                    continue;
+                }
+
+                count += meshless.Length;
+                sides.Add($"{side} {meshless.Length} 個（{string.Join("、", meshless.Select(index => YakimaTankModelPaths.GetPath(wheels[index], model.transform)))}）");
+                places.Add(meshless.Length == 1 ? at(field, meshless[0]) : YakimaTankDiagnosticPlace.Of(field));
+            }
+
+            if (count > 0)
+            {
+                error(nameof(YakimaTankSetupSettingsV0_8.wheelRadius),
+                    $"転輪 {count} 個にメッシュがないので、半径を求められません。「転輪の半径」を入れてください（1 つの値を、左右のすべての転輪に使います）。\n対象：{string.Join("、", sides)}",
+                    places.ToArray());
             }
         }
 
