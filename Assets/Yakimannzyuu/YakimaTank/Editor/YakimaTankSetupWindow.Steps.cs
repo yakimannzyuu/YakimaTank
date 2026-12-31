@@ -13,6 +13,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
     public sealed partial class YakimaTankSetupWindow
     {
         private static readonly Color ChangedColor = new Color(0.25f, 0.55f, 0.95f);
+
+        // y・z の欄の名前で、行の名前と軸の番号を分ける印。識別子には使われない文字にする。
+        private const char AxisMark = '#';
         private static readonly HashSet<string> PlayFields = new HashSet<string>(YakimaTankRuntimeValues.AllNames);
 
         private void DrawStep(SerializedObject serialized)
@@ -167,7 +170,8 @@ namespace Yakimannzyuu.YakimaTank.Editor
             float width = (fields.width - gap * 2f) / 3f;
             for (int axis = 0; axis < 3; axis++)
             {
-                GUI.SetNextControlName(name);
+                // 行へ移ったときに必ず x から入力できるよう、行の名前そのものは x だけに付ける。
+                GUI.SetNextControlName(axis == 0 ? name : name + AxisMark + axis);
                 value[axis] = EditorGUI.FloatField(new Rect(fields.x + (width + gap) * axis, fields.y, width, fields.height), "XYZ".Substring(axis, 1), value[axis]);
             }
 

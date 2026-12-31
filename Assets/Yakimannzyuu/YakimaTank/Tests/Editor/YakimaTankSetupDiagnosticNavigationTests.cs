@@ -213,9 +213,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(StepOf(window), Is.EqualTo(Step.Model));
                 Assert.That(window.FocusedRow, Is.EqualTo("wheelRadius"));
 
-                Type(window, "0.4");
+                Assert.That(YakimaTankSetupWindow.FirstError(window.Diagnostics), Does.Contain("6 個").And.Not.Contain("Wheel.001"), "下の帯には対象の一覧を出さない");
 
-                Assert.That(settings.wheelRadius, Is.EqualTo(0.4f));
+                Type(window, "0.45");
+
+                Assert.That(settings.wheelRadius, Is.EqualTo(0.45f));
                 Assert.That(window.FocusedRow, Is.EqualTo("wheelRadius"), "Error が消えて下の行が減っても、入力中の欄から外れない");
                 Assert.That(window.CanGenerate, Is.True);
 
@@ -260,8 +262,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 入力欄のない見出しへ移ったときは印だけを付ける()
+        public void 入力欄のない見出しと一覧の行へ移ったときは印だけを付ける()
         {
+            _settings.driveType = YakimaTankDriveType.TrackDirect;
             WithShownWindow(_settings, window =>
             {
                 window.GoTo("mass");
@@ -270,6 +273,14 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Draw(window);
 
                 Assert.That(window.Marked, Is.EqualTo("leftWheels"));
+                Assert.That(window.FocusedRow, Is.Empty);
+
+                window.GoTo("mass");
+                Draw(window);
+                window.GoTo(window.Diagnostics[0], window.Diagnostics[0].Places[0]);
+                Draw(window);
+
+                Assert.That(window.Marked, Is.EqualTo("list:driveType"));
                 Assert.That(window.FocusedRow, Is.Empty);
             });
         }
@@ -289,7 +300,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                 Assert.That(window.FocusedRow, Is.Not.EqualTo(row), "前提");
 
                 Vector2 label = window.PointOf(row, true);
-                Press(window, label, label);
+                Press(window, label);
                 Assert.That(window.FocusedRow, Is.EqualTo(row));
                 if (row == "wheelRadius" || row == "mass")
                 {
@@ -300,15 +311,47 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
-        public void 項目の名前を引いて値を動かしたときは文字の入力を始めない()
+        public void 項目の名前を引いて値を動かしたときは文字の入力を始めない([Values] bool back)
         {
+            float mass = _settings.mass;
             WithShownWindow(_settings, window =>
             {
                 window.GoTo("driveTorque");
                 Draw(window);
                 Vector2 label = window.PointOf("mass", true);
-                Press(window, label, label + Vector2.right * 30f);
-                Assert.That(EditorGUIUtility.editingTextField, Is.False, "名前を引いて値を変える操作と両立する");
+                Vector2 far = label + Vector2.right * 30f;
+                window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = label });
+                window.SendEvent(new Event { type = EventType.MouseDrag, mousePosition = far, delta = far - label });
+                window.SendEvent(new Event { type = EventType.MouseDrag, mousePosition = far + Vector2.right * 30f, delta = Vector2.right * 30f });
+                Draw(window);
+                Assert.That(_settings.mass, Is.Not.EqualTo(mass), "名前を引いて値を変えられる");
+
+                window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = back ? label : far });
+                Draw(window);
+                Assert.That(EditorGUIUtility.editingTextField, Is.False);
+            });
+        }
+
+        [TestCase(760f)]
+        [TestCase(340f)]
+        public void 向きや重心の行へ移るか名前を押すとxの欄から入力でき狭い幅でもyとzは変わらない(float width)
+        {
+            _settings.centerOfMassOffset = new Vector3(1f, 2f, 3f);
+            WithShownWindow(_settings, window =>
+            {
+                window.position = new Rect(20f, 20f, width, 1100f);
+                window.GoTo("centerOfMassOffset");
+                Draw(window);
+                Type(window, "7");
+                Assert.That(_settings.centerOfMassOffset, Is.EqualTo(new Vector3(7f, 2f, 3f)));
+
+                window.GoTo("driveTorque");
+                Draw(window);
+                Draw(window);
+                Vector2 label = window.PointOf("centerOfMassOffset", true);
+                Press(window, label);
+                Type(window, "8");
+                Assert.That(_settings.centerOfMassOffset, Is.EqualTo(new Vector3(8f, 2f, 3f)));
             });
         }
 
@@ -537,15 +580,10 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             window.SendEvent(new Event { type = EventType.Repaint });
         }
 
-        private static void Press(YakimaTankSetupWindow window, Vector2 from, Vector2 to)
+        private static void Press(YakimaTankSetupWindow window, Vector2 point)
         {
-            window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = from });
-            if (from != to)
-            {
-                window.SendEvent(new Event { type = EventType.MouseDrag, mousePosition = to, delta = to - from });
-            }
-
-            window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = to });
+            window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = point });
+            window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = point });
             Draw(window);
         }
 

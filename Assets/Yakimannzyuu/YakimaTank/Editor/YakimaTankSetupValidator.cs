@@ -444,7 +444,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             if (count > 0)
             {
                 error(nameof(YakimaTankSetupSettingsV0_8.wheelRadius),
-                    $"転輪 {count} 個にメッシュがないので、半径を求められません。「転輪の半径」を入れてください（1 つの値を、左右のすべての転輪に使います）。対象：{string.Join("、", sides)}",
+                    $"転輪 {count} 個にメッシュがないので、半径を求められません。「転輪の半径」を入れてください（1 つの値を、左右のすべての転輪に使います）。\n対象：{string.Join("、", sides)}",
                     places.ToArray());
             }
         }

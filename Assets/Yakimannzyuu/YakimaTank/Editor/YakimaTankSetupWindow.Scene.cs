@@ -442,10 +442,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
 
                 _pressedLabel = (current.button == 0 ? RowAt(current.mousePosition, true) : null, current.mousePosition);
             }
+            else if (current.type == EventType.MouseDrag)
+            {
+                // 数値の名前は、引くと値が変わる。元の位置へ戻してから離しても、入力は始めない。
+                if ((current.mousePosition - _pressedLabel.Mouse).sqrMagnitude > 16f)
+                {
+                    _pressedLabel = default;
+                }
+            }
             else if (current.type == EventType.MouseUp)
             {
-                // 数値の名前は、引くと値が変わる。押したときに入力を始めると引けなくなるので、動かさずに離したときだけにする。
-                if (_pressedLabel.Row != null && (current.mousePosition - _pressedLabel.Mouse).sqrMagnitude <= 16f)
+                // 押したときに入力を始めると名前を引けなくなるので、動かさずに離したときだけにする。
+                if (_pressedLabel.Row != null)
                 {
                     _focusRow = _pressedLabel.Row;
                     Repaint();
@@ -485,8 +493,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             string row = _focusRow;
             _focusRow = null;
 
-            // 候補・診断の一覧の行には、入力する欄がない。
-            if (row == null || YakimaTankFieldLabels.StepOf(row) == null || (EditorApplication.isPlayingOrWillChangePlaymode && !ShowsPlay))
+            if (row == null)
             {
                 return;
             }
@@ -496,9 +503,17 @@ namespace Yakimannzyuu.YakimaTank.Editor
                                                property.propertyType == SerializedPropertyType.String ||
                                                property.propertyType == SerializedPropertyType.Vector3);
 
-            // 輪の列の見出しには、キーボードで選べる部品がない（「＋」と「…」は IMGUI の仕様でフォーカスを受けない）。
-            if (property != null && property.isArray && !isText)
+            // 候補・診断の一覧の行には入力欄がなく、輪の列の見出しにはキーボードで選べる部品がない（「＋」と「…」は IMGUI の仕様でフォーカスを受けない）。
+            bool isHeading = property != null && property.isArray && !isText;
+            if (isHeading || YakimaTankFieldLabels.StepOf(row) == null || (EditorApplication.isPlayingOrWillChangePlaymode && !ShowsPlay))
             {
+                // 前の手順の部品の番号が残ると、同じ番号になった別の欄が選ばれる。名前を押しただけのときは、入力中の欄をそのまま残す。
+                if (row == _marked)
+                {
+                    GUIUtility.keyboardControl = 0;
+                    EditorGUIUtility.editingTextField = false;
+                }
+
                 return;
             }
 
@@ -546,7 +561,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         /// <summary>キーボードで移った欄も、押した欄と同じく選ぶ。</summary>
         private void TrackFocus()
         {
-            string name = GUI.GetNameOfFocusedControl() ?? string.Empty;
+            string name = (GUI.GetNameOfFocusedControl() ?? string.Empty).Split(AxisMark)[0];
             if (name == _focusedName)
             {
                 return;
