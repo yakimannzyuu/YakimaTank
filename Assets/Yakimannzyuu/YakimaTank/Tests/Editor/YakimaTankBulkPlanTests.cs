@@ -239,6 +239,31 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 名前で決まらない砲身は一括に入れず薦める部位を理由に出し選んだ後は反映できる()
+        {
+            GameObject model = TestWorkspace.EditModel(UniqueModel(), root => root.Find(TestWorkspace.BarrelPath).name = "Tube01");
+            Settings settings = EmptySettings(model);
+            TestWorkspace.Save(settings);
+
+            YakimaTankBulkPlan plan = Create(settings);
+            Assert.That(plan.Find(YakimaTankSetupValidator.TurretField).State, Is.EqualTo(State.Choose));
+            Assert.That(plan.Find(YakimaTankSetupValidator.TurretField).Reason, Does.Contain(TestWorkspace.TurretPath));
+            Assert.That(plan.Find(YakimaTankSetupValidator.BarrelField).Reason, Does.Contain("先に"));
+            AssertNotWritten(settings, plan, EditorJsonUtility.ToJson(settings));
+
+            Transform turret = model.transform.Find(TestWorkspace.TurretPath);
+            Assert.That(YakimaTankPartFields.Assign(settings, YakimaTankSetupValidator.TurretField, turret), Is.Null);
+            plan = Create(settings);
+            Assert.That(plan.Find(YakimaTankSetupValidator.BarrelField).State, Is.EqualTo(State.Choose), "薦めるだけで、一括には入れない");
+            Assert.That(plan.Find(YakimaTankSetupValidator.BarrelField).Reason, Does.Contain("Hull/Turret/Tube01"));
+            Assert.That(plan.CanApply, Is.False);
+
+            Assert.That(YakimaTankPartFields.Assign(settings, YakimaTankSetupValidator.BarrelField, turret.Find("Tube01")), Is.Null);
+            Assert.That(YakimaTankBulkPlan.Apply(Create(settings)), Is.Null);
+            Assert.That(YakimaTankSetupValidator.HasErrors(YakimaTankSetupValidator.Validate(settings)), Is.False);
+        }
+
+        [Test]
         public void 案を見せた後に設定かモデルか出力先が変われば何も書かない()
         {
             GameObject model = UniqueModel();

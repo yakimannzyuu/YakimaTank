@@ -255,6 +255,67 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 薦める部位と輪の候補はボタンを押したときだけその欄に入り入れた後はボタンが消えUndoで戻る()
+        {
+            Settings settings = NewSettings();
+            settings.modelPrefab = _model;
+            TestWorkspace.Save(settings);
+            string before = EditorJsonUtility.ToJson(settings);
+            WithWindow(settings, (window, _) =>
+            {
+                window.ShowPopup();
+                try
+                {
+                    window.position = new Rect(20f, 20f, 760f, 1100f);
+                    window.Focus();
+                    Show(window, nameof(Settings.body));
+                    Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(nameof(Settings.body))), Is.True);
+                    Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before), "出すだけでは書かない");
+
+                    PressOffer(window, nameof(Settings.body));
+                    Assert.That(settings.body, Is.SameAs(_model.transform.Find("Hull")));
+                    Assert.That(settings.turrets, Is.Empty);
+                    Assert.That(settings.leftWheels, Is.Empty);
+                    Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(nameof(Settings.body))), Is.False);
+
+                    Undo.PerformUndo();
+                    Assert.That(settings.body == null, Is.True);
+
+                    Transform[] wheels = new YakimaTankPartCandidates(_model, Vector3.zero).ToAdd(nameof(Settings.leftWheels), settings).Parts.Select(info => info.Part).ToArray();
+                    Show(window, nameof(Settings.leftWheels));
+                    PressOffer(window, nameof(Settings.leftWheels));
+                    Assert.That(settings.leftWheels, Is.EqualTo(wheels).And.Not.Empty);
+                    Assert.That(settings.rightWheels, Is.Empty);
+                    Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(nameof(Settings.leftWheels))), Is.False, "入れる物がなければボタンを出さない");
+                }
+                finally
+                {
+                    GUIUtility.keyboardControl = 0;
+                    window.Close();
+                }
+            });
+        }
+
+        private static void Show(YakimaTankSetupWindow window, string field)
+        {
+            window.GoTo(field);
+            for (int count = 0; count < 2; count++)
+            {
+                window.SendEvent(new Event { type = EventType.Layout });
+                window.SendEvent(new Event { type = EventType.Repaint });
+            }
+        }
+
+        private static void PressOffer(YakimaTankSetupWindow window, string field)
+        {
+            Vector2 point = window.PointOf(YakimaTankSetupWindow.OfferRow(field));
+            window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = point });
+            window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = point });
+            window.SendEvent(new Event { type = EventType.Layout });
+            window.SendEvent(new Event { type = EventType.Repaint });
+        }
+
+        [Test]
         public void 今のモデルにない部位となくなった欄へは書かず理由を返す()
         {
             Settings settings = _workspace.CreateSettings(_model);

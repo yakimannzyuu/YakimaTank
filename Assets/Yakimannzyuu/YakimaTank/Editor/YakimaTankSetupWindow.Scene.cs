@@ -605,6 +605,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 : _rebind?.Items.Where(item => YakimaTankDiagnosticNavigation.RebindRow(item.Field) == row).Select(item => item.Target)
                   ?? _bulk?.Items.Where(item => BulkRow(item.Field) == row).SelectMany(item => item.State == YakimaTankBulkState.Choose ? ChoicesOf(item.Field) : item.Parts)
                   ?? new Transform[0];
+            parts = parts.Concat(OffersOf(row));
             foreach (Transform part in parts.Where(part => part != null))
             {
                 if (!_candidateLines.TryGetValue((row, part), out YakimaTankShapeLine line))
@@ -625,16 +626,29 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             if (!_choices.TryGetValue(field, out Transform[] parts))
             {
-                parts = field == nameof(Settings.outputPrefabPath) ? new Transform[0] : _parts.For(field, settings).Select(info => info.Part).ToArray();
+                parts = field == nameof(Settings.outputPrefabPath) ? new Transform[0] : _parts.Choices(field, settings).Select(info => info.Part).ToArray();
                 _choices.Add(field, parts);
             }
 
             return parts;
         }
 
+        /// <summary>ボタンの行に出している推奨か、まとめて入れる輪。</summary>
+        private IEnumerable<Transform> OffersOf(string row)
+        {
+            return _recommended.Where(item => OfferRow(item.Key) == row).SelectMany(item => item.Value.Options.Select(option => option.Info.Part))
+                .Concat(_toAdd.Where(item => OfferRow(item.Key) == row).SelectMany(item => item.Value.Parts.Select(info => info.Part)));
+        }
+
         private static string BulkRow(string field)
         {
             return "bulk:" + field;
+        }
+
+        /// <summary>まだ入れていない推奨と、まとめて入れる輪のボタンの行。</summary>
+        internal static string OfferRow(string field)
+        {
+            return "offer:" + field;
         }
 
         /// <summary>今の行の並びと選択から、Scene の線を決め直す。形は作り直さない。</summary>
