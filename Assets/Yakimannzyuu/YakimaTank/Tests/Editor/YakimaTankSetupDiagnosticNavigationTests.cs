@@ -524,6 +524,30 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 描いた後にモデルの階層が変わると見せた直し方を書かず次の描画で今の直し方に替わる()
+        {
+            _model = TestWorkspace.AddSiblingMuzzle(_model);
+            _settings.FirstTurret.muzzle = _model.transform.Find(TestWorkspace.GunPath + "/Tip");
+            string before = EditorJsonUtility.ToJson(_settings);
+            WithShownWindow(_settings, window =>
+            {
+                window.GoTo(YakimaTankSetupValidator.MuzzleField);
+                Draw(window);
+                Draw(window);
+                Vector2 parent = window.PointOf(YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.BarrelField));
+                TestWorkspace.EditModel(_model, root => root.Find(TestWorkspace.GunPath + "/Tip").SetParent(root.Find(TestWorkspace.TurretPath), false));
+
+                Press(window, parent);
+
+                Assert.That(EditorJsonUtility.ToJson(_settings), Is.EqualTo(before));
+                Assert.That(window.Messages.Single(), Does.Contain("変わりました"));
+                Draw(window);
+                Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.BarrelField)), Is.False, "選べなくなったボタンが残っている");
+                Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.MuzzleField)), Is.True);
+            });
+        }
+
+        [Test]
         public void 狭い画面でも値を直すと件数と生成の可否が更新され変わらない描画では検証し直さず設定も変えない()
         {
             _settings.mass = 0f;

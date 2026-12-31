@@ -313,10 +313,21 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 砲身の兄弟の砲口は共通の親を砲身にするか砲口を外すと直り見るだけでは書かずUndo1回で戻る(bool parent)
         {
             YakimaTankSetupSettingsV0_8 settings = SiblingMuzzleSettings();
-            Transform barrel = settings.FirstTurret.barrel;
-            Transform muzzle = settings.FirstTurret.muzzle;
             Transform gun = _model.transform.Find(TestWorkspace.GunPath);
             string before = EditorJsonUtility.ToJson(settings);
+            YakimaTankSetupSettingsV0_8 copy = Object.Instantiate(settings);
+            copy.name = settings.name;
+            if (parent)
+            {
+                copy.FirstTurret.barrel = gun;
+            }
+            else
+            {
+                copy.FirstTurret.muzzle = null;
+            }
+
+            string expected = EditorJsonUtility.ToJson(copy);
+            Object.DestroyImmediate(copy);
             Assert.That(ErrorFields(settings), Is.EqualTo(new[] { YakimaTankSetupValidator.MuzzleField }), "前提");
 
             var fixes = YakimaTankMuzzle.Fixes(settings);
@@ -332,8 +343,7 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
             Assert.That(YakimaTankMuzzle.Apply(settings, fixes[parent ? 0 : 1]), Is.Null);
 
-            Assert.That(YakimaTankPartFields.CurrentId(settings, YakimaTankSetupValidator.BarrelField), Is.EqualTo((parent ? gun : barrel).GetInstanceID()));
-            Assert.That(YakimaTankPartFields.CurrentId(settings, YakimaTankSetupValidator.MuzzleField), Is.EqualTo(parent ? muzzle.GetInstanceID() : 0), "外した砲口は、消えた参照でなく未指定");
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(expected), "その 1 欄だけが変わる");
             Assert.That(ErrorFields(settings), Is.Empty);
             Assert.That(YakimaTankMuzzle.Fixes(settings), Is.Empty);
 
@@ -344,7 +354,9 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         [TestCase("砲塔そのもの", "砲塔そのもの")]
         [TestCase("砲塔の外", "砲塔の下にない")]
         [TestCase("砲塔が空", "砲塔を選んで")]
-        [TestCase("モデルのルート", "共通の親がありません")]
+        [TestCase("砲身そのもの", "砲身を含む部位")]
+        [TestCase("砲身の親", "砲身を含む部位")]
+        [TestCase("モデルのルート", "砲身を含む部位")]
         public void 共通の親を砲身にできなければ理由を示し反映しても書かず砲口を外す直し方は残る(string kind, string reason)
         {
             YakimaTankSetupSettingsV0_8 settings = SiblingMuzzleSettings();
@@ -358,6 +370,12 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
                     break;
                 case "砲塔が空":
                     settings.FirstTurret.turret = null;
+                    break;
+                case "砲身そのもの":
+                    settings.FirstTurret.muzzle = settings.FirstTurret.barrel;
+                    break;
+                case "砲身の親":
+                    settings.FirstTurret.muzzle = _model.transform.Find(TestWorkspace.GunPath);
                     break;
                 default:
                     settings.FirstTurret.muzzle = _model.transform;

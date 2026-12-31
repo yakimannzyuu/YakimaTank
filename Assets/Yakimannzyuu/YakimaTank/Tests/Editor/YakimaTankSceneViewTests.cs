@@ -465,6 +465,27 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 共通の親を砲身にするボタンにマウスを載せるとその部位だけが破線で出る()
+        {
+            _model = TestWorkspace.AddSiblingMuzzle(_model);
+            _settings.FirstTurret.muzzle = _model.transform.Find(TestWorkspace.GunPath + "/Tip");
+            Transform gun = _model.transform.Find(TestWorkspace.GunPath);
+            WithWindow(YakimaTankSetupStep.Model, Tall, window =>
+            {
+                window.GoTo(YakimaTankSetupValidator.MuzzleField);
+                Draw(window);
+                Draw(window);
+                window.SendEvent(new Event { type = EventType.Layout });
+                window.SendEvent(new Event { type = EventType.MouseMove, mousePosition = window.PointOf(YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.BarrelField)) });
+                Assert.That(window.SceneLines.Lines.Single().Dashed, Is.True);
+                Assert.That(window.SceneLines.Lines.Single().Shape.Part == gun, Is.True);
+
+                window.SendEvent(new Event { type = EventType.MouseMove, mousePosition = window.PointOf(YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.MuzzleField)) });
+                Assert.That(window.SceneLines.Lines.Any(line => line.Dashed), Is.False, "砲口を外すボタンには、入れる部位がない");
+            });
+        }
+
+        [Test]
         public void 線を消しても対象は変わらず描き直しだけでは調べ直しも作り直しも登録もしない()
         {
             GenerateAndPlace();

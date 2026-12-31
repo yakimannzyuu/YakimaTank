@@ -157,18 +157,23 @@ namespace Yakimannzyuu.YakimaTank.Editor
         {
             Transform root = settings.modelPrefab.transform;
             Transform turret = settings.FirstTurret.turret;
+            Transform barrel = settings.FirstTurret.barrel;
+            var fix = new YakimaTankMuzzleFix { Field = YakimaTankSetupValidator.BarrelField };
+            if (barrel.IsChildOf(settings.FirstTurret.muzzle))
+            {
+                // 上の親を砲身にすれば Error は消えるが、砲身の先でなく、付け根などの原点から撃つ車両になる。
+                fix.Problem = "砲口に、砲身そのものか砲身を含む部位が入っています。砲身の先にある部位を、砲口に選び直してください。";
+                return fix;
+            }
+
             Transform parent = settings.FirstTurret.muzzle.parent;
-            while (parent != null && !settings.FirstTurret.barrel.IsChildOf(parent))
+            while (!barrel.IsChildOf(parent))
             {
                 parent = parent.parent;
             }
 
-            var fix = new YakimaTankMuzzleFix { Field = YakimaTankSetupValidator.BarrelField, Part = parent };
-            if (parent == null)
-            {
-                fix.Problem = "砲口がモデルのルートなので、砲身との共通の親がありません。";
-            }
-            else if (turret == null || turret.root != root)
+            fix.Part = parent;
+            if (turret == null || turret.root != root)
             {
                 fix.Problem = "先に、今のモデルの砲塔を選んでください。砲身にできるのは、砲塔の下の部位だけです。";
             }

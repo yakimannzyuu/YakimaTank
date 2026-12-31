@@ -161,6 +161,9 @@ namespace Yakimannzyuu.YakimaTank.Editor
                     serialized.ApplyModifiedProperties();
                     ShowAssignError(fix.Field, YakimaTankMuzzle.Apply(settings, fix));
                     serialized.Update();
+
+                    // モデルの階層だけが変わって断ったときは、設定が同じなので、次の描画でも古い直し方が残る。
+                    _diagnosticsJson = null;
                     Repaint();
                 }
 
