@@ -473,6 +473,57 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 砲身の下にない砲口のErrorから移ると直し方のボタンがあり押したときだけ直りUndoで戻る()
+        {
+            _model = TestWorkspace.AddSiblingMuzzle(_model);
+            Transform gun = _model.transform.Find(TestWorkspace.GunPath);
+            Transform tip = _model.transform.Find(TestWorkspace.GunPath + "/Tip");
+            _settings.FirstTurret.muzzle = tip;
+            string before = EditorJsonUtility.ToJson(_settings);
+            string parent = YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.BarrelField);
+            string clear = YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.MuzzleField);
+            WithShownWindow(_settings, window =>
+            {
+                foreach (string button in new[] { parent, clear })
+                {
+                    window.GoTo(window.Diagnostics.Single(), window.Diagnostics.Single().Places[0]);
+                    Draw(window);
+                    Draw(window);
+                    Assert.That(window.Marked, Is.EqualTo(YakimaTankSetupValidator.MuzzleField));
+                    Assert.That(new[] { parent, clear }.Select(window.IsRowVisible), Is.All.True);
+                    Assert.That(EditorJsonUtility.ToJson(_settings), Is.EqualTo(before), "出すだけでは書かない");
+
+                    Press(window, window.PointOf(button));
+
+                    Assert.That(_settings.FirstTurret.barrel == gun, Is.EqualTo(button == parent));
+                    Assert.That(_settings.FirstTurret.muzzle == tip, Is.EqualTo(button == parent));
+                    Assert.That(window.CanGenerate, Is.True);
+                    Assert.That(new[] { parent, clear }.Select(window.IsRowVisible), Is.All.False, "直した後は残らない");
+
+                    Undo.PerformUndo();
+                    Draw(window);
+                    Assert.That(EditorJsonUtility.ToJson(_settings), Is.EqualTo(before));
+                }
+            });
+        }
+
+        [Test]
+        public void 共通の親が砲塔なら砲身にするボタンを出さず砲口を外すボタンだけを出す()
+        {
+            _model = TestWorkspace.EditModel(_model, root => new GameObject("Tip").transform.SetParent(root.Find(TestWorkspace.TurretPath), false));
+            _settings.FirstTurret.muzzle = _model.transform.Find(TestWorkspace.TurretPath + "/Tip");
+            WithShownWindow(_settings, window =>
+            {
+                window.GoTo(YakimaTankSetupValidator.MuzzleField);
+                Draw(window);
+                Draw(window);
+
+                Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.MuzzleField)), Is.True);
+                Assert.That(window.IsRowVisible(YakimaTankSetupWindow.OfferRow(YakimaTankSetupValidator.BarrelField)), Is.False);
+            });
+        }
+
+        [Test]
         public void 狭い画面でも値を直すと件数と生成の可否が更新され変わらない描画では検証し直さず設定も変えない()
         {
             _settings.mass = 0f;

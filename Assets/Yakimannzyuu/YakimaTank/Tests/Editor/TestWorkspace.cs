@@ -236,6 +236,20 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
             return settings;
         }
 
+        /// <summary><see cref="AddSiblingMuzzle"/> の、砲身と砲口の共通の親。</summary>
+        public const string GunPath = "Hull/Turret/Gun";
+
+        /// <summary><see cref="CreateModel"/> の砲身を、砲塔の下の空の親 Gun の下へ移し、砲身の兄弟に砲口の部位 Tip を置く。</summary>
+        public static GameObject AddSiblingMuzzle(GameObject model)
+        {
+            return EditModel(model, root =>
+            {
+                Transform gun = Bone("Gun", root.Find(TurretPath), Vector3.zero);
+                root.Find(BarrelPath).SetParent(gun, false);
+                Bone("Tip", gun, new Vector3(0f, 0f, 1.75f));
+            });
+        }
+
         private static void AddWheels(Scene scene, Transform root)
         {
             GameObject left = Node(scene, "Left", root, Vector3.zero);

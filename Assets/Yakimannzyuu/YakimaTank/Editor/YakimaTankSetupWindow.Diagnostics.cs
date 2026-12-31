@@ -10,6 +10,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
     public sealed partial class YakimaTankSetupWindow
     {
         private IReadOnlyList<YakimaTankDiagnosticEntry> _diagnostics = new YakimaTankDiagnosticEntry[0];
+        private IReadOnlyList<YakimaTankMuzzleFix> _muzzleFixes = new YakimaTankMuzzleFix[0];
 
         // 検証したときの入力。変わったときだけ検証し直す（全部の輪のメッシュの範囲も調べるので、描くたびには流さない）。
         private Settings _diagnosticsSettings;
@@ -34,6 +35,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _diagnosticsSettings = settings;
             _diagnosticsJson = json;
             _diagnostics = YakimaTankDiagnosticNavigation.Collect(settings);
+            _muzzleFixes = YakimaTankMuzzle.Fixes(settings);
             _outputVersion = YakimaTankOutputRecord.Version;
             _output = YakimaTankOutputRecord.Evaluate(settings);
         }
