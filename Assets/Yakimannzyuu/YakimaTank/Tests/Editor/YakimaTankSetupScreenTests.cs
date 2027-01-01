@@ -352,7 +352,11 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
 
         private static void PressOffer(YakimaTankSetupWindow window, string field, int index = 0)
         {
-            Vector2 point = window.PointOf(YakimaTankSetupWindow.OfferRow(field, index));
+            Press(window, window.PointOf(YakimaTankSetupWindow.OfferRow(field, index)));
+        }
+
+        private static void Press(YakimaTankSetupWindow window, Vector2 point)
+        {
             window.SendEvent(new Event { type = EventType.MouseDown, mousePosition = point });
             window.SendEvent(new Event { type = EventType.MouseUp, mousePosition = point });
             window.SendEvent(new Event { type = EventType.Layout });
@@ -532,6 +536,354 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         public void 幅が480未満なら手順をポップアップに畳む(float width, bool narrow)
         {
             Assert.That(YakimaTankSetupWindow.IsNarrow(width), Is.EqualTo(narrow));
+        }
+
+        [TestCase("Root/Body/Wheel", 15f, "Root/Body/Wheel")]
+        [TestCase("Root/Body/Wheel", 14f, "…/Body/Wheel")]
+        [TestCase("Root/Body/Wheel", 11f, "…/Wheel")]
+        [TestCase("Root/Body/Wheel", 3f, "…/Wheel")]
+        [TestCase("LongWheelName", 3f, "LongWheelName")]
+        public void 欄に収まらないパスは前から省き末尾の部位の名前を残す(string path, float width, string expected)
+        {
+            Assert.That(YakimaTankSetupWindow.ShortenPath(path, width, text => text.Length), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void 部位のパスが欄に収まらない幅だけ欄に末尾を下に全文を出し設定は変えない()
+        {
+            (Settings settings, string path) = LongPathSettings();
+            string before = EditorJsonUtility.ToJson(settings);
+            GUIStyle style = EditorGUIUtility.GetBuiltinSkin(EditorSkin.Inspector).GetStyle("MiniPullDown");
+            WithWindow(settings, (window, _) =>
+            {
+                window.ShowPopup();
+                try
+                {
+                    foreach (float width in new[] { 400f, 479f, 480f, 610f, 700f, 760f, 800f, 850f, 900f, 950f, 1000f, 1400f })
+                    {
+                        window.position = new Rect(20f, 20f, width, 1000f);
+                        Show(window, nameof(Settings.body));
+                        foreach ((string field, string full) in new[] { (nameof(Settings.body), path), ("leftWheels[0]", "Left/Wheel[0]") })
+                        {
+                            string at = $"幅 {width}・{field}";
+                            (string shown, float room) = window.ShownPath(field);
+                            Assert.That(shown, Does.EndWith(full.Substring(full.LastIndexOf('/'))), at);
+                            Assert.That(shown == full, Is.EqualTo(style.CalcSize(new GUIContent(full)).x <= room), $"収まるかと省くかが合わない。{at}・欄 {room}");
+                            if (shown != full)
+                            {
+                                Assert.That(shown, Does.StartWith("…/"), at);
+                                Assert.That(window.FullPath(field), Is.EqualTo(full), "切れたのに全文がない。" + at);
+                            }
+                        }
+
+                        if (width <= 610f)
+                        {
+                            Assert.That(window.FullPath(nameof(Settings.body)), Is.EqualTo(path), "幅 " + width);
+                        }
+
+                        // 480 は手順を左に並べる最小の幅で、短いパスも収まらない。
+                        if (width != 480f)
+                        {
+                            Assert.That(window.ShownPath("leftWheels[0]").Text, Is.EqualTo("Left/Wheel[0]"), "幅 " + width);
+                            Assert.That(window.FullPath("leftWheels[0]"), Is.Null, "収まるパスには行を足さない。幅 " + width);
+                        }
+                    }
+
+                    Assert.That(window.ShownPath(nameof(Settings.body)).Text, Is.EqualTo(path), "広い幅");
+                    Assert.That(window.FullPath(nameof(Settings.body)), Is.Null, "広い幅");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void 履帯の対象のパスも手順1と6で欄に収まらなければ全文を出す()
+        {
+            (Settings settings, string path) = LongTrackSettings();
+            WithWindow(settings, (window, _) =>
+            {
+                window.ShowPopup();
+                try
+                {
+                    foreach (string row in new[] { nameof(Settings.leftTrackTarget), nameof(Settings.leftTrackClip) })
+                    {
+                        window.position = new Rect(20f, 20f, 610f, 1000f);
+                        Show(window, row);
+                        Assert.That(window.FullPath(nameof(Settings.leftTrackTarget)), Is.EqualTo("Model/" + path), row);
+                        window.position = new Rect(20f, 20f, 1400f, 1000f);
+                        Show(window, row);
+                        Assert.That(window.FullPath(nameof(Settings.leftTrackTarget)), Is.Null, row);
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+
+        [Test]
+        public void クリップ作成で選んだ対象のパスも欄に収まらない幅だけ全文を出す()
+        {
+            (Settings settings, string path) = LongTrackSettings();
+            const string row = "create:" + nameof(Settings.leftTrackTarget);
+            WithPopup(settings, 610f, 1000f, window =>
+            {
+                Show(window, nameof(Settings.leftTrackClip));
+                Assert.That(window.FullPath(row), Is.EqualTo("Model/" + path), "狭い幅");
+                window.position = new Rect(20f, 20f, 1400f, 1000f);
+                Show(window, nameof(Settings.leftTrackClip));
+                Assert.That(window.FullPath(row), Is.Null, "広い幅");
+            }, showTrackCreation: true);
+        }
+
+        [Test]
+        public void 全文を出すかを決める幅の見積もりはどの幅でも実際の欄より広くならない()
+        {
+            Settings settings = LongTrackSettings().Settings;
+            WithPopup(settings, 610f, 1000f, window =>
+            {
+                var problems = new System.Collections.Generic.List<string>();
+                foreach (float height in new[] { 500f, 1000f })
+                {
+                    foreach (float width in new[] { 360f, 400f, 440f, 479f, 480f, 520f, 560f, 610f, 660f, 720f, 725f, 760f, 900f, 1100f, 1400f })
+                    {
+                        window.position = new Rect(20f, 20f, width, height);
+                        Show(window, nameof(Settings.body));
+                        Check(nameof(Settings.body));
+                        Check("leftWheels[0]");
+                        Check(nameof(Settings.leftTrackTarget));
+                        Show(window, nameof(Settings.leftTrackClip));
+                        Check(nameof(Settings.leftTrackTarget));
+                        Check("create:" + nameof(Settings.leftTrackTarget));
+
+                        void Check(string row)
+                        {
+                            (float estimated, float actual) = window.FieldRoom(row);
+                            if (estimated > actual)
+                            {
+                                problems.Add($"{width}×{height} {row}：見積もり {estimated}・実際 {actual}");
+                            }
+                        }
+                    }
+                }
+
+                Assert.That(problems, Is.Empty, string.Join("\n", problems));
+            }, showTrackCreation: true);
+        }
+
+        [Test]
+        public void 全文の行は区切りのない長い名前も字下げした輪の行も折り返した高さをすべて取る()
+        {
+            string name = new string('W', 120);
+            TestWorkspace.EditModel(_model, root => new GameObject(name).transform.SetParent(root, false));
+            Settings settings = _workspace.CreateSettings(_model);
+            settings.body = _model.transform.Find(name);
+            settings.leftWheels[0] = settings.body;
+            GUIStyle style = EditorStyles.wordWrappedMiniLabel;
+            WithPopup(settings, 610f, 1000f, window =>
+            {
+                for (float width = 480f; width <= 700f; width += 40f)
+                {
+                    window.position = new Rect(20f, 20f, width, 1000f);
+                    Show(window, nameof(Settings.body));
+                    foreach (string row in new[] { nameof(Settings.body), "leftWheels[0]" })
+                    {
+                        Vector2 size = window.FullPathSize(row);
+                        Assert.That(size.y, Is.GreaterThan(style.lineHeight * 2f), $"折り返していない（判定にならない）。幅 {width}・{row}");
+                        Assert.That(size.y, Is.GreaterThanOrEqualTo(style.CalcHeight(new GUIContent(name), size.x) - 0.5f), $"最後の行が切れる。幅 {width}・{row}");
+                    }
+                }
+            });
+        }
+
+        [Test]
+        public void 今のモデルにない参照は欄で省かず先頭の理由を残し全文を下に出す()
+        {
+            (Settings settings, string path) = LongPathSettings();
+            settings.body = AddLongPath(_workspace.CreateModel("OtherTank"));
+            string before = EditorJsonUtility.ToJson(settings);
+            WithPopup(settings, 610f, 1000f, window =>
+            {
+                Show(window, nameof(Settings.body));
+                string shown = window.ShownPath(nameof(Settings.body)).Text;
+                Assert.That(shown, Does.StartWith("今のモデルにない参照：OtherTank").And.EndWith(path));
+                Assert.That(window.FullPath(nameof(Settings.body)), Is.EqualTo(shown));
+            });
+
+            Assert.That(EditorJsonUtility.ToJson(settings), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void 全文が出ている輪の行でも外すボタンはその行だけを外し全文も消えUndoで戻る()
+        {
+            (Settings settings, string path) = LongPathSettings();
+            settings.leftWheels[0] = settings.body;
+            Transform[] wheels = settings.leftWheels.ToArray();
+            WithPopup(settings, 610f, 1000f, window =>
+            {
+                window.Focus();
+                Show(window, "leftWheels[0]");
+                Assert.That(window.FullPath("leftWheels[0]"), Is.EqualTo(path), "全文が出ていない（判定にならない）");
+
+                Press(window, window.RemoveButtonOf("leftWheels[0]"));
+                Assert.That(settings.leftWheels, Is.EqualTo(wheels.Skip(1)));
+                Assert.That(window.FullPath("leftWheels[0]"), Is.Null, "詰めた後の行に前の全文が残る");
+
+                Undo.PerformUndo();
+                Show(window, "leftWheels[0]");
+                Assert.That(settings.leftWheels, Is.EqualTo(wheels));
+                Assert.That(window.FullPath("leftWheels[0]"), Is.EqualTo(path));
+            });
+        }
+
+        [Test]
+        public void 履帯の対象は描き直しや手順の移動では調べ直さずモデルが変われば調べ直す()
+        {
+            Settings settings = _workspace.CreateSettings(AddTrackShapes(_model));
+            settings.leftTrackTarget = _model.transform.Find(TestWorkspace.LeftTrackPath).GetComponent<SkinnedMeshRenderer>();
+            WithPopup(settings, 610f, 1000f, window =>
+            {
+                Show(window, nameof(Settings.leftTrackClip));
+                int scans = window.TrackTargetScans;
+                Assert.That(scans, Is.GreaterThan(0), "調べていない（判定にならない）");
+                Show(window, nameof(Settings.body));
+                Show(window, nameof(Settings.leftTrackClip));
+                Assert.That(window.TrackTargetScans, Is.EqualTo(scans));
+
+                string renamed = "Track_" + new string('L', 100);
+                TestWorkspace.EditModel(_model, root => root.Find(TestWorkspace.LeftTrackPath).name = renamed);
+                Show(window, nameof(Settings.leftTrackClip));
+                Assert.That(window.TrackTargetScans, Is.EqualTo(scans + 1));
+                Assert.That(window.FullPath(nameof(Settings.leftTrackTarget)), Is.EqualTo("Model/" + renamed), "前に調べた名前が残る");
+            });
+        }
+
+        /// <summary>設定を選んだウィンドウを出して使い、最後に閉じる。</summary>
+        private static void WithPopup(Settings settings, float width, float height, Action<YakimaTankSetupWindow> use, bool showTrackCreation = false)
+        {
+            WithWindow(settings, (window, serialized) =>
+            {
+                serialized.Update();
+                serialized.FindProperty("showTrackCreation").boolValue = showTrackCreation;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                window.ShowPopup();
+                try
+                {
+                    window.position = new Rect(20f, 20f, width, height);
+                    use(window);
+                }
+                finally
+                {
+                    GUIUtility.keyboardControl = 0;
+                    window.Close();
+                }
+            });
+        }
+
+        /// <summary>左の履帯の対象が、深い階層にある設定。</summary>
+        private (Settings Settings, string Path) LongTrackSettings()
+        {
+            (Settings settings, string path) = LongPathSettings();
+            Mesh mesh = _workspace.CreateShapeMesh("LongTrack", "toward");
+            TestWorkspace.EditModel(_model, root => root.Find(path).gameObject.AddComponent<SkinnedMeshRenderer>().sharedMesh = mesh);
+            settings.leftTrackTarget = _model.transform.Find(path).GetComponent<SkinnedMeshRenderer>();
+            return (settings, path);
+        }
+
+        private const string LongPath = "Armature_Main_Deform/Suspension_Assembly_Left_Front/RoadWheel_Carrier_Left_01/RoadWheel_Mesh_Left_01";
+
+        private (Settings Settings, string Path) LongPathSettings()
+        {
+            Transform part = AddLongPath(_model);
+            Settings settings = _workspace.CreateSettings(_model);
+            settings.body = part;
+            return (settings, LongPath);
+        }
+
+        /// <summary>モデルに <see cref="LongPath"/> の部位を足して返す。</summary>
+        private static Transform AddLongPath(GameObject model)
+        {
+            TestWorkspace.EditModel(model, root =>
+            {
+                foreach (string name in LongPath.Split('/'))
+                {
+                    var part = new GameObject(name).transform;
+                    part.SetParent(root, false);
+                    root = part;
+                }
+            });
+            return model.transform.Find(LongPath);
+        }
+
+        [Test]
+        public void 履帯クリップを作らない側には理由を候補がある側には作る対象を出す()
+        {
+            GameObject model = AddTrackShapes(_model);
+            TestWorkspace.EditModel(model, root => root.Find(TestWorkspace.LeftTrackPath).name = "BeltA");
+            Settings settings = _workspace.CreateSettings(model);
+            var targets = YakimaTankTrackClipGenerator.ListTargets(model);
+
+            Assert.That(YakimaTankSetupWindow.TrackClipText(settings, targets, null, Sides.Left, null),
+                Does.Contain("自動で作らない理由").And.Contain("BeltA").And.Contain("クリップ作成"));
+            Assert.That(YakimaTankSetupWindow.TrackClipText(settings, targets, null, Sides.Right, null),
+                Does.Contain("作成の候補").And.Contain(TestWorkspace.GeneratedRightTrackPath).And.Not.Contain("自動で作らない理由"));
+            Assert.That(YakimaTankSetupWindow.TrackClipText(settings, targets, null, Sides.Right, new YakimaTankTrackClipChoice()),
+                Does.Contain("自動で作らない理由").And.Contain("未選択"));
+
+            WithWindow(settings, (window, _) =>
+            {
+                window.ShowPopup();
+                window.SendEvent(new Event { type = EventType.Layout });
+                Assert.That(window.GenerateNote, Does.Contain("左の履帯は作りません").And.Contain("手順 6").And.Not.Contain("右の履帯は作りません"));
+            });
+        }
+
+        [Test]
+        public void 履帯を作れる部位がないときは名前の重複とシェイプキーがないことで直し方を分ける()
+        {
+            const string needsShapes = "シェイプキーのある履帯を持つモデル";
+            Settings settings = _workspace.CreateSettings(_model);
+            Assert.That(YakimaTankSetupWindow.TrackClipText(settings, YakimaTankTrackClipGenerator.ListTargets(_model), null, Sides.Left, null),
+                Does.Contain(needsShapes).And.Not.Contain("同じ階層"));
+
+            TestWorkspace.EditModel(AddTrackShapes(_model), root =>
+            {
+                root.Find(TestWorkspace.LeftTrackPath).name = "Track";
+                root.Find(TestWorkspace.RightTrackPath).name = "Track";
+            });
+            Assert.That(YakimaTankSetupWindow.TrackClipText(settings, YakimaTankTrackClipGenerator.ListTargets(_model), null, Sides.Left, null),
+                Does.Contain("Model/Track").And.Contain("同じ階層").And.Not.Contain(needsShapes));
+        }
+
+        [Test]
+        public void 正規のクリップが既にある側はその理由だけを出し名前から決まらない側の理由と分ける()
+        {
+            GameObject model = AddTrackShapes(_model);
+            TestWorkspace.EditModel(model, root => root.Find(TestWorkspace.RightTrackPath).name = "BeltB");
+            Settings settings = _workspace.CreateSettings(model);
+            string root = _workspace.Folder + "/TrackClips";
+            YakimaTankTrackTargetCandidate[] candidates = YakimaTankTrackClipSetup.Candidates(model);
+            YakimaTankTrackClipSetup.Apply(settings, YakimaTankTrackClipSetup.Suggest(candidates, Sides.Left, null, null), null, root: root);
+            Assert.That(settings.leftTrackClip != null, Is.True, "正規のクリップがない（判定にならない）");
+            settings.leftTrackClip = null;
+            TestWorkspace.Save(settings);
+            YakimaTankTrackClipRecipe recipe = YakimaTankTrackClipRecipe.Find(settings, root);
+            YakimaTankTrackClipChoice left = YakimaTankSetupWindow.TrackSelection(settings, candidates, recipe.left, Sides.Left, null);
+            YakimaTankTrackClipChoice right = YakimaTankSetupWindow.TrackSelection(settings, candidates, recipe.right, Sides.Right, null);
+            Assert.That(left.shape, Is.EqualTo("toward"), "左の候補がない（判定にならない）");
+
+            string note = YakimaTankSetupWindow.TrackClipNote(settings, left, right, root);
+
+            Assert.That(note, Does.Contain("新しく作りません").And.Contain("左の履帯の正規クリップがすでにあります").And.Contain("右の履帯は作りません"));
+            Assert.That(note.Count(letter => letter == '左'), Is.EqualTo(1), "左の理由が重なる：" + note);
+            Assert.That(note.Count(letter => letter == '右'), Is.EqualTo(1), "右の理由が重なる：" + note);
+            Assert.That(AssetDatabase.IsValidFolder(YakimaTankTrackClipRecipe.FolderFor(settings)), Is.False, "本番の出力先に触れた");
         }
 
         [Test]

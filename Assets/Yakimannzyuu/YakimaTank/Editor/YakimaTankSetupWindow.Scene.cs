@@ -23,6 +23,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
         // 直前に描いた行。位置は、中身のスクロール領域の中の座標。
         private readonly List<(string Row, Rect Rect)> _rows = new List<(string, Rect)>();
         private Rect _contentView;
+        private float _contentWidth;
         private float _labelWidth;
 
         // 次に描いた後でフォーカスする行と、名前を押している行。

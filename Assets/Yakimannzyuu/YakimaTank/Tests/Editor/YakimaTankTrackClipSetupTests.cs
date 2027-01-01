@@ -45,6 +45,153 @@ namespace Yakimannzyuu.YakimaTank.Editor.Tests
         }
 
         [Test]
+        public void 名前から決まらないときは部位ごとに合わない語とシェイプを示し自動では選ばない()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                Mesh left = workspace.CreateShapeMesh("MeshA", "Toward.L");
+                Mesh right = workspace.CreateShapeMesh("MeshB", "Toward.R");
+                GameObject model = TestWorkspace.EditModel(workspace.CreateModel(withEffectParts: true), root =>
+                {
+                    Rename(root, "LeftTrack", "BeltA", left);
+                    Rename(root, "RightTrack", "BeltB", right);
+                });
+
+                foreach (Sides side in new[] { Sides.Left, Sides.Right })
+                {
+                    var choice = YakimaTankTrackClipSetup.Suggest(YakimaTankTrackClipSetup.Candidates(model), side, null, null);
+                    Assert.That(choice.target == null, Is.True);
+                    Assert.That(choice.shape, Is.Null.Or.Empty);
+
+                    string reason = Reason(model, side, choice, null, false);
+
+                    Assert.That(reason, Does.Contain("BeltA").And.Contain("BeltB").And.Contain("履帯の語がない").And.Contain("左右の語がない"));
+                    Assert.That(reason, Does.Contain("Toward.L").And.Contain("Toward.R"));
+                    Assert.That(reason, Does.Contain("Track").And.Contain(side == Sides.Left ? "Left" : "Right"), "合う名前の条件が分からない");
+                }
+            }
+        }
+
+        [Test]
+        public void 反対側の語だけの対象と複数の対象は外れた理由を区別する()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                GameObject model = TestWorkspace.EditModel(CreateModel(workspace), root => UnityEngine.Object.DestroyImmediate(root.Find("LeftTrack").gameObject));
+                string opposite = Reason(model, Sides.Left, new YakimaTankTrackClipChoice(), null, false);
+                Assert.That(opposite, Does.Contain("Tread.R").And.Contain("右の語がある").And.Not.Contain("履帯の語がない"));
+            }
+
+            using (var workspace = new TestWorkspace())
+            {
+                GameObject model = CreateModel(workspace, twoLeftTracks: true);
+                string several = Reason(model, Sides.Left, new YakimaTankTrackClipChoice(), null, false);
+                Assert.That(several, Does.Contain("2 個").And.Contain("LeftTrack").And.Contain("Track_L").And.Not.Contain("Tread.R"));
+            }
+        }
+
+        [Test]
+        public void 対象があるときはシェイプの名前と数と使わない選択を区別し候補があれば理由を出さない()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                GameObject model = CreateModel(workspace);
+                var target = model.transform.Find("LeftTrack").GetComponent<SkinnedMeshRenderer>();
+                var none = new YakimaTankTrackClipChoice { target = target };
+
+                Assert.That(Reason(model, Sides.Left, none, null, true), Does.Contain("使わない"));
+                Assert.That(Reason(model, Sides.Left, new YakimaTankTrackClipChoice(), null, true), Does.Contain("未選択"));
+                Assert.That(Reason(model, Sides.Left,
+                    new YakimaTankTrackClipChoice { target = target, shape = "Deformer.toward" }, null, false), Is.Null);
+
+                var stored = new YakimaTankTrackClipSideRecipe { model = YakimaTankAssetIdentity.Of(model), targetPath = "Other" };
+                Assert.That(YakimaTankTrackClipSetup.Suggest(YakimaTankTrackClipSetup.Candidates(model), Sides.Left, target, stored).shape, Is.Null, "前提");
+                Assert.That(Reason(model, Sides.Left, none, stored, false), Does.Contain("前に"));
+
+                foreach ((string[] shapes, string expected) in new[] { (new[] { "Toward.L" }, "Toward.L"), (new[] { "toward", "forward" }, "2 個") })
+                {
+                    Mesh mesh = workspace.CreateShapeMesh("Shapes" + shapes.Length, shapes);
+                    TestWorkspace.EditModel(model, root => root.Find("LeftTrack").GetComponent<SkinnedMeshRenderer>().sharedMesh = mesh);
+                    none.target = model.transform.Find("LeftTrack").GetComponent<SkinnedMeshRenderer>();
+                    foreach (bool chosen in new[] { false, true })
+                    {
+                        Assert.That(Reason(model, Sides.Left, none, null, chosen),
+                            Does.Contain(expected).And.Contain("シェイプ").And.Not.Contain("使わない"));
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void シェイプのある部位がないモデルと使えない対象は名前の条件と区別する()
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                GameObject model = workspace.CreateModel(withEffectParts: true);
+                Assert.That(Reason(model, Sides.Left, new YakimaTankTrackClipChoice(), null, false),
+                    Does.Contain("シェイプキー").And.Not.Contain("語"));
+                var plain = new YakimaTankTrackClipChoice { target = model.transform.Find("LeftTrack").GetComponent<SkinnedMeshRenderer>() };
+                Assert.That(Reason(model, Sides.Left, plain, null, false),
+                    Does.Contain("LeftTrack").And.Contain("シェイプキー"));
+
+                GameObject other = workspace.CreateModel("OtherTank", withEffectParts: true);
+                Assert.That(Reason(other, Sides.Left, plain, null, false), Does.Contain("今のモデル"));
+
+                Mesh mesh = workspace.CreateShapeMesh("Same", "toward");
+                TestWorkspace.EditModel(model, root =>
+                {
+                    Rename(root, "LeftTrack", "Track", mesh);
+                    Rename(root, "RightTrack", "Track", mesh);
+                });
+                Assert.That(Reason(model, Sides.Left, new YakimaTankTrackClipChoice(), null, false),
+                    Does.Contain("Track").And.Contain("同じ名前"));
+                plain.target = model.transform.Find("Track").GetComponent<SkinnedMeshRenderer>();
+                Assert.That(Reason(model, Sides.Left, plain, null, false),
+                    Does.StartWith("対象（Model/Track）").And.Contain("1 つに決まりません").And.Contain("同じ名前"), "選んだ対象と同名の部位がある");
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void 部位が6個以上なら履帯の語がある部位を先に5個まで並べ残りの数を示す(bool sameNames)
+        {
+            using (var workspace = new TestWorkspace())
+            {
+                Mesh mesh = workspace.CreateShapeMesh("Shape", "toward");
+                GameObject model = TestWorkspace.EditModel(workspace.CreateModel(), root =>
+                {
+                    foreach (string name in Enumerable.Range(0, 6).Select(number => sameNames ? "Cloth" : "Cloth" + (char)('A' + number))
+                                 .Concat(sameNames ? new[] { "Track", "Track" } : new[] { "Track" }))
+                    {
+                        var part = new GameObject(name);
+                        part.transform.SetParent(root, false);
+                        part.AddComponent<SkinnedMeshRenderer>().sharedMesh = mesh;
+                    }
+                });
+
+                string[] lines = Reason(model, Sides.Left, new YakimaTankTrackClipChoice(), null, false)
+                    .Split('\n').Where(line => line.StartsWith("・")).ToArray();
+
+                Assert.That(lines, Has.Length.EqualTo(5));
+                Assert.That(lines[0], Does.StartWith("・Model/Track："));
+                Assert.That(lines[sameNames ? 2 : 1], Does.StartWith("・Model/Cloth"), "ほかの部位は階層の順のまま");
+                Assert.That(lines[4], Does.EndWith(sameNames ? "（ほか 3 個）" : "（ほか 2 個）"));
+            }
+        }
+
+        private static string Reason(GameObject model, Sides side, YakimaTankTrackClipChoice selection, YakimaTankTrackClipSideRecipe stored, bool chosen)
+        {
+            return YakimaTankTrackClipSetup.NoClipReason(YakimaTankTrackClipGenerator.ListTargets(model), side, selection, stored, chosen);
+        }
+
+        private static void Rename(Transform root, string from, string to, Mesh mesh)
+        {
+            Transform part = root.Find(from);
+            part.name = to;
+            part.GetComponent<SkinnedMeshRenderer>().sharedMesh = mesh;
+        }
+
+        [Test]
         public void 未設定側だけを生成し手製素材と二回目の生成で既存出力を保持する()
         {
             using (var workspace = new TestWorkspace())

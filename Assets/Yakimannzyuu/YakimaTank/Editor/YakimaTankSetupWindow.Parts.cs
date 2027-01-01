@@ -26,6 +26,14 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private readonly Dictionary<string, (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> Options, string Note)> _recommended =
             new Dictionary<string, (IReadOnlyList<(YakimaTankPartInfo Info, string Reason)> Options, string Note)>();
 
+        // 行の左右の余白とスクロールバー。足りないと、欄で切れたのに全文が出ない幅ができるので、多めに取る。
+        private const float RowMargin = 32f;
+
+        // 描いた欄の文字と位置、Layout で決めた全文（収まれば null）と欄の幅の見積もり、描いた全文の位置。
+        private readonly Dictionary<string, (string Text, Rect Field)> _shownPaths = new Dictionary<string, (string Text, Rect Field)>();
+        private readonly Dictionary<string, (string Text, float Room)> _fullPaths = new Dictionary<string, (string Text, float Room)>();
+        private readonly Dictionary<string, Rect> _fullPathRects = new Dictionary<string, Rect>();
+
         // 確かめているだけの部位。割り当てるまで設定には書かない。
         private string _checkField;
         private Transform _checked;
@@ -80,7 +88,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             DrawPartList(serialized.FindProperty(nameof(Settings.leftExtraWheels)), model, YakimaTankPartSide.Left);
             DrawPartList(serialized.FindProperty(nameof(Settings.rightExtraWheels)), model, YakimaTankPartSide.Right);
 
-            YakimaTankTrackTargetCandidate[] tracks = YakimaTankTrackClipSetup.Candidates(model);
+            YakimaTankTrackTargetCandidate[] tracks = YakimaTankTrackClipSetup.Candidates(TrackTargets(model));
             DrawTrackTarget(serialized.FindProperty(nameof(Settings.leftTrackTarget)), tracks);
             DrawTrackTarget(serialized.FindProperty(nameof(Settings.rightTrackTarget)), tracks);
         }
@@ -228,10 +236,99 @@ namespace Yakimannzyuu.YakimaTank.Editor
             }
         }
 
+        /// <summary>部位の欄に最後に描いた文字と、欄の幅（テストが、切れていないことを確かめる）。</summary>
+        internal (string Text, float Width) ShownPath(string field)
+        {
+            return (_shownPaths[field].Text, _shownPaths[field].Field.width);
+        }
+
+        /// <summary>欄に収まらず、行の下に出しているパスの全文。収まれば null。</summary>
+        internal string FullPath(string row)
+        {
+            return _fullPaths.TryGetValue(row, out (string Text, float Room) path) ? path.Text : null;
+        }
+
+        /// <summary>全文を出すかの判断に使った欄の幅と、最後に描いた欄の実際の幅（テストが、見積もりが大きすぎないことを確かめる）。</summary>
+        internal (float Estimated, float Actual) FieldRoom(string row)
+        {
+            return (_fullPaths[row].Room, _shownPaths[row].Field.width);
+        }
+
+        /// <summary>最後に描いた全文の大きさ（テストが、折り返した行がすべて入ることを確かめる）。</summary>
+        internal Vector2 FullPathSize(string row)
+        {
+            return _fullPathRects[row].size;
+        }
+
+        /// <summary>部位の行の「×」の中央の、画面の中の座標（テストが押す所に使う）。</summary>
+        internal Vector2 RemoveButtonOf(string field)
+        {
+            Rect rect = _shownPaths[field].Field;
+            return new Vector2(rect.xMax + 15f, rect.center.y) - scroll + _contentView.position;
+        }
+
+        /// <summary>名前と欄を 1 つの部品で描いた直後に呼び、欄の位置を控える。</summary>
+        private void RecordLabeledField(string row)
+        {
+            if (Event.current.type == EventType.Repaint)
+            {
+                Rect rect = GUILayoutUtility.GetLastRect();
+
+                // 欄は、名前の幅と、Unity が足す 2 px の後から始まる。
+                rect.xMin += EditorGUIUtility.labelWidth + 2f;
+                _shownPaths[row] = (null, rect);
+            }
+        }
+
+        /// <summary>前の階層から省き、末尾の部位の名前を残す。部位の名前だけでも収まらなければ、名前は省かない。</summary>
+        internal static string ShortenPath(string path, float width, Func<string, float> measure)
+        {
+            string shown = path;
+            for (int slash = path.IndexOf('/'); slash >= 0 && measure(shown) > width; slash = path.IndexOf('/', slash + 1))
+            {
+                shown = "…" + path.Substring(slash);
+            }
+
+            return shown;
+        }
+
+        /// <summary>
+        /// 欄に収まらないパスの全文を、行の下に折り返して出す。<paramref name="buttons"/> は、欄の右に並ぶ部品の幅。
+        /// 行の数が途中で変わらないよう、出すかどうかは Layout で、ウィンドウの幅から決める（Layout の中では欄の実際の幅が分からない）。
+        /// </summary>
+        private void DrawFullPath(string row, string path, GUIStyle style, float buttons)
+        {
+            if (Event.current.type == EventType.Layout || !_fullPaths.ContainsKey(row))
+            {
+                float width = _contentWidth - _labelWidth - buttons - RowMargin;
+                _fullPaths[row] = (style.CalcSize(new GUIContent(path)).x > width ? path : null, width);
+            }
+
+            string full = _fullPaths[row].Text;
+            if (full == null)
+            {
+                return;
+            }
+
+            // 字下げしたまま描くと、折り返しの高さが字下げの前の幅で決まり、最後の行が切れる。
+            using (new EditorGUI.IndentLevelScope(-EditorGUI.indentLevel))
+            {
+                EditorGUILayout.LabelField(full, EditorStyles.wordWrappedMiniLabel);
+                if (Event.current.type == EventType.Repaint)
+                {
+                    _fullPathRects[row] = EditorGUI.IndentedRect(GUILayoutUtility.GetLastRect());
+                }
+            }
+
+            RecordRow(row.Substring(row.IndexOf(':') + 1), GUILayoutUtility.GetLastRect());
+        }
+
         /// <summary>× が押されたら true。</summary>
         private bool DrawPartRow(SerializedProperty property, string field, GameObject model, string mark = null)
         {
             (string text, bool unresolved) = property == null ? ("(なし)", false) : YakimaTankPartFields.Describe(property, model);
+            GUIStyle style = GUI.skin.GetStyle("MiniPullDown");
+            bool removed;
             using (var row = new EditorGUILayout.HorizontalScope())
             {
                 MarkRow(field, row.rect);
@@ -240,14 +337,21 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 Rect rect = EditorGUI.PrefixLabel(EditorGUILayout.GetControlRect(), label);
                 Color before = GUI.color;
                 GUI.color = unresolved ? UnresolvedColor : before;
+                string shown = text;
+                if (Event.current.type == EventType.Repaint)
+                {
+                    // 今のモデルにない参照は、先頭の理由を残す。
+                    shown = unresolved ? text : ShortenPath(text, rect.width, path => style.CalcSize(new GUIContent(path)).x);
+                    _shownPaths[field] = (shown, rect);
+                }
+
                 GUI.SetNextControlName(field);
-                if (EditorGUI.DropdownButton(rect, new GUIContent(text, text), FocusType.Keyboard))
+                if (EditorGUI.DropdownButton(rect, new GUIContent(shown, text), FocusType.Keyboard, style))
                 {
                     OpenPicker(rect, field, AssignTo(field));
                 }
 
                 GUI.color = before;
-                bool removed;
                 using (new EditorGUI.DisabledScope(property == null || (property.objectReferenceInstanceIDValue == 0 && !field.EndsWith("]"))))
                 {
                     removed = GUILayout.Button(new GUIContent("×", "この割り当てを外します。Undo で戻せます。"), GUILayout.Width(24f));
@@ -257,9 +361,10 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 {
                     ShowPartMenu(field, property?.objectReferenceValue as Transform, true);
                 }
-
-                return removed;
             }
+
+            DrawFullPath(field, text, style, 48f);
+            return removed;
         }
 
         private void DrawPartList(SerializedProperty list, GameObject model, YakimaTankPartSide side)
@@ -330,17 +435,18 @@ namespace Yakimannzyuu.YakimaTank.Editor
         private void DrawTrackTarget(SerializedProperty property, YakimaTankTrackTargetCandidate[] tracks)
         {
             string field = property.propertyPath;
+            var options = new YakimaTankReferenceChoices(property, tracks.Select(track => (Object)track.Renderer).ToArray(),
+                tracks.Select(track => track.BindingPath).ToArray(), TrackTargetNone);
             using (var row = new EditorGUILayout.HorizontalScope())
             {
                 MarkRow(field, row.rect);
-                var options = new YakimaTankReferenceChoices(property, tracks.Select(track => (Object)track.Renderer).ToArray(),
-                    tracks.Select(track => track.BindingPath).ToArray(), TrackTargetNone);
                 Color before = GUI.color;
                 GUI.color = options.IsUnresolved ? UnresolvedColor : before;
                 GUI.SetNextControlName(field);
                 options.Assign(property,EditorGUILayout.Popup(YakimaTankFieldLabels.Content(field, property.tooltip), options.Index,
                     options.Options.Select(option => new GUIContent(option)).ToArray()));
                 GUI.color = before;
+                RecordLabeledField(field);
                 if (GUILayout.Button("…", GUILayout.Width(24f)))
                 {
                     var renderer = property.objectReferenceValue as Renderer;
@@ -348,6 +454,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
                 }
             }
 
+            DrawFullPath(field, options.Options[options.Index], EditorStyles.popup, 24f);
             DrawRowDiagnostics(field);
         }
 

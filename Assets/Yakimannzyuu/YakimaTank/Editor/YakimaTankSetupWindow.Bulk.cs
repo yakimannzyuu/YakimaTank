@@ -48,6 +48,7 @@ namespace Yakimannzyuu.YakimaTank.Editor
             _diagnosticsJson = null;
             _generateNoteInput = null;
             _occupancyInput = null;
+            _trackTargetsStale = true;
         }
 
         internal void OnProjectChange()
